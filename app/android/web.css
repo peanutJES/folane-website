@@ -18,3 +18,6 @@ html.fw-has-tip .welcome { padding-bottom: 140px; }
 .fw-install button { flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 15px; background: #F5F5F7; color: #0071E3; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
 
 .fw-export .fa-sheet-title { overflow-wrap: anywhere; }
+
+/* Google Drive 화면: 웹판은 이 브라우저 안 폴더 하나만 쓰므로 ‘기기 폴더’의 폴더 고르기 단추는 숨긴다 */
+html.platform-web .drive-box .drive-folder-row:first-of-type > .btn { display: none; }
