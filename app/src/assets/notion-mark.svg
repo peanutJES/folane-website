@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Folane이 직접 그린 노션 표시(공식 로고 아님): 흰 종이 위 굵은 N -->
+  <rect x="7" y="5" width="50" height="54" rx="9" fill="#fff" stroke="#1D1D1F" stroke-width="4"/>
+  <path d="M21 46V18h4.6l13.8 19.2V18H44v28h-4.4L25.6 26.8V46z" fill="#1D1D1F"/>
+</svg>

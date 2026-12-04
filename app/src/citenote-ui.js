@@ -21,7 +21,12 @@ async function copyNote(built) {
 }
 
 // 2026-12-05 사용자 “노션처럼 어려운 것도 GIF로”: 연결 만들기 → 토큰 → 페이지에 연결 더하기 → 링크 붙여 넣고 보내기(scripts/guide-gif/notion-connect.html)
-const notionGif = () => el("figure.cn-guide", {}, el("img", { src: "assets/notion-connect.gif", alt: "노션에서 새 연결을 만들고 토큰을 Folane에 붙여 넣은 뒤, 노션 페이지에 Folane 연결을 더하고 그 페이지 링크를 붙여 넣어 보내는 안내 그림" }));
+// 노션 표시(2026-12-05 사용자 “노션 아이콘도, 공식 말고 직접 만든 그림으로”): 흰 종이 위 굵은 N(assets/notion-mark.svg)
+const notionMark = () => el("img.cn-notion-mark", { src: "assets/notion-mark.svg", alt: "" });
+const notionHead = (text) => el("h3.cn-notion-h", {}, notionMark(), text);
+// 토큰은 각자(2026-12-05 사용자 “각자 넣는다는 안내도 당연히 있어야 함”)
+const notionOwn = () => el("p.cn-note.cn-own", { text: "노션 API 토큰은 각자 자기 노션 계정에서 만들어 넣습니다. 다른 사람의 API 토큰을 넣으면 그 사람 노션에 들어갑니다. 쓰는 기기마다 한 번 넣고, 노션 무료 요금제로도 됩니다." });
+const notionGif = () => el("figure.cn-guide", {}, el("img", { src: "assets/notion-connect.gif", alt: "노션에서 새 연결을 만들고 API 토큰을 Folane에 붙여 넣은 뒤, 노션 페이지에 Folane 연결을 더하고 그 페이지 링크를 붙여 넣어 보내는 안내 그림" }));
 
 export async function openCiteNote(reader) {
   if (document.querySelector(".cn-overlay")) return;
@@ -76,7 +81,7 @@ export async function openCiteNote(reader) {
   const copy = el("button.btn.primary", { type: "button", text: "복사" });
   // 지원하지 않는 기기(안드로이드)에는 단추를 만들지 않는다(.btn의 display가 hidden을 덮는다, Codex 검토)
   const save = y?.cite?.save ? el("button.btn", { type: "button", text: "파일로 저장…" }) : null;
-  const toNotion = y?.notion ? el("button.btn", { type: "button", text: "노션으로 보내기" }) : null;
+  const toNotion = y?.notion ? el("button.btn.cn-to-notion", { type: "button" }, notionMark(), "노션으로 보내기") : null;
   copy.addEventListener("click", async () => {
     try { await copyNote(built()); status.textContent = "복사했습니다. 노션·워드·한글에 붙여 넣으면 제목과 문단이 그대로 들어갑니다."; }
     catch { status.textContent = "복사하지 못했습니다."; }
@@ -92,7 +97,7 @@ export async function openCiteNote(reader) {
   const notionBox = el("section.cn-notion", { hidden: true });
   async function drawNotion() {
     const st = await y.notion.state();
-    const tokenIn = el("input.cn-input", { type: "password", placeholder: "ntn_로 시작하는 토큰", autocomplete: "off", spellcheck: false });
+    const tokenIn = el("input.cn-input", { type: "password", placeholder: "ntn_로 시작하는 노션 API 토큰", autocomplete: "off", spellcheck: false });
     const pageIn = el("input.cn-input", { type: "url", placeholder: "https://www.notion.so/…", spellcheck: false });
     const note = el("p.cn-note");
     const run = async (btn, fn) => {
@@ -104,29 +109,29 @@ export async function openCiteNote(reader) {
       drawNotion();
     };
     if (!st.connected) {
-      const ok = el("button.btn.primary", { type: "button", text: "토큰 확인" });
+      const ok = el("button.btn.primary", { type: "button", text: "API 토큰 확인" });
       ok.addEventListener("click", () => run(ok, () => y.notion.setToken(tokenIn.value)));
-      notionBox.replaceChildren(el("h3", { text: "노션 연결 (처음 한 번)" }), notionGif(),
+      notionBox.replaceChildren(notionHead("노션 연결 (처음 한 번)"), notionOwn(), notionGif(),
         el("ol.cn-steps", {},
-          el("li", {}, "노션 연결 페이지를 엽니다. ", el("button.btn.small", { type: "button", text: "연결 페이지 열기", onclick: () => y.notion.open("tokens") })),
-          el("li", { text: "‘새 연결’(내부 연결)을 만들고, 이름은 Folane처럼 아무렇게나 적습니다." }),
-          el("li", { text: "만든 연결의 ‘내부 연결 토큰’을 복사해 아래 칸에 붙여 넣습니다." })),
+          el("li", {}, "노션 설정 → ‘연결’ 탭을 엽니다. ", el("button.btn.small", { type: "button", text: "연결 페이지 열기", onclick: () => y.notion.open("tokens") })),
+          el("li", { text: "‘+ 새로 만들기 연결’로 내부 연결을 만들고, 이름은 Folane처럼 적습니다." }),
+          el("li", { text: "만든 연결 옆 ••• → ‘API 토큰 복사’로 복사해 아래 칸에 붙여 넣습니다." })),
         el("div.cn-row", {}, tokenIn, ok), note,
         el("p.cn-note", { text: document.documentElement.classList.contains("platform-web")
-          ? "토큰은 이 브라우저에만 저장하고, 노션에 보낼 때만 씁니다. 여러 사람이 함께 쓰는 기기에서는 넣지 마십시오. 노션 개인 토큰도 그대로 넣을 수 있습니다."
+          ? "API 토큰은 이 브라우저에만 저장하고, 노션에 보낼 때만 씁니다. 여러 사람이 함께 쓰는 기기에서는 넣지 마십시오. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다."
           : document.documentElement.classList.contains("platform-android")
-            ? "토큰은 이 기기에만 잠가 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다."
-            : "토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다." }));
+            ? "API 토큰은 이 기기에만 잠가 두고, 노션에 보낼 때만 씁니다. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다."
+            : "API 토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다." }));
       return;
     }
     if (!st.parent) {
       const ok = el("button.btn.primary", { type: "button", text: "이 페이지로" });
       ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
-      notionBox.replaceChildren(el("h3", { text: "인용 노트를 모을 노션 페이지" }), notionGif(),
+      notionBox.replaceChildren(notionHead("인용 노트를 모을 노션 페이지"), notionGif(),
         el("ol.cn-steps", {},
           el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
-          el("li", { text: "오른쪽 위 ⋯ → ‘연결’에서 방금 만든 연결을 더합니다. 개인 토큰이면 이 단계는 건너뜁니다." }),
-          el("li", { text: "⋯ → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
+          el("li", { text: "오른쪽 위 ••• → ‘더 보기’ → ‘연결’ 그룹의 ‘연결 추가’에서 방금 만든 연결(Folane)을 고릅니다. 개인 액세스 토큰이면 이 단계는 건너뜁니다." }),
+          el("li", { text: "••• → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
         el("div.cn-row", {}, pageIn, ok), note,
         el("button.btn.small", { type: "button", text: "노션 연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } }));
       return;
@@ -141,7 +146,7 @@ export async function openCiteNote(reader) {
       note.replaceChildren(`노션에 새 페이지를 만들고 인용 ${r.value.count}개를 넣었습니다. `,
         ...(r.value.url ? [el("button.btn.small", { type: "button", text: "노션에서 열기", onclick: () => y.notion.openUrl(r.value.url) })] : []));
     });
-    notionBox.replaceChildren(el("h3", { text: "노션으로 보내기" }),
+    notionBox.replaceChildren(notionHead("노션으로 보내기"),
       el("p.cn-note", {}, `보낼 곳: ${st.parent.kind === "database" ? "데이터베이스" : "페이지"} ‘${st.parent.title}’ 아래에 논문마다 새 페이지가 생깁니다.`),
       el("div.cn-row", {}, send,
         el("button.btn.small", { type: "button", text: "보낼 곳 바꾸기", onclick: async () => { await y.notion.clearParent(); drawNotion(); } }),

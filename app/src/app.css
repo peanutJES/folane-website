@@ -1655,6 +1655,11 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 .cn-dialog.flyout { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
 .cn-dialog > h3 { margin: 0; font-size: 17px; }
 .cn-guide, .ob-guide { margin: 4px 0; }
+.cn-notion-mark { width: 18px; height: 18px; flex: none; }
+.cn-notion-h { display: flex; align-items: center; gap: 8px; }
+.cn-to-notion { display: inline-flex; align-items: center; gap: 6px; }
+.cn-to-notion .cn-notion-mark { width: 16px; height: 16px; }
+.cn-note.cn-own { padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--text); }
 .cn-guide img, .ob-guide img { display: block; width: 100%; max-width: 420px; height: auto; margin-inline: auto; border-radius: 10px; }
 .cn-field { display: grid; gap: 6px; }
 .cn-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
