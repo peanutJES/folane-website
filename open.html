@@ -41,6 +41,18 @@
 </main>
 <script>
   (function () {
+    // 노션 인용의 ‘↗ Folane’ 링크(Folane 1.37): ?go=folane://open?… 만 받아 Folane으로 넘긴다
+    var go = new URLSearchParams(location.search).get("go") || "";
+    if (/^folane:\/\/open\?[A-Za-z0-9%=&._~\-]*$/.test(go)) {
+      try { history.replaceState(null, "", location.pathname); } catch (e) {}
+      document.querySelector("#go h1").textContent = "Folane에서 그 쪽을 여는 중이에요";
+      document.querySelector("#go p").textContent = "브라우저가 Folane을 열지 물으면 ‘열기’를 눌러 주세요. 이 기기에 Folane이 없거나 문서가 없으면 열리지 않아요.";
+      document.getElementById("link").href = go;
+      document.getElementById("go").hidden = false;
+      document.getElementById("how").hidden = true;
+      location.href = go;
+      return;
+    }
     var state = null;
     try { state = JSON.parse(new URLSearchParams(location.search).get("state") || "null"); } catch (e) { state = null; }
     // 파일 ID가 주소 기록에 남지 않게 지운다
