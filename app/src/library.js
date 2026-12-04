@@ -384,12 +384,25 @@ async function refreshDriveFiles(d, list) {
   const result = d.root && drive.files ? await drive.files(d.root).catch(() => null) : null;
   if (marker !== displayedFiles) return;
   const files = result?.ok ? result.value : [];
-  if (files.length) list.replaceChildren(...files.map((file) => el("button.btn.drive-file", { type: "button", onclick: () => drive.openFile(file.path) },
-    iconEl("pdf"), file.name)));
+  // 1.37.2: 줄마다 지우기(이 기기 사본은 지우고, Drive 사본은 다음 동기화 때 Drive 휴지통으로)
+  if (files.length) list.replaceChildren(...files.map((file) => el("div.drive-file-row", {},
+    el("button.btn.drive-file", { type: "button", onclick: () => drive.openFile(file.path) }, iconEl("pdf"), file.name),
+    drive.trashFile ? iconButton("trash", "지우기", () => deleteDriveFile(file)) : null)));
   else if (d.root && d.connected && drive.pickFiles) {
     const pick = el("button.btn.primary", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 PDF 가져오기");
     list.replaceChildren(el("div.drive-empty", {}, el("p.drive-note", { text: "Drive 웹이나 다른 앱으로 올린 PDF는 여기 바로 보이지 않습니다. ‘Drive에서 PDF 가져오기’로 한 번만 가져오면 됩니다." }), pick));
   } else list.replaceChildren(el("p.drive-note", { text: d.root ? "이 폴더에 PDF가 없습니다." : "기기 폴더를 고르면 여기에 PDF가 보입니다." }));
+}
+
+async function deleteDriveFile(file) {
+  const name = String(file.name).split("/").pop();
+  if (!(await confirmDelete(`‘${name}’ 문서를 지우겠습니까?`, [whereNote(drive), driveTrashNote]))) return;
+  const r = await drive.trashFile(file.path);
+  if (!r?.ok) { toast(r?.error || "지우지 못했습니다.", 5200); return; }
+  toast(deletesPermanently(drive) ? `‘${name}’ 문서를 지웠습니다` : `‘${name}’ 문서를 휴지통으로 옮겼습니다`);
+  displayedFiles = "";
+  const list = document.querySelector(".drive-files");
+  if (list && driveState) refreshDriveFiles(driveState, list);
 }
 
 function renderDrive() {
@@ -629,6 +642,67 @@ async function move(row, target) {
   loadFiles();
 }
 
+// ---------- 지우기(1.37.2, 사용자 “라이브러리에서 폴더 삭제…문서 삭제 기능도 있어야함”) ----------
+// 맥·윈도우는 휴지통으로 옮기고(되살릴 수 있다), 휴지통이 없는 안드로이드·웹은 확인 창에 되돌릴 수 없다고 적는다.
+// Google Drive 칸의 문서는 다음 동기화 때 Drive 사본을 Drive 휴지통으로 보낸다(그사이 다른 기기에서 고쳤으면 지우지 않고 다시 받는다).
+
+function confirmDelete(heading, lines) {
+  return new Promise((resolve) => {
+    const finish = (yes) => { dlg.close(); dlg.remove(); resolve(yes); };
+    const cancel = el("button.btn", { type: "button", text: "취소", onclick: () => finish(false) });
+    const go = el("button.btn.primary.danger", { type: "button", text: "지우기", onclick: () => finish(true) });
+    const dlg = el("dialog.drive-picker.drive-guide-dialog.lib-delete-dialog", { "aria-label": heading },
+      el("h2", { text: heading }),
+      ...lines.map((line) => el("p.drive-note", { text: line })),
+      el("footer.drive-actions.end", {}, cancel, go));
+    dlg.addEventListener("cancel", (event) => { event.preventDefault(); finish(false); });
+    document.body.append(dlg);
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
+const deletesPermanently = (api) => !!api?.deletesPermanently;
+const whereNote = (api) => deletesPermanently(api) ? "이 기기에서 바로 지웁니다. 되돌릴 수 없습니다." : "휴지통으로 옮깁니다. 휴지통에서 다시 꺼낼 수 있습니다.";
+const syncedNote = () => state.local?.syncLabel ? `이 라이브러리는 ${state.local.syncLabel} 폴더 안에 있어 같은 계정의 다른 기기에서도 함께 지워집니다.` : null;
+const driveTrashNote = "Google Drive에 있는 사본은 다음 동기화 때 Drive 휴지통으로 옮깁니다. Drive 휴지통에서 30일 동안 되살릴 수 있고, 그사이 다른 기기에서 고친 문서는 지우지 않고 다시 받습니다.";
+
+async function deleteRow(row) {
+  if (!row.local) return;
+  const api = row.drive ? libDrive : lib;
+  const lines = [whereNote(api), row.drive ? driveTrashNote : syncedNote()].filter(Boolean);
+  if (!(await confirmDelete(`‘${row.name}’ 문서를 지우겠습니까?`, lines))) return;
+  const r = row.drive ? await libDrive.trashFile(row.local) : await lib.trash(row.local);
+  if (!r?.ok) { toast(r?.error || "지우지 못했습니다.", 5200); return; }
+  toast(deletesPermanently(api) ? `‘${row.name}’ 문서를 지웠습니다` : `‘${row.name}’ 문서를 휴지통으로 옮겼습니다`);
+  if (!row.drive) { const st = await lib.state(); if (st.ok) state.local = st.value; }
+  await loadFiles();
+}
+
+/** 고른 분류(라이브러리 맨 위 폴더는 빼고)와 그 안의 PDF 수 */
+function categoryNode(p) {
+  const all = state.local?.tree ? flatten(state.local.tree, 0, "path") : [];
+  return all.find(({ node }) => node.path === p)?.node ?? null;
+}
+const pdfCount = (node) => (node?.count ?? 0) + (node?.children ?? []).reduce((n, c) => n + pdfCount(c), 0);
+
+async function deleteCategory(p) {
+  const node = categoryNode(p);
+  if (!node || p === state.local?.root) return;
+  const n = pdfCount(node), kids = (node.children ?? []).length;
+  const inside = [n ? `PDF ${n}개` : null, kids ? `하위 분류 ${kids}개` : null].filter(Boolean).join("와 ");
+  const lines = [inside ? `이 분류 안의 ${inside}도 함께 지웁니다.` : "빈 분류입니다.", whereNote(lib), syncedNote()].filter(Boolean);
+  if (!(await confirmDelete(`‘${node.name}’ 분류를 지우겠습니까?`, lines))) return;
+  const r = await lib.trash(p);
+  if (!r?.ok) { toast(r?.error || "지우지 못했습니다.", 5200); return; }
+  toast(deletesPermanently(lib) ? `‘${node.name}’ 분류를 지웠습니다` : `‘${node.name}’ 분류를 휴지통으로 옮겼습니다`);
+  const up = p.replace(/[\\/][^\\/]+$/, "");
+  const st = await lib.state();
+  if (st.ok) state.local = st.value;
+  state.place = { kind: "local", path: insideRoot(up) ? up : state.local?.root };
+  await loadFiles();
+}
+
 // ---------- 그리기 ----------
 
 function placeRow(place, name, icon, depth, count, kids, key) {
@@ -750,7 +824,8 @@ function detail() {
   const head = el("div.lib-head", {},
     el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
     el("div.spacer"), search,
-    el("button.btn", { type: "button", disabled: !canAdd, title: "고른 분류에 PDF를 복사해 넣습니다(원본은 그대로). 탐색기에서 끌어 놓아도 됩니다.", onclick: chooseFiles }, iconEl("open"), "PDF 넣기…"));
+    el("button.btn", { type: "button", disabled: !canAdd, title: "고른 분류에 PDF를 복사해 넣습니다(원본은 그대로). 탐색기에서 끌어 놓아도 됩니다.", onclick: chooseFiles }, iconEl("open"), "PDF 넣기…"),
+    p.kind === "local" && lib.trash && p.path !== state.local?.root ? iconButton("trash", "이 분류 지우기", () => deleteCategory(p.path)) : null);
   const body = el("div.lib-content");
   if (!state.local?.root && p.kind === "recent") body.append(firstRun());
   const list = el("div.lib-list2");
@@ -776,12 +851,13 @@ function renderList() {
   const targets = state.place.kind === "drive" ? [] : moveTargets();
   list.replaceChildren(...items.map((row) => {
     // Drive 칸의 문서는 끌어 옮기지 않는다: 동기화 폴더 밖으로 옮겨지면 표시가 Drive에 남지 않는다(Codex 검토)
-    const node = el("div.lib-file", { tabindex: "0", role: "button", draggable: row.drive ? "false" : "true", ondblclick: () => open(row), onkeydown: (e) => { if (e.key === "Enter") open(row); } },
+    const node = el("div.lib-file", { tabindex: "0", role: "button", draggable: row.drive ? "false" : "true", ondblclick: () => open(row), onkeydown: (e) => { if (e.key === "Enter") open(row); else if (e.key === "Delete" && ((state.place.kind === "local" && lib.trash) || (row.drive && libDrive?.trashFile))) deleteRow(row); } },
       iconEl("pdf"),
       el("div.meta", {}, el("div.n", { text: row.name }), el("div.d", { text: row.detail })),
       el("button.btn.small", { type: "button", onclick: () => open(row) }, "열기"),
       targets.length ? iconButton("moveTo", "다른 분류로 옮기기 · 왼쪽 분류로 끌어 놓아도 됩니다", (e) => popMenu(e, targets.map((t) => ({ label: t.label, run: () => move(row, t.place) })))) : null,
-      row.local ? iconButton("folder", "탐색기에서 보기", () => lib.reveal(row.local)) : null);
+      row.local ? iconButton("folder", "탐색기에서 보기", () => lib.reveal(row.local)) : null,
+      (state.place.kind === "local" && lib.trash) || (row.drive && libDrive?.trashFile) ? iconButton("trash", "지우기", () => deleteRow(row)) : null);
     if (!row.drive) node.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", `yeobaek-lib:${row.id}`); e.dataTransfer.effectAllowed = "move"; });
     return node;
   }));
@@ -835,7 +911,7 @@ function render() {
 }
 
 // 자동 점검이 부를 수 있게(맥판 LibraryModel과 같은 동작)
-window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, loadLocal, chooseRoot, connectFolder };
+window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, loadLocal, chooseRoot, connectFolder, deleteRow, deleteCategory };
 
 if (driveView) showDrive();
 else { skeleton(); await loadLocal(); }

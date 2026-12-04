@@ -347,3 +347,20 @@ html.platform-android .selbar { overflow: visible; }
 .drive-screen .drive-box > h2:first-child + .btn.drive-connect { background: var(--accent); color: #fff; border-color: transparent; box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent); }
 .drive-screen .drive-box > h2:first-child + .btn.drive-connect .icon { color: #fff; }
 html.drive-view .toolbar .title, body:has(.drive-screen) > #app > .toolbar .title { visibility: hidden; }
+
+/* 1.37.2 지우기 확인 창: 지우는 단추만 빨강(애플 systemRed), 나머지는 다른 확인 창과 같다 */
+.btn.primary.danger, .btn.primary.danger:hover { background: #FF3B30; border-color: #FF3B30; color: #fff; box-shadow: 0 4px 14px rgba(255, 59, 48, .28); }
+.btn.primary.danger:hover { background: #E0352B; }
+.lib-delete-dialog { max-width: 440px; }
+.lib-delete-dialog h2 { overflow-wrap: anywhere; }
+.lib-file .icon-btn[aria-label="지우기"]:hover, .lib-head .icon-btn[aria-label="이 분류 지우기"]:hover { color: #FF3B30; }
+/* 1.37.2: 오른쪽 칸이 안의 내용 폭만큼 넓어져 좁은 창에서 창 밖으로 밀리던 것(검색 칸·줄 끝 단추가 잘림)을 창 안에 맞춘다 */
+.lib-shell { grid-template-columns: 270px minmax(0, 1fr); }
+.lib-detail { min-width: 0; }
+/* 1.37.2 Drive 화면: 문서 줄 = 여는 단추 + 지우기. 줄 사이 선은 줄 단위로 */
+.drive-file-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.drive-file-row .drive-file { flex: 1 1 auto; }
+.drive-file-row .icon-btn { flex: none; }
+.drive-file-row .icon-btn:hover { color: #FF3B30; }
+.drive-screen .drive-file-row + .drive-file-row { border-top: 0.5px solid var(--stroke); }
+.drive-screen .drive-file-row .drive-file + .drive-file { border-top: 0; }
