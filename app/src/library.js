@@ -236,7 +236,8 @@ function chooseRemoteFolder() {
     if (!id || id === "root") throw new Error("Google Drive에서 폴더를 열고 주소창의 링크를 복사하십시오.");
     await addFolder(id);
   });
-  const browse = folderButton("Google에서 직접 찾아 추가", () => addFolder(null));
+  // 목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나온다(drive.file). 내 드라이브의 다른 폴더를 고르는 단추를 늘 보이게 둔다(2026-12-05 사용자 “구글 드라이브 목록이 안 나온다”)
+  const browse = folderButton("Drive에서 폴더 고르기…", () => addFolder(null));
   const create = folderButton("폴더 만들기", async () => {
     if (!folderName.value.trim()) throw new Error("새 폴더 이름을 적으십시오.");
     const result = await drive.createRemoteFolder(folderName.value, place, account);
@@ -251,7 +252,7 @@ function chooseRemoteFolder() {
   });
   const linkRow = el("form.drive-actions", { onsubmit: (event) => { event.preventDefault(); addLink.click(); } }, link, addLink);
   const linkMethods = el("details.drive-picker-more", {},
-    el("summary", { text: "기존 Drive 폴더 링크로 추가" }), linkRow, browse);
+    el("summary", { text: "폴더 링크로 추가" }), linkRow);
   const createMethods = el("details.drive-picker-more", {},
     el("summary", { text: "새 폴더 만들기" }),
     el("form.drive-actions", { onsubmit: (event) => { event.preventDefault(); create.click(); } }, folderName, create));
@@ -260,7 +261,10 @@ function chooseRemoteFolder() {
       el("h2", { text: "동기화할 Google Drive 폴더" }),
       el("div.drive-picker-location", {}, back, path), search),
     list,
-    el("section.drive-picker-options", {}, drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
+    el("section.drive-picker-options", {},
+      drive.pickRemoteFolder ? el("div.drive-picker-browse", {}, browse,
+        el("p.drive-note", { text: "목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나옵니다(Google 정책). 내 드라이브의 다른 폴더는 ‘Drive에서 폴더 고르기’로 가져오십시오." })) : null,
+      drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
     el("footer.drive-actions.end", {}, defaultFolder,
       el("button.btn", { type: "button", text: "취소", onclick: () => dialog.close() }), use));
   dialog.addEventListener("close", () => {
@@ -276,7 +280,6 @@ function chooseRemoteFolder() {
     checkAccount();
     if (!result?.ok) throw new Error(result?.error || "Drive 폴더 목록을 불러오지 못했습니다.");
     for (const item of result.value) entries.set(item.id, item);
-    if (!entries.size) linkMethods.open = true;
   }).catch((error) => { if (dialog.open) status.textContent = error.message; }).finally(() => {
     loading = false;
     if (dialog.open) render();

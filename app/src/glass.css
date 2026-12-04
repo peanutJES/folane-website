@@ -274,6 +274,8 @@ html.platform-android .selbar { overflow: visible; }
 .drive-folder-entry span:not(.icon), .drive-folder-entry small { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .drive-folder-entry small { margin-inline-start: auto; color: var(--text-2); }
 .drive-picker-empty { padding: 9px 6px; }
+.drive-picker-browse { display: grid; gap: 4px; justify-items: start; }
+.drive-picker-browse .drive-note { margin: 0; font-size: 12px; color: var(--text-2); }
 .drive-picker-more > summary { padding-block: 4px; font-size: 12px; cursor: pointer; }
 .drive-picker-more > form { margin-block: 6px; }
 .drive-picker-status:empty { display: none; }

@@ -2,6 +2,13 @@
 // 문장은 쓰는 사람이 할 수 있게 된 일로 적는다(코드 이름 말고).
 window.FOLANE_CHANGES = [
   {
+    version: "1.36.6",
+    date: "2026-12-05",
+    items: [
+      { title: "내 드라이브의 다른 폴더도 동기화 폴더로 고릅니다", text: "‘동기화할 Google Drive 폴더’ 창에 ‘Drive에서 폴더 고르기’ 단추를 늘 보이게 두었습니다. 목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나오므로(Google 정책), 그 밖의 내 드라이브 폴더는 이 단추를 눌러 Google 창에서 고르면 목록에 들어옵니다.", platform: ["win", "mac", "android"] },
+    ],
+  },
+  {
     version: "1.36.5",
     date: "2026-12-05",
     items: [
