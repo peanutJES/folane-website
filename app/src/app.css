@@ -1525,7 +1525,8 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 .ob-overlay .btn.primary:active:not(:disabled) { transform: scale(.97); }
 
 .icon.ob-icon { display: inline-flex; align-items: center; justify-content: center; }
-.icon.ob-icon img { width: 19px; height: 19px; display: block; }
+.icon.notion-icon { display: inline-flex; align-items: center; justify-content: center; }
+.icon.ob-icon img, .icon.notion-icon img { width: 19px; height: 19px; display: block; }
 
 /* 1.26.1 옵시디언 처음 안내·노트 모양 미리 보기 */
 .ob-intro { border: 1px solid color-mix(in srgb, #6c31e3 28%, var(--stroke)); border-radius: 12px; background: color-mix(in srgb, #6c31e3 5%, var(--surface)); }
@@ -1656,6 +1657,15 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 .cn-dialog > h3 { margin: 0; font-size: 17px; }
 .cn-guide, .ob-guide { margin: 4px 0; }
 .cn-notion-mark { width: 18px; height: 18px; flex: none; }
+.cn-dest-list { display: grid; gap: 2px; max-height: 220px; overflow: auto; padding: 4px; border: 1px solid var(--stroke); border-radius: 10px; background: var(--surface); }
+.cn-dest { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.cn-dest:hover { background: var(--glass-hover, rgba(0,0,0,.04)); }
+.cn-dest[aria-selected="true"] { background: var(--accent-soft); }
+.cn-dest-ic { width: 20px; text-align: center; flex: none; }
+.cn-dest-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-dest small { color: var(--text-2); flex: none; }
+.cn-row.wrap { flex-wrap: wrap; }
+.cn-more > summary { cursor: pointer; font-size: 13px; color: var(--text-2); padding-block: 4px; }
 .cn-notion-h { display: flex; align-items: center; gap: 8px; }
 .cn-to-notion { display: inline-flex; align-items: center; gap: 6px; }
 .cn-to-notion .cn-notion-mark { width: 16px; height: 16px; }

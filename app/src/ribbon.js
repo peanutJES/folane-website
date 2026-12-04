@@ -35,7 +35,7 @@ const LABEL = {
   select: "선택", highlight: "하이라이트", underline: "밑줄", strike: "취소선", pen: "펜", note: "메모", eraser: "지우개", text: "글자",
   color: "색", record: "음성 메모", dictate: "말로 메모", hide: "표시 숨기기", insert: "그림·서명", ruler: "자",
   translate: "문서 번역", ocr: "글자 인식", margin: "메모 칸", spread: "두 쪽 보기", zoomOut: "축소", zoomIn: "확대", fit: "폭 맞춤",
-  back: "뒤로", forward: "앞으로", speak: "소리로 읽기", open: "열기", print: "인쇄", obsidian: "옵시디언", citenote: "인용 노트", folder: "폴더에 넣기",
+  back: "뒤로", forward: "앞으로", speak: "소리로 읽기", open: "열기", print: "인쇄", obsidian: "옵시디언", citenote: "인용 노트", notion: "노션", folder: "폴더에 넣기",
 };
 
 /** 툴바에 없던 일(예전엔 ⋯ 메뉴 안) — 이 툴바에서 새로 단추로 꺼낸다 */
@@ -65,7 +65,7 @@ const TABS = [
   { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage"], ["ruler"]] },
   { id: "ai", label: "AI·번역", groups: [["translate", "ocr"], ["papers"], ["aiSettings", "localAI"]] },
   { id: "view", label: "보기", groups: [["margin", "railAlign"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
-  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "obsidian", "citenote"], ["library", "folder", "drive"]] },
+  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "obsidian", "notion", "citenote"], ["library", "folder", "drive"]] },
 ];
 /** 그리기 도구를 고르면 그 도구가 있는 분류로 */
 const TOOL_TAB = { select: "mark", highlight: "mark", underline: "mark", strike: "mark", pen: "mark", eraser: "mark", note: "mark", text: "insert" };

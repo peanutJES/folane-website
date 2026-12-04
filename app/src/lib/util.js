@@ -31,6 +31,8 @@ export function viewportRect(vp, r) {
 
 export function iconEl(name, cls = "") {
   // 옵시디언(1.26): 옵시디언 공식 앱 아이콘 그림을 그대로 쓴다(Fluent 아이콘 묶음에 없고, 상표 그림은 고치지 않는다)
+  // 노션(1.37): Folane이 직접 그린 표시(흰 종이 위 굵은 N, 공식 로고 아님)
+  if (name === "notion") return el(`span.icon.notion-icon${cls ? "." + cls : ""}`, {}, el("img", { src: "assets/notion-mark.svg", alt: "", width: 20, height: 20, draggable: "false" }));
   if (name === "obsidian") return el(`span.icon.ob-icon${cls ? "." + cls : ""}`, {}, el("img", { src: "assets/obsidian.svg", alt: "", width: 20, height: 20, draggable: "false" }));
   return el(`span.icon${cls ? "." + cls : ""}`, { html: icon(name) });
 }

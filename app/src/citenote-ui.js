@@ -28,7 +28,7 @@ const notionHead = (text) => el("h3.cn-notion-h", {}, notionMark(), text);
 const notionOwn = () => el("p.cn-note.cn-own", { text: "노션 API 토큰은 각자 자기 노션 계정에서 만들어 넣습니다. 다른 사람의 API 토큰을 넣으면 그 사람 노션에 들어갑니다. 쓰는 기기마다 한 번 넣고, 노션 무료 요금제로도 됩니다." });
 const notionGif = () => el("figure.cn-guide", {}, el("img", { src: "assets/notion-connect.gif", alt: "노션에서 새 연결을 만들고 API 토큰을 Folane에 붙여 넣은 뒤, 노션 페이지에 Folane 연결을 더하고 그 페이지 링크를 붙여 넣어 보내는 안내 그림" }));
 
-export async function openCiteNote(reader) {
+export async function openCiteNote(reader, { notion: openNotion = false } = {}) {
   if (document.querySelector(".cn-overlay")) return;
   const y = window.yeobaek;
   const meta = await metaOf(reader);
@@ -45,7 +45,8 @@ export async function openCiteNote(reader) {
   const memoBox = el("input", { type: "checkbox", checked: memos });
   const preview = el("div.cn-preview", { tabindex: "0", "aria-label": "미리 보기" });
   const status = el("p.cn-status", { role: "status" });
-  const built = () => CN().build(looked, reader.marks, { labels, memos, citation: line.value });
+  let sendAI = store("folane.notionAI") !== "0";
+  const built = () => CN().build({ ...looked, docId, path: meta.path }, reader.marks, { labels, memos, citation: line.value, ai: sendAI });
 
   function draw() {
     const b = built();
@@ -125,33 +126,84 @@ export async function openCiteNote(reader) {
       return;
     }
     if (!st.parent) {
-      const ok = el("button.btn.primary", { type: "button", text: "이 페이지로" });
+      // 보낼 곳 고르기(1.37): Folane 연결이 볼 수 있는 페이지·데이터베이스 목록에서 고른다. 링크 붙여 넣기는 접어 둔다
+      const list = el("div.cn-dest-list", { role: "listbox", "aria-label": "노션 페이지와 데이터베이스" }, el("p.cn-note", { text: "노션에서 찾는 중…" }));
+      let chosen = null;
+      const use = el("button.btn.primary", { type: "button", text: "이 곳으로 보내기", disabled: true });
+      const mkdb = el("button.btn", { type: "button", text: "이 페이지 안에 ‘Folane 문헌’ 데이터베이스 만들기", disabled: true });
+      const again = el("button.btn.small", { type: "button", text: "다시 찾기" });
+      const pick = (d, row) => {
+        chosen = d;
+        for (const n of list.querySelectorAll(".cn-dest")) n.setAttribute("aria-selected", n === row ? "true" : "false");
+        use.disabled = false; mkdb.disabled = d.kind !== "page";
+      };
+      const load = async () => {
+        chosen = null; use.disabled = true; mkdb.disabled = true;
+        list.replaceChildren(el("p.cn-note", { text: "노션에서 찾는 중…" }));
+        const r = await y.notion.search("");
+        if (!r?.ok) { list.replaceChildren(el("p.cn-note", { text: r?.error || "노션 목록을 받지 못했습니다." })); return; }
+        if (!r.value.length) {
+          list.replaceChildren(el("p.cn-note", { text: "Folane 연결이 볼 수 있는 노션 페이지가 없습니다. 노션에서 인용을 모을 페이지를 열고 ••• → ‘더 보기’ → ‘연결 추가’에서 Folane을 고른 뒤 ‘다시 찾기’를 누르십시오." }));
+          return;
+        }
+        list.replaceChildren(...r.value.map((d) => {
+          const row = el("button.cn-dest", { type: "button", role: "option", "aria-selected": "false" },
+            el("span.cn-dest-ic", { text: d.icon || (d.kind === "database" ? "🗂" : "📄") }),
+            el("span.cn-dest-t", { text: d.title }), el("small", { text: d.kind === "database" ? "데이터베이스" : "페이지" }));
+          row.addEventListener("click", () => pick(d, row));
+          return row;
+        }));
+      };
+      use.addEventListener("click", () => run(use, () => y.notion.setParent(chosen.id)));
+      mkdb.addEventListener("click", () => run(mkdb, () => y.notion.createLibrary(chosen.id)));
+      again.addEventListener("click", load);
+      const ok = el("button.btn", { type: "button", text: "이 페이지로" });
       ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
-      notionBox.replaceChildren(notionHead("인용 노트를 모을 노션 페이지"), notionGif(),
-        el("ol.cn-steps", {},
-          el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
-          el("li", { text: "오른쪽 위 ••• → ‘더 보기’ → ‘연결’ 그룹의 ‘연결 추가’에서 방금 만든 연결(Folane)을 고릅니다. 개인 액세스 토큰이면 이 단계는 건너뜁니다." }),
-          el("li", { text: "••• → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
-        el("div.cn-row", {}, pageIn, ok), note,
+      notionBox.replaceChildren(notionHead("노션에서 보낼 곳 고르기"),
+        el("p.cn-note", { text: "Folane 연결을 더한 노션 페이지만 아래에 보입니다. 데이터베이스를 만들면 논문마다 한 줄씩 제목·저자·연도·학술지·DOI·읽은 날짜·상태·인용 수가 채워집니다." }),
+        list, el("div.cn-row.wrap", {}, use, mkdb, again), note,
+        el("details.cn-more", {}, el("summary", { text: "목록에 없으면: 링크로 고르기" }),
+          notionGif(),
+          el("ol.cn-steps", {},
+            el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
+            el("li", { text: "오른쪽 위 ••• → ‘더 보기’ → ‘연결’ 그룹의 ‘연결 추가’에서 방금 만든 연결(Folane)을 고릅니다. 개인 액세스 토큰이면 이 단계는 건너뜁니다." }),
+            el("li", { text: "••• → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
+          el("div.cn-row", {}, pageIn, ok)),
         el("button.btn.small", { type: "button", text: "노션 연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } }));
+      load();
       return;
     }
-    const send = el("button.btn.primary", { type: "button", text: "보내기" });
+    const isDb = st.parent.kind === "database";
+    const sent = await y.notion.docState?.(docId);
+    const send = el("button.btn.primary", { type: "button", text: sent ? "새로 칠한 문장 보내기" : "보내기" });
+    const aiBox = el("input", { type: "checkbox", checked: sendAI });
+    aiBox.addEventListener("change", () => { sendAI = aiBox.checked; store("folane.notionAI", sendAI ? "1" : "0"); });
     send.addEventListener("click", async () => {
       send.disabled = true; note.textContent = "노션에 보내는 중…";
       const b = built();
-      const r = await y.notion.send({ citation: b.citation, items: b.items });
+      const today = new Date().toISOString().slice(0, 10);
+      const r = await y.notion.send({ docKey: docId, citation: b.citation, paper: b.paper, items: b.items, today });
       send.disabled = false;
       if (!r?.ok) { note.textContent = r?.error || "보내지 못했습니다."; return; }
-      note.replaceChildren(`노션에 새 페이지를 만들고 인용 ${r.value.count}개를 넣었습니다. `,
-        ...(r.value.url ? [el("button.btn.small", { type: "button", text: "노션에서 열기", onclick: () => y.notion.openUrl(r.value.url) })] : []));
+      const v = r.value;
+      const msg = v.updated
+        ? (v.count ? `노션의 같은 ${isDb ? "줄" : "페이지"}에 새로 칠한 문장 ${v.count}개를 덧붙였습니다. ` : "새로 칠한 문장이 없습니다. 노션에 이미 다 있습니다. ")
+        : `노션에 새 ${isDb ? "줄" : "페이지"}을 만들고 인용 ${v.count}개를 넣었습니다. `;
+      note.replaceChildren(msg, ...(v.url ? [el("button.btn.small", { type: "button", text: "노션에서 열기", onclick: () => y.notion.openUrl(v.url) })] : []));
+      send.textContent = "새로 칠한 문장 보내기";
     });
     notionBox.replaceChildren(notionHead("노션으로 보내기"),
-      el("p.cn-note", {}, `보낼 곳: ${st.parent.kind === "database" ? "데이터베이스" : "페이지"} ‘${st.parent.title}’ 아래에 논문마다 새 페이지가 생깁니다.`),
-      el("div.cn-row", {}, send,
+      el("p.cn-note", {}, isDb
+        ? `보낼 곳: 데이터베이스 ‘${st.parent.title}’ — 논문마다 한 줄이 생기고 제목·저자·연도 같은 칸이 채워집니다.`
+        : `보낼 곳: 페이지 ‘${st.parent.title}’ — 그 아래에 논문마다 새 페이지가 생깁니다.`),
+      ...(sent ? [el("p.cn-note.cn-own", {}, "이 논문은 노션에 있습니다. 다시 보내면 새로 칠한 문장만 덧붙이고, 노션에서 직접 고친 글은 그대로 둡니다. ",
+        ...(sent.url ? [el("button.btn.small", { type: "button", text: "노션에서 열기", onclick: () => y.notion.openUrl(sent.url) })] : []))] : []),
+      el("label.cn-check", {}, aiBox, el("span", { text: "AI 설명도 보내기(표시에 단 AI 대화를 접기 블록으로)" })),
+      el("div.cn-row.wrap", {}, send,
         el("button.btn.small", { type: "button", text: "보낼 곳 바꾸기", onclick: async () => { await y.notion.clearParent(); drawNotion(); } }),
         el("button.btn.small", { type: "button", text: "연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } })),
-      note);
+      note,
+      el("p.cn-note", { text: "인용마다 ‘↗ Folane’ 링크가 붙어, 노션에서 누르면 이 문서의 그 쪽이 열립니다(이 기기에 Folane이 있을 때). 형광펜 색은 노션 글자 바탕색으로 옮깁니다." }));
   }
   toNotion?.addEventListener("click", async () => {
     notionBox.hidden = !notionBox.hidden;
@@ -172,6 +224,8 @@ export async function openCiteNote(reader) {
   reader.root.append(overlay);
   draw();
   copy.focus();
+  if (openNotion && toNotion && !toNotion.disabled) toNotion.click();
+  else if (openNotion && toNotion) status.textContent = "노션으로 보낼 형광펜·밑줄이 아직 없습니다. 문서에서 문장을 칠한 뒤 다시 누르십시오.";
   // 서지 줄을 고친 적이 없고 DOI가 있으면 바로 채운다
   if (!store(key) && meta.doi) lookup(true);
 }
