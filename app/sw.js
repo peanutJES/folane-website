@@ -1,5 +1,5 @@
-// Folane 웹판 1.37.0
-const CACHE = "folane-web-1.37.0";
+// Folane 웹판 1.37.1
+const CACHE = "folane-web-1.37.1";
 self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["./", "src/index.html", "src/library.html", "src/app.js", "src/app.css", "android/host.js", "android/android.css", "android/web.css"]).catch(() => {}))); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith("folane-web-") && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", (e) => {

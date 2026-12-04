@@ -161,6 +161,8 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
       ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
       notionBox.replaceChildren(notionHead("노션에서 보낼 곳 고르기"),
         el("p.cn-note", { text: "Folane 연결을 더한 노션 페이지만 아래에 보입니다. 데이터베이스를 만들면 논문마다 한 줄씩 제목·저자·연도·학술지·DOI·읽은 날짜·상태·인용 수가 채워집니다." }),
+        // 1.37.1(사용자 “새 흐름 GIF”): 노션 → 목록에서 고르기 → 문헌 데이터베이스 → 보내기 → 노션 표 → 다시 보내기(scripts/guide-gif/notion-library.html)
+        el("figure.cn-guide", {}, el("img", { src: "assets/notion-library.gif", alt: "도구의 노션을 눌러 목록에서 페이지를 고르고 Folane 문헌 데이터베이스를 만든 뒤 보내면 노션 표에 논문 한 줄과 색이 칠해진 인용이 생기고, 다시 보내면 새로 칠한 문장만 덧붙는 안내 그림" })),
         list, el("div.cn-row.wrap", {}, use, mkdb, again), note,
         el("details.cn-more", {}, el("summary", { text: "목록에 없으면: 링크로 고르기" }),
           notionGif(),
