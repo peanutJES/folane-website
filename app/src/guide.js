@@ -1,0 +1,192 @@
+// 새 기능 따라 하기(1.15, 사용자 요청 “새로 생긴 건 인터랙티브하게 하나씩 움직여서 하게”).
+// 실제 화면 위에서 빛나는 테두리가 단추에서 단추로 옮겨 가고, 사용자가 그 단추를 직접 눌러야 다음으로 넘어간다.
+// 직접 하기 어려운 단계는 ‘대신 해 주기’로 한 번에 해 보인다. 그만두면 언제든 ⋯ 메뉴의 ‘새 기능 따라 하기’로 다시 연다.
+import { el, store, save } from "./lib/util.js";
+
+/** 판마다 따라 할 단계. wait: 다음으로 넘어갈 신호(reader.emitGuide), click: 대상 단추를 누르면 넘어간다 */
+const GUIDES = [
+  {
+    version: "1.15.0",
+    title: "1.15에서 새로 생긴 것",
+    steps: [
+      { target: (r) => r.moreButton, title: "도구는 ⋯ 메뉴에 있습니다", text: "툴바 오른쪽 끝 ⋯ 단추를 눌러 보십시오. 맨 위에 녹음, 그 아래 ‘도구’·‘보기’·‘툴바 꾸미기’가 있습니다. 메뉴는 바깥을 누르면 닫힙니다.", click: true },
+      { target: (r) => r.toolbarEl, title: "툴바를 내 손에 맞게", text: "툴바의 빈 곳을 마우스 오른쪽 단추로 누르거나(휴대폰은 ⋯ › 툴바 꾸미기) 아래 단추를 눌러 ‘툴바 꾸미기’를 열어 보십시오.", wait: "toolbar:opened", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() } },
+      { target: () => document.querySelector(".tb-row .tb-switch"), title: "안 쓰는 단추 빼기", text: "안 쓰는 단추의 스위치를 꺼 보십시오. 바로 툴바에서 빠집니다. 뺀 도구도 단축키와 ⋯ › 도구로 쓸 수 있습니다.", wait: "toolbar:changed" },
+      { target: () => document.querySelector(".tb-row .tb-grip"), title: "자리 옮기기", text: "⠿를 잡고 위아래로 끌어 보십시오. ↑↓ 단추를 눌러도 한 칸씩 옮겨집니다.", wait: "toolbar:changed" },
+      { target: () => document.querySelector(".tb-dialog .btn.primary"), title: "다 했으면 닫기", text: "‘다 했습니다’를 눌러 닫으십시오. 처음 배치로 돌아가고 싶으면 ‘처음 배치로 되돌리기’를 누르면 됩니다.", wait: "toolbar:closed" },
+      // 휴대폰은 메모 칸·AI 칸이 문서를 덮어서 막대가 가려지므로 먼저 접는다
+      { enter: (r) => { if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오. 고른 글 위에 막대가 뜹니다.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
+      { target: (r) => r.barEl?.querySelector('[aria-label^="소리로 읽기"]'), title: "자연스러운 목소리로 듣기", text: "스피커를 누르면 고른 글을 읽습니다. AI 설정의 ‘소리로 읽기 목소리’에서 Gemini나 ChatGPT 목소리를 고르면 사람이 읽듯 들립니다. 요금도 거기 나옵니다.", click: true, act: { label: "AI 설정 열기", run: () => window.yeobaek.ai.openSettings() } },
+      { target: (r) => r.barEl?.querySelector('[aria-label^="음성 메모 녹음"]'), title: "말로 메모 남기기", text: "마이크를 누르면 그 글에 메모를 달고 바로 녹음합니다. 메모 칸 카드의 ‘멈추기’로 끝내고, ‘글로 받아쓰기’로 글로 바꿉니다.", next: "다 했습니다" },
+    ],
+  },
+  {
+    version: "1.16.0",
+    title: "1.16에서 새로 생긴 것",
+    steps: [
+      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "툴바에서 바로 듣기", text: "스피커 단추를 누르면 이 쪽·여기부터 끝까지·쪽 범위 가운데 골라 읽습니다. 쪽수·각주·ISSN 같은 줄은 건너뛰고 본문만 읽고, 한 번 더 누르면 멈춥니다. 목소리와 모델은 AI 설정에서 고릅니다.", click: true, act: { label: "AI 설정 열기", run: () => window.yeobaek.ai.openSettings() } },
+      { target: (r) => r.recordButton?.isConnected ? r.recordButton : r.moreButton, title: "툴바에서 바로 녹음", text: "마이크는 지금 보는 쪽에 메모를 붙이고 바로 녹음하고, 옆 단추는 녹음을 멈추면 글로 받아 씁니다. 녹음 중에 다시 누르면 멈춥니다.", next: "다음" },
+      { target: (r) => r.aiButton, title: "지금 쓰는 AI", text: "AI 단추의 아이콘이 지금 쓰는 회사입니다(Gemini·ChatGPT·Claude, 내 컴퓨터 AI는 모니터 그림). 마우스를 올리면 모델 이름도 나옵니다.", next: "다음" },
+      { target: (r) => r.floatTools?.isConnected ? r.floatTools.querySelector(".tf-grip") : r.toolbarEl, title: "도구 막대를 원하는 곳에", text: "툴바 꾸미기에서 그리기 도구를 ‘떠 있는 막대’로 꺼내면 ⠿를 끌어 화면 어디에나 둘 수 있습니다. ⇄로 가로·세로를 바꾸고 –로 작게 접습니다. 휴대폰은 툴바를 화면 아래로도 옮깁니다.", wait: "toolbar:changed", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() } },
+      { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
+      { target: (r) => r.barEl?.querySelector('[aria-label^="AI로 번역"]'), title: "번역할 말 고르기", text: "번역 단추를 누르면 메모 카드에 번역이 나오고, 카드의 ‘→ 한국어’ 칸에서 다른 말로 바꾸면 다시 번역합니다. 고른 말은 다음 번역에도 씁니다(AI 설정 › 고른 글 번역).", click: true },
+      { target: (r) => r.railEl, title: "도식은 달라고 할 때만", text: "AI 답 아래 ‘도식으로 보기’·‘예를 들어 줘’·‘더 쉽게’·‘한 줄로’를 누르면 그렇게 다시 풀어 줍니다. 메모는 이제 메모 칸 맨 위부터 차곡차곡 쌓입니다(보기 메뉴에서 바꿉니다).", next: "다 했습니다" },
+    ],
+  },
+  // 1.21.18(사용자 지적 “새 기능 따라 하기가 왜 1.16에서 멈춤?”): 1.17~1.21에서 손에 닿는 것을 모아 한 번에. 앞으로 판이 올라가면 여기에 한 묶음씩 더한다
+  {
+    version: "1.21.18",
+    title: "1.17~1.21에서 새로 생긴 것",
+    summary: "논문 찾기, 빠르게 듣기, 용량 줄이기, 문서 번역, 라이브러리와 새 노트를 화면에서 하나씩 짚어 봅니다. 1분쯤 걸립니다.",
+    steps: [
+      { enter: (r) => { if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오. 첫 글자부터 정확히 잡힙니다.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
+      { target: (r) => r.barEl?.querySelector('[aria-label^="관련 논문"]') || r.barEl, title: "고른 말로 논문 찾기", text: "돋보기 문서 단추를 누르면 고른 말로 논문을 찾습니다. 찾는 대로 하나씩 나오고, AI가 참고문헌도 추천합니다. 추천은 실제로 있는 문헌인지 확인한 것만 보여 줍니다.", next: "다음" },
+      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "빠르게 듣기", text: "스피커로 읽기 시작하면 위에 뜨는 막대의 ‘1.0×’를 눌러 1배부터 2배까지 0.2배씩 빠르게 듣습니다. 고른 속도는 다음에도 그대로입니다.", next: "다음" },
+      { target: (r) => r.moreButton, title: "용량 줄이기·글자 인식", text: "⋯ › 도구에 ‘PDF 용량 줄이기’가 있습니다. 열면 바로 줄여 보고 얼마나 줄었는지 보여 줍니다. 스캔 PDF는 ‘글자 인식’으로 쪽 범위를 골라 글자를 읽히고, 도중에 멈출 수도 있습니다.", next: "다음", act: { label: "용량 줄이기 열기", run: (r) => r.openCompress() } },
+      { target: (r) => r.moreButton, title: "문서 번역은 원래 폴더에", text: "⋯ › 도구 › 문서 번역은 어느 단계인지와 방금 옮긴 문단을 보여 주고, 다 되면 원래 PDF가 있던 폴더에 새 PDF로 저장합니다. 학술 용어는 국내에서 쓰는 번역어로 옮깁니다(예: governmentality → 통치성).", next: "다음" },
+      { target: (r) => r.sidebarButton, title: "라이브러리와 새 노트", text: "시작 화면은 라이브러리부터 보여 줍니다. 왼쪽 아래 폴더 단추로 새 분류를 만들고, ‘새 노트’에서 줄·모눈·점 같은 종이를 골라 빈 노트를 엽니다.", next: "다 했습니다" },
+    ],
+  },
+  // 1.25(사용자 요청 “새 기능은 눈으로 볼 수 있게, 테두리를 그리는 식으로 인터랙티브하게”): 1.22~1.25에서 화면에 닿는 것
+  {
+    version: "1.25.0",
+    title: "1.22~1.25에서 새로 생긴 것",
+    summary: "읽는 곳 따라가기, 다른 쪽 메모, 고른 부분 묻기 창, 쪽수 근거, ChatGPT 구독 로그인을 화면에서 하나씩 짚어 봅니다. 1분쯤 걸립니다.",
+    steps: [
+      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "읽는 곳 따라가기", text: "스피커 단추를 눌러 메뉴를 열어 보십시오. 맨 아래 ‘읽는 곳 따라가기’를 켜면 지금 읽는 문장을 문서에 칠하며 따라갑니다. 문헌 표시 ‘(Kim, 2020)’와 겹쳐 적은 원어는 건너뜁니다.", click: true },
+      { enter: () => document.querySelectorAll(".menu-pop").forEach((n) => n.remove()), target: (r) => r.railEl, title: "다른 쪽 메모도 남습니다", text: "다른 쪽으로 넘어가도 그 쪽 메모가 ‘12쪽 메모 3개 · 다른 쪽’ 머리줄로 접혀 남습니다. 머리줄을 누르면 펼쳐집니다.", next: "다음" },
+      { target: (r) => r.aiButton, title: "고른 부분은 따로 창에서", text: "AI 답에서 글을 골라 ‘이 부분 묻기’를 누르면 따로 창이 뜹니다. 끌어 옮기고 크기를 바꾸고, 그 안에서 더 묻고 메모로 남깁니다. 답의 ‘222쪽’ 같은 쪽수를 누르면 그 쪽으로 가서 근거 구절을 칠합니다.", next: "다음" },
+      { target: (r) => r.aiButton, title: "ChatGPT 구독으로 로그인", text: "AI 설정의 ‘ChatGPT 구독 (로그인)’에서 API 키 없이 내 ChatGPT 플랜으로 답을 받습니다(맥·윈도우). 아래 단추로 그 자리를 열어 보겠습니다.", act: { label: "AI 설정에서 보기", run: () => window.yeobaek.ai.openSettings("chatgpt", "chatgpt") }, next: "다 했습니다" },
+    ],
+  },
+  {
+    version: "1.26.0",
+    title: "1.26에서 새로 생긴 것",
+    summary: "옵시디언으로 보내기, 표시 인용 복사, 낱말만 칠하는 따라가기를 짚어 봅니다. 30초쯤 걸립니다.",
+    steps: [
+      { target: (r) => r.moreButton, title: "옵시디언으로 보내기", text: "더 보기 메뉴의 ‘옵시디언으로 보내기’를 누르면 이 PDF의 표시·메모·AI 설명이 볼트에 문헌 노트로 모입니다. 노트의 링크를 누르면 Folane의 그 쪽으로 돌아옵니다. 아래 단추로 창을 열어 보겠습니다.", act: window.yeobaek?.obsidian ? { label: "보내기 창 열기", run: (r) => import("./obsidian-ui.js").then((m) => m.openObsidianSheet(r)) } : undefined, next: "다음" },
+      { target: (r) => r.railEl, title: "표시를 옵시디언 인용으로", text: "형광펜이나 밑줄을 누르면 막대 끝 휴지통 옆에 보석 모양 단추가 생깁니다. 누르면 그 구절을 Folane으로 돌아오는 링크와 함께 복사합니다.", next: "다음" },
+      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "따라가기가 낱말만 칠합니다", text: "소리로 읽기에서 ‘따라가기’를 켜면 이제 읽는 낱말 몇 개만 칠하고 읽는 대로 옮겨 갑니다.", next: "다 했습니다" },
+    ],
+  },
+];
+
+export const latestGuide = () => GUIDES[GUIDES.length - 1];
+
+export class Guide {
+  constructor(reader) {
+    this.reader = reader;
+    this.run = null;
+  }
+
+  /** 새 판을 처음 열었을 때 한 번 묻는다 */
+  offer() {
+    const g = latestGuide();
+    const done = store("guidesDone", []);
+    if (done.includes(g.version)) return;
+    save("guidesDone", [...done, g.version]);
+    const box = el("div.guide-offer.flyout", { role: "dialog", "aria-label": "새 기능 따라 하기" },
+      el("strong", { text: g.title }),
+      el("p", { text: g.summary ?? "툴바 꾸미기, AI 목소리로 읽기, 녹음을 화면에서 하나씩 직접 해 보며 익힙니다. 1분쯤 걸립니다." }),
+      el("div.guide-actions", {},
+        el("button.btn", { type: "button", text: "나중에", onclick: () => box.remove() }),
+        el("button.btn.primary", { type: "button", text: "따라 해 보기", onclick: () => { box.remove(); this.start(); } })));
+    document.body.append(box);
+  }
+
+  start(guide = latestGuide()) {
+    this.stop();
+    const ring = el("div.guide-ring", { "aria-hidden": "true" });
+    const bubble = el("div.guide-bubble.flyout", { role: "dialog", "aria-live": "polite" });
+    document.body.append(ring, bubble);
+    this.run = { guide, k: 0, ring, bubble, cleanup: null };
+    this.onResize = () => this.place();
+    window.addEventListener("resize", this.onResize);
+    this.show();
+  }
+
+  stop() {
+    if (!this.run) return;
+    this.run.cleanup?.();
+    clearInterval(this.run.timer);
+    this.run.ring.remove();
+    this.run.bubble.remove();
+    window.removeEventListener("resize", this.onResize);
+    this.run = null;
+  }
+
+  /** reader.emitGuide가 부른다(툴바 꾸미기 열림·바뀜·닫힘, 막대 뜸) */
+  emit(name) {
+    const step = this.run && this.run.guide.steps[this.run.k];
+    if (step?.wait === name) this.next();
+  }
+
+  next() {
+    if (!this.run) return;
+    this.run.cleanup?.();
+    this.run.cleanup = null;
+    this.run.k += 1;
+    if (this.run.k >= this.run.guide.steps.length) { this.finish(); return; }
+    this.show();
+  }
+
+  finish() {
+    const r = this.reader;
+    this.stop();
+    r.toast("다 해 봤습니다. 다시 보려면 ⋯ 메뉴의 ‘새 기능 따라 하기’를 누릅니다.", 4200);
+  }
+
+  show() {
+    const { guide, k, bubble } = this.run;
+    const step = guide.steps[k];
+    step.enter?.(this.reader);
+    // 단추가 툴바에서 빠져 있거나 아직 안 떴으면 화면 가운데에 말풍선만 띄운다
+    const t = step.target(this.reader);
+    if (step.click && t) {
+      const onClick = () => setTimeout(() => this.next(), 120);
+      t.addEventListener("click", onClick, { once: true, capture: true });
+      this.run.cleanup = () => t.removeEventListener("click", onClick, { capture: true });
+    }
+    const actions = el("div.guide-actions", {},
+      el("button.link-btn", { type: "button", text: "그만 보기", onclick: () => this.stop() }),
+      el("span.spacer"),
+      step.act ? el("button.btn", { type: "button", text: step.act.label, onclick: () => step.act.run(this.reader) }) : null,
+      el("button.btn.primary", { type: "button", text: step.next ?? (step.wait || step.click ? "건너뛰기" : "다음"), onclick: () => this.next() }));
+    bubble.replaceChildren(
+      el("div.guide-step", { text: `${k + 1} / ${guide.steps.length}` }),
+      el("strong", { text: step.title }),
+      el("p", { text: step.text }),
+      actions);
+    this.place();
+    // 대상이 움직이거나(막대·창) 나중에 뜨면 따라간다
+    clearInterval(this.run.timer);
+    this.run.timer = setInterval(() => this.place(), 400);
+  }
+
+  place() {
+    if (!this.run) return;
+    const { ring, bubble, guide, k } = this.run;
+    const t = guide.steps[k].target(this.reader);
+    const r = t?.isConnected ? t.getBoundingClientRect() : null;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const bw = Math.min(340, vw - 24);
+    bubble.style.width = `${bw}px`;
+    if (!r || !r.width) {
+      ring.classList.add("gone");
+      bubble.style.left = `${(vw - bw) / 2}px`;
+      bubble.style.top = `${Math.max(12, vh / 2 - bubble.offsetHeight / 2)}px`;
+      return;
+    }
+    ring.classList.remove("gone");
+    const pad = 6;
+    // 화면 전체를 덮는 큰 대상(문서 칸)은 테두리를 안쪽으로 둔다
+    const big = r.width > vw * 0.6 && r.height > vh * 0.4;
+    const inset = big ? 10 : -pad;
+    Object.assign(ring.style, { left: `${r.left + inset}px`, top: `${r.top + inset}px`, width: `${r.width - inset * 2}px`, height: `${r.height - inset * 2}px` });
+    const bh = bubble.offsetHeight;
+    const below = r.bottom + 14 + bh < vh || big;
+    const top = big ? Math.min(vh - bh - 16, r.top + 24) : below ? r.bottom + 14 : Math.max(12, r.top - bh - 14);
+    const left = Math.min(Math.max(12, r.left + r.width / 2 - bw / 2), vw - bw - 12);
+    Object.assign(bubble.style, { left: `${left}px`, top: `${top}px` });
+  }
+}

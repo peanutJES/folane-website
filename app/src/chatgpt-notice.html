@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatGPT 구독으로 쓰기</title>
+<!--
+  1.26.2(2026-11-15 사용자: “챗지피티 구독이 이제 가능하다는 창을 맨 앞에 띄워야 함. 다른 AI가 연결된 사람이더라도 업데이트 이후에”,
+  “더욱 깔끔하게, 애플 형태처럼”). 업데이트 뒤 처음 켤 때 바뀐 점보다 먼저 한 번 띄운다(ChatGPT로 이미 로그인한 사람은 건너뛴다).
+  chatgpt-notice.html?platform=mac&next=<이어서 열 화면, 같은 폴더의 상대 주소> — ‘나중에’·로그인 뒤 next로 넘어간다.
+  연결은 whatsnew.html과 같은 folaneAI(openSettings · finish · info).
+-->
+<style>
+  :root {
+    --bg: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #86868b; --line: rgba(0,0,0,.08); --fill: #f5f5f7;
+    --accent: #0071e3; --green: #10a37f;
+    --sans: -apple-system, "SF Pro Display", "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --ink: #f5f5f7; --ink-2: #a1a1a6; --ink-3: #86868b; --line: rgba(255,255,255,.12); --fill: #1c1c1e; --accent: #2997ff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 36px 32px 12px; text-align: center; }
+  .mark { width: 76px; height: 76px; border-radius: 20px; display: grid; place-items: center; background: #000; color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.18); animation: pop .6s cubic-bezier(.2,.9,.3,1.2) both; }
+  .mark img { width: 40px; height: 40px; display: block; }
+  .kicker { margin: 22px 0 0; font-size: 13px; font-weight: 600; color: var(--accent); letter-spacing: .01em; animation: rise .5s .05s ease both; }
+  h1 { margin: 6px 0 0; font-size: 40px; line-height: 1.12; font-weight: 700; letter-spacing: -.025em; animation: rise .5s .1s ease both; }
+  .lead { margin: 14px 0 0; max-width: 560px; font-size: 17px; line-height: 1.55; color: var(--ink-2); animation: rise .5s .15s ease both; }
+  .features { margin: 28px 0 0; width: 100%; max-width: 560px; display: grid; gap: 16px; text-align: left; }
+  .f { display: grid; grid-template-columns: 40px 1fr; gap: 16px; align-items: start; animation: rise .5s ease both; }
+  .f:nth-child(1) { animation-delay: .2s; } .f:nth-child(2) { animation-delay: .26s; } .f:nth-child(3) { animation-delay: .32s; } .f:nth-child(4) { animation-delay: .38s; }
+  .f .ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--fill); color: var(--accent); }
+  .f .ic svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .f b { display: block; font-size: 15px; font-weight: 600; }
+  .f span { display: block; margin-top: 3px; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+  .fine { margin: 22px 0 0; max-width: 560px; font-size: 12px; line-height: 1.55; color: var(--ink-3); animation: rise .5s .44s ease both; }
+  footer { flex: none; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 32px 30px; }
+  .go { font: 600 15px var(--sans); color: #fff; background: #000; border: 0; border-radius: 999px; padding: 13px 34px; min-width: 280px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 10px; transition: transform .12s ease, background .15s ease, box-shadow .15s ease; box-shadow: 0 6px 18px rgba(0,0,0,.22); }
+  .go img { width: 20px; height: 20px; display: block; }
+  .go:hover { background: #1f1f1f; box-shadow: 0 10px 26px rgba(0,0,0,.28); }
+  @media (prefers-color-scheme: dark) { .go { background: #fff; color: #000; } .go:hover { background: #ececec; } .go .w { display: none; } .go .b { display: block; } }
+  .go .b { display: none; }
+  .go:active { transform: scale(.97); }
+  .go:disabled { opacity: .6; }
+  .later { font: 500 14px var(--sans); color: var(--accent); background: none; border: 0; padding: 6px 12px; border-radius: 8px; cursor: pointer; transition: opacity .15s, background .15s; }
+  .later:hover { background: var(--fill); }
+  .later:active { opacity: .6; }
+  button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+  @media (max-width: 640px) { main { padding: 40px 22px 16px; } h1 { font-size: 30px; } .lead { font-size: 15.5px; } .go { min-width: 0; width: 100%; } footer { padding: 16px 22px 24px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <!-- OpenAI가 Sign in with ChatGPT 개발 문서에서 주는 공식 로고(assets/chatgpt-logo-white.svg, 고치지 않고 그대로) -->
+  <div class="mark" aria-hidden="true"><img src="assets/chatgpt-logo-white.svg" alt="" width="40" height="40"></div>
+  <p class="kicker">새로 생겼습니다</p>
+  <h1>ChatGPT 구독으로<br>바로 씁니다</h1>
+  <p class="lead">ChatGPT를 구독하고 있다면 API 키 없이 로그인만 하면 됩니다. 낱말 설명, 대목 풀이, 문서에 묻기, 번역을 내 플랜으로 답합니다.</p>
+  <div class="features">
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5c.4-1 1.4-1.5 2.5-1.5 1.5 0 2.5.8 2.5 2 0 2.5-4 1.8-4 4.2 0 1.1 1 1.8 2.5 1.8 1.1 0 2-.5 2.4-1.4M12 6.5v1.4M12 16v1.5"/></svg></span><div><b>추가 요금 없이</b><span>쓰는 만큼 내는 API 요금이 아니라, 이미 내는 구독(Plus·Pro 등) 사용량으로 답을 받습니다.</span></div></div>
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg></span><div><b>OpenAI 공식 로그인</b><span>OpenAI가 공개한 공식 로그인 방식(Sign in with ChatGPT)을 씁니다. 비밀번호는 OpenAI 화면에만 넣고, Folane은 허락받은 연결 정보만 이 기기에 암호화해 둡니다.</span></div></div>
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3.5l7.5 3v5c0 4.5-3.2 8-7.5 9-4.3-1-7.5-4.5-7.5-9v-5z"/><path d="M9 12l2 2 4-4"/></svg></span><div><b>한도를 넘기지 않습니다</b><span>플랜 한도를 다 쓰면 알려 주고 멈춥니다. 유료 API로 몰래 넘기지 않습니다.</span></div></div>
+    <div class="f" id="teamPoint"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="8.5" cy="9" r="3"/><circle cx="15.5" cy="9" r="3"/><path d="M3.5 19c.6-2.8 2.6-4.5 5-4.5s4.4 1.7 5 4.5M13 15c.8-.4 1.6-.5 2.5-.5 2.4 0 4.4 1.7 5 4.5"/></svg></span><div><b>지금 쓰는 AI와 함께</b><span>다른 AI를 이미 연결했어도 그대로 두고, ‘여러 AI 함께 쓰기’에 ChatGPT를 더할 수 있습니다.</span></div></div>
+  </div>
+  <p class="fine">‘ChatGPT로 로그인’을 누르면 AI 설정이 열립니다. ‘Continue with ChatGPT’를 누르고 브라우저에서 로그인·허락하면 끝입니다. 소리로 읽기의 AI 목소리는 이 로그인으로 만들 수 없습니다.</p>
+</main>
+<footer>
+  <button class="go" id="go" type="button"><img class="w" src="assets/chatgpt-logo-white.svg" alt=""><img class="b" src="assets/chatgpt-logo-black.svg" alt="">ChatGPT로 로그인</button>
+  <button class="later" id="later" type="button">나중에</button>
+</footer>
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const q = new URLSearchParams(location.search);
+  const next = q.get("next") || "";
+  async function call(name, args = {}) {
+    let r;
+    if (window.webkit?.messageHandlers?.folaneAI) r = await window.webkit.messageHandlers.folaneAI.postMessage({ name, args });
+    else if (window.folaneAI?.call) r = await window.folaneAI.call(name, args);
+    else throw new Error("no bridge");
+    return typeof r === "string" ? JSON.parse(r) : r;
+  }
+  // 이어서 열 화면은 같은 폴더의 상대 주소만(밖으로 나가는 주소는 받지 않는다)
+  const safeNext = /^[a-z-]+\.html(\?[^#]*)?$/i.test(next) ? next : "";
+  const goNext = () => { if (safeNext) location.href = safeNext; else call("finish").catch(() => window.close()); };
+  $("later").addEventListener("click", goNext);
+  $("go").addEventListener("click", async () => {
+    $("go").disabled = true;
+    try { await call("openSettings", { provider: "chatgpt" }); } catch { /* 설정을 못 열어도 다음으로 */ }
+    setTimeout(goNext, 400);
+  });
+  call("info").then((info) => { if (!info?.current?.ready) $("teamPoint").hidden = true; }).catch(() => {});
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") goNext(); });
+  $("go").focus();
+})();
+</script>
+</body>
+</html>

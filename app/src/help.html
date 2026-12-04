@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' blob: data: https:; media-src 'self' data: blob: https:">
+  <title>Folane 사용 방법</title>
+  <link rel="stylesheet" href="guide-shell.css">
+  <script defer src="changelog.js"></script>
+  <script defer src="guide-shared.js"></script>
+  <script defer src="help-mac.js"></script>
+  <script defer src="help.js"></script>
+</head>
+<body class="help-guide">
+  <div class="help-window-bar" aria-hidden="true"></div>
+  <main class="help-wrap">
+    <header class="help-hero">
+      <div class="guide-brand"><img src="assets/icon.png" alt=""><strong>Folane</strong></div>
+      <h1>사용 방법</h1>
+      <p>찾고 싶은 기능을 검색하거나 차례에서 골라 보십시오.</p>
+      <a class="guide-button" id="tour-link" href="tour.html">그림으로 둘러보기</a>
+    </header>
+    <div class="help-layout">
+      <aside class="help-side"><nav id="help-index" aria-label="사용 방법 차례"></nav></aside>
+      <div class="help-content">
+        <div class="help-search">
+          <label for="help-search">사용 방법 검색</label>
+          <input id="help-search" type="search" placeholder="Google Drive, 밑줄, 번역" autocomplete="off">
+          <p class="help-result" id="help-result" aria-live="polite" hidden></p>
+        </div>
+        <div id="help-topics"></div>
+      </div>
+    </div>
+  </main>
+  <footer class="help-foot"><button class="guide-button primary" id="close" type="button">닫기</button></footer>
+</body>
+</html>

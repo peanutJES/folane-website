@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>새로운 기능</title>
+<!--
+  업데이트 안내(1.11, 2026-10-28 사용자 요청: “업데이트 사용자에게는 사용 안내를 반복해서 띄울 필요는 없지만
+  뭐가 업데이트되었는지 알려 주는 창은 있어야 합니다. 업데이트 설치 후 처음에!”).
+  whatsnew.html?from=1.10.2&to=1.11.0&platform=mac — from보다 새것부터 to까지 changelog.js 항목을 보여 준다.
+  앱 쪽 연결은 ai-setup.html과 같은 folaneAI(info · show · finish)를 쓴다.
+  1.26.2(2026-11-15 사용자 “애플 디자인으로 하라니까?”): 애플 ‘새로운 기능’ 화면처럼 — 가운데 아이콘·큰 제목, 선 아이콘+굵은 제목+회색 설명 줄,
+  지난 버전은 설정 앱식 묶음 목록으로 접어 두고, 아래 가운데 파란 알약 단추 하나. 기준: claude-memory/feedback-folane-apple-design.md
+-->
+<style>
+  :root {
+    --bg: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #86868b; --line: rgba(0,0,0,.08); --fill: #f5f5f7; --accent: #0071e3;
+    --sans: -apple-system, "SF Pro Display", "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000; --ink: #f5f5f7; --ink-2: #a1a1a6; --ink-3: #86868b; --line: rgba(255,255,255,.12); --fill: #1c1c1e; --accent: #2997ff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; overflow: auto; padding: 40px 32px 16px; }
+  .wrap { max-width: 600px; margin: 0 auto; }
+  header { text-align: center; }
+  .icon { width: 72px; height: 72px; border-radius: 17px; display: block; margin: 0 auto; box-shadow: 0 8px 24px rgba(0,0,0,.14); animation: pop .55s cubic-bezier(.2,.9,.3,1.2) both; }
+  h1 { margin: 20px 0 0; font-size: 34px; line-height: 1.15; font-weight: 700; letter-spacing: -.022em; animation: rise .5s .06s ease both; }
+  .sub { margin: 8px 0 0; font-size: 15px; color: var(--ink-2); animation: rise .5s .1s ease both; }
+
+  .features { margin: 34px 0 0; display: grid; gap: 22px; }
+  .f { display: grid; grid-template-columns: 36px 1fr; gap: 16px; align-items: start; animation: rise .5s ease both; }
+  .f .ic { width: 36px; height: 36px; display: grid; place-items: center; color: var(--accent); }
+  .f .ic svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .f b { display: block; font-size: 15px; font-weight: 600; line-height: 1.35; }
+  .f p { margin: 3px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+  .show { margin-top: 5px; font: 500 13px var(--sans); color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; transition: opacity .15s; }
+  .show::after { content: " ›"; }
+  .show:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .show:active, .show.pressed { opacity: .55; }
+
+  .older { margin: 40px 0 0; }
+  .older h2 { margin: 0 0 8px 4px; font-size: 13px; font-weight: 600; color: var(--ink-3); }
+  .group { background: var(--fill); border-radius: 12px; overflow: hidden; }
+  .group details + details { border-top: 1px solid var(--line); }
+  .group summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; padding: 12px 16px; transition: background .15s; }
+  .group summary::-webkit-details-marker { display: none; }
+  .group summary:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+  .group summary:active { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+  .group summary .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .group summary .t { font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .group summary .chev { color: var(--ink-3); font-size: 15px; transition: transform .2s; }
+  .group details[open] summary .chev { transform: rotate(90deg); }
+  .group .items { padding: 2px 16px 14px; display: grid; gap: 12px; }
+  .group .items b { display: block; font-size: 13.5px; font-weight: 600; }
+  .group .items p { margin: 2px 0 0; font-size: 12.8px; line-height: 1.55; color: var(--ink-2); }
+
+  .ai { margin: 28px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--fill); font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+  .ai b { color: var(--ink); }
+
+  footer { flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 32px 24px; }
+  .go { font: 600 15px var(--sans); color: #fff; background: var(--accent); border: 0; border-radius: 999px; padding: 12px 34px; min-width: 240px; cursor: pointer; transition: transform .12s ease, filter .15s ease; }
+  .go:hover { filter: brightness(1.07); }
+  .go:active { transform: scale(.97); }
+  .links { display: flex; gap: 6px; }
+  .link { font: 500 13.5px var(--sans); color: var(--accent); background: none; border: 0; cursor: pointer; padding: 5px 10px; border-radius: 8px; transition: background .15s, opacity .15s; }
+  .link:hover { background: var(--fill); }
+  .link:active { opacity: .55; }
+  button:focus-visible, summary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.86); } to { opacity: 1; transform: none; } }
+  @media (max-width: 640px) { main { padding: 28px 20px 12px; } h1 { font-size: 27px; } .go { width: 100%; min-width: 0; } footer { padding: 14px 20px 22px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+<script src="changelog.js"></script>
+</head>
+<body>
+<main>
+  <div class="wrap">
+    <header>
+      <img class="icon" src="assets/icon.png" alt="">
+      <h1 id="title">Folane의 새로운 기능</h1>
+      <p class="sub" id="sub"></p>
+    </header>
+    <section class="features" id="features"></section>
+    <section class="older" id="older" hidden><h2>지난 업데이트</h2><div class="group" id="group"></div></section>
+    <div id="aiNote"></div>
+  </div>
+</main>
+<footer>
+  <button class="go" id="ok" type="button">계속</button>
+  <div class="links"><button class="link" id="ai" type="button" hidden>AI 고르기</button><button class="link" id="tour" type="button">둘러보기 다시 보기</button></div>
+</footer>
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const q = new URLSearchParams(location.search);
+  // from이 없으면(1.11 전 버전에서 올라와 마지막 버전을 모를 때) 이번 버전에서 바뀐 것만
+  const to = q.get("to") || "";
+  const from = q.get("from") || "";
+  const platform = q.get("platform") || "";
+  // 1.33.6(사용자 “참고문헌 찾기도 핵심이라 신기능 창을 띄워 설명”): 1.33.6보다 옛 버전에서 올라왔으면 참고문헌 찾기 안내를 한 번 먼저 보이고 돌아온다
+  {
+    const v = (x) => x.split(".").map((n) => parseInt(n, 10) || 0);
+    const gt = (a, b) => { const x = v(a), y = v(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+    if (from && !q.has("cite") && gt("1.33.6", from) && (!to || !gt("1.33.6", to))) {
+      const here = new URLSearchParams(location.search);
+      here.set("cite", "1");
+      location.replace(`cite-notice.html?platform=${encodeURIComponent(platform)}&next=${encodeURIComponent(`whatsnew.html?${here}`)}`);
+      return;
+    }
+  }
+  // 휴대폰에는 옵시디언 보내기·내 컴퓨터 AI가 없어 ‘직접 보기’를 달지 않는다
+  const mobile = /^(android|ios|ipad|iphone)$/.test(platform);
+  const desktopOnly = /^(obsidian|settings:local)$/;
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const num = (v) => v.split(".").map((x) => parseInt(x, 10) || 0);
+  const newer = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+  const atMost = (a, b) => !newer(a, b);
+
+  async function call(name, args = {}) {
+    let r;
+    if (window.webkit?.messageHandlers?.folaneAI) r = await window.webkit.messageHandlers.folaneAI.postMessage({ name, args });
+    else if (window.folaneAI?.call) r = await window.folaneAI.call(name, args);
+    else throw new Error("no bridge");
+    return typeof r === "string" ? JSON.parse(r) : r;
+  }
+
+  // SF Symbols 같은 선 아이콘(항목 제목·직접 보기 자리로 고른다)
+  const P = {
+    chat: '<path d="M5 6.5h14a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-7l-4.5 3.5V17.5H5A1.5 1.5 0 0 1 3.5 16V8A1.5 1.5 0 0 1 5 6.5z"/>',
+    book: '<path d="M4 5.5c2.5-1 5.5-1 8 .5 2.5-1.5 5.5-1.5 8-.5v13c-2.5-1-5.5-1-8 .5-2.5-1.5-5.5-1.5-8-.5z"/><path d="M12 6v13"/>',
+    chip: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/>',
+    window: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9h17"/>',
+    speaker: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L11.5 6.8"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/>',
+    pen: '<path d="M15.5 4.5l4 4L8.5 19.5 4 20l.5-4.5z"/><path d="M13.5 6.5l4 4"/>',
+    sparkle: '<path d="M12 3.5 13.8 9l5.7 1.9-5.7 1.9L12 18.5l-1.8-5.7L4.5 10.9 10.2 9z"/>',
+  };
+  const iconFor = (it) => {
+    const t = `${it.title} ${it.show || ""}`;
+    const k = /ChatGPT|AI 설정|로그인|구독/.test(t) ? "chat" : /옵시디언|노트|obsidian/.test(t) ? "book" : /내 컴퓨터|모델|local/.test(t) ? "chip"
+      : /읽|소리|목소리/.test(t) ? "speaker" : /창|꾸미기|툴바|화면/.test(t) ? "window" : /링크|연결/.test(t) ? "link" : /펜|메모|표시|형광/.test(t) ? "pen" : "sparkle";
+    return `<svg viewBox="0 0 24 24" aria-hidden="true">${P[k]}</svg>`;
+  };
+  const showBtn = (it) => it.show && !(mobile && desktopOnly.test(it.show)) ? `<button class="show" type="button" data-show="${esc(it.show)}">직접 보기</button>` : "";
+
+  // 1.36: 그 기기에 해당하는 항목만(platform이 "win"·"mac"·"android" 하나 또는 배열). 휴대폰·태블릿은 android 항목을 본다
+  const me = mobile ? "android" : platform === "mac" ? "mac" : "win";
+  const forMe = (it) => !it.platform || [].concat(it.platform).includes(me);
+  const all = (window.FOLANE_CHANGES || []).map((v) => ({ ...v, items: v.items.filter(forMe) })).filter((v) => v.items.length);
+  const list = from ? all.filter((v) => newer(v.version, from) && (!to || atMost(v.version, to))) : all.filter((v) => v.version === to).slice(0, 1);
+  const latest = list[0];
+  $("title").textContent = to ? `Folane ${to}의 새로운 기능` : "Folane의 새로운 기능";
+  $("sub").textContent = from && list.length > 1 ? `${from} 다음부터 ${list.length}번 업데이트됐습니다.` : latest ? `${latest.date} 업데이트` : "";
+  $("features").innerHTML = latest
+    ? latest.items.map((it, j) => `<div class="f" style="animation-delay:${120 + Math.min(j, 8) * 50}ms"><span class="ic">${iconFor(it)}</span><div><b>${esc(it.title)}</b><p>${esc(it.text)}</p>${showBtn(it)}</div></div>`).join("")
+    : '<p style="color:var(--ink-2);text-align:center">작은 고침이 들어갔습니다.</p>';
+  const older = list.slice(1);
+  if (older.length) {
+    $("older").hidden = false;
+    $("group").innerHTML = older.map((v) => `<details><summary><span class="v">${esc(v.version)}</span><span class="t">${esc(v.items.map((it) => it.title).join(" · "))}</span><span class="chev">›</span></summary><div class="items">${
+      v.items.map((it) => `<div><b>${esc(it.title)}</b><p>${esc(it.text)}</p>${showBtn(it)}</div>`).join("")}</div></details>`).join("");
+  }
+  // 1.25(사용자 요청 “기능 변화는 눈으로 볼 수 있게”): ‘직접 보기’는 실제 화면을 열어 그 자리에 움직이는 테두리를 그린다
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("button.show");
+    if (!b) return;
+    b.classList.add("pressed");
+    call("show", { what: b.dataset.show }).catch(() => {});
+  });
+
+  call("info").then((info) => {
+    if (!info.current?.ready) {
+      $("aiNote").innerHTML = '<div class="ai"><b>아직 AI를 고르지 않았습니다.</b> ' + (info.siwc === false ? '무료 Gemini 키를 넣거나' : 'ChatGPT 구독으로 로그인하거나') + ', 이 컴퓨터에 AI를 받아 무료로 쓸 수 있습니다.</div>';
+      $("ai").hidden = false;
+    }
+  }).catch(() => {});
+
+  const done = () => call("finish").catch(() => window.close());
+  $("ok").addEventListener("click", done);
+  $("ai").addEventListener("click", () => { location.href = `ai-setup.html?from=whatsnew&platform=${platform}`; });
+  $("tour").addEventListener("click", () => { location.href = `tour.html?platform=${platform}`; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" || e.key === "Enter") done(); });
+  $("ok").focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,572 @@
+// 문서 번역(화면): 언어·범위를 고르는 창, 진행 표시, 쪽 글줄 뽑기, 배경 색 재기.
+// 번역과 PDF 만들기는 메인 프로세스(translate.js)가 한다. 원본은 그대로 두고 번역본을 새로 연다.
+import { pdfjsLib } from "./pdfjs-setup.js";
+import { el, iconEl, iconButton } from "./lib/util.js";
+import { runOCR } from "./ocr.js";
+import * as ocrState from "./ocr.js";
+
+/**
+ * 쪽에 다른 프로그램이 깐 보이지 않는 글자 층(3 Tr)이 있는지. Folane 글자 인식 층(낱말마다 잘라 넣은 한글 글꼴:
+ * ‘ABCDEF+MalgunGothic’·‘…+NanumGothic’, 맥은 AppleSDGothicNeo)은 빼고 본다
+ */
+/** a의 영어 낱말(세 글자 이상) 가운데 b에도 있는 비율 */
+function wordAgreement(a, b) {
+  const words = (t) => String(t).toLowerCase().match(/[a-z]{3,}/g) || [];
+  const left = new Map();
+  for (const w of words(b)) left.set(w, (left.get(w) || 0) + 1);
+  let hit = 0, n = 0;
+  for (const w of words(a)) { n++; const c = left.get(w) || 0; if (c) { hit++; left.set(w, c - 1); } }
+  return n >= 15 ? hit / n : 0;
+}
+
+async function foreignOCRLayer(pdf, index) {
+  try {
+    const page = await pdf.getPage(index + 1);
+    const ops = await page.getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    let invisible = false;
+    const fonts = new Set();
+    for (let k = 0; k < ops.fnArray.length; k++) {
+      const fn = ops.fnArray[k];
+      if (fn === OPS.setTextRenderingMode && ops.argsArray[k]?.[0] === 3) invisible = true;
+      else if (fn === OPS.setFont) fonts.add(ops.argsArray[k]?.[0]);
+    }
+    if (!invisible) return false;
+    const names = [...fonts].map((id) => { try { return page.commonObjs.get(id)?.name ?? ""; } catch { return ""; } });
+    const ours = (n) => /^[A-Z]{6}\+(MalgunGothic|NanumGothic|AppleSDGothicNeo)/.test(n) || /^AppleSDGothicNeo/.test(n);
+    return !names.length || !names.every(ours);
+  } catch { return false; }
+}
+
+/** 번역 진행 창의 단계 */
+const STAGES = [["read", "글 읽기"], ["check", "글자 정보 확인"], ["translate", "번역"], ["place", "제자리에 넣기"]];
+
+/** PDF.js 글 조각 → 읽는 차례의 글줄 [{ text, x0, y0, x1, y1, size, font, spans }] (PDF 좌표). spans는 낱말마다 굵기를 읽는 데 쓴다.
+ *  gap: 같은 줄로 이을 조각 사이 최대 빈칸(글자 크기 배수). 글자 도구는 단 사이를 잇지 않게 좁게(1.5) 쓴다. */
+export function linesFromItems(items, { gap = 2.5, sup = false } = {}) {
+  const lines = [];
+  let cur = null;
+  for (const it of items) {
+    if (!("str" in it)) continue;
+    const [, b, c, d, e, f] = it.transform;
+    if (Math.abs(b) > 0.01 || Math.abs(c) > 0.01) { cur = null; continue; } // 돌아간 글은 건너뛴다
+    const size = Math.hypot(c, d) || it.height;
+    if (!it.str.trim()) { if (cur) cur.space = true; if (it.hasEOL) cur = null; continue; }
+    const x0 = e, x1 = e + it.width;
+    // 위첨자(1.21.18, 11주차 논문 “Jinᵃ,ᵇ”·소속 a·b·c가 본문 글자로 붙고 저자 줄이 갈렸다): 작고 위로 뜬 짧은 조각은 ^{…}로 표시해 같은 줄에 붙인다
+    const supOf = (ref, refSize) => size < 0.8 * refSize && f - ref > 0.18 * refSize && f - ref < 0.9 * refSize && /^[\w,*†‡§¶∗–-]{1,8}$/.test(it.str.trim());
+    if (sup && cur && supOf(cur.base, cur.size) && x0 - cur.x1 < gap * cur.size && x0 > cur.x0 - 0.5 * cur.size) {
+      cur.text += `^{${it.str.trim()}}`;
+      cur.x1 = Math.max(cur.x1, x1);
+      cur.spans.push({ text: it.str, x0, x1 });
+      cur.space = false;
+      if (it.hasEOL) cur = null;
+      continue;
+    }
+    // 줄 첫머리의 위첨자 다음에 오는 본문 조각: 위첨자만 있던 줄을 본문 줄로 바꾼다
+    if (sup && cur?.supOnly && size > 1.2 * cur.size && cur.base - f > 0.18 * size && cur.base - f < 0.9 * size && x0 - cur.x1 < gap * size) {
+      cur.text += it.str; cur.x1 = Math.max(cur.x1, x1); cur.base = f; cur.size = size; cur.supOnly = false;
+      cur.spans.push({ text: it.str, x0, x1 });
+      if (it.hasEOL) cur = null;
+      continue;
+    }
+    const same = cur && Math.abs(cur.base - f) < 0.35 * size && x0 - cur.x1 < gap * size && x0 > cur.x0 - 0.5 * size;
+    if (same) {
+      cur.text += (cur.space || x0 - cur.x1 > 0.15 * size) && !/\s$/.test(cur.text) && !/^\s/.test(it.str) ? ` ${it.str}` : it.str;
+      cur.x1 = Math.max(cur.x1, x1);
+      cur.size = Math.max(cur.size, size);
+      cur.space = false;
+      cur.spans.push({ text: it.str, x0, x1 });
+    } else {
+      const lone = sup && /^[a-z0-9*†‡§¶∗]{1,3}$/.test(it.str.trim()) && size < 8;
+      cur = { text: lone ? `^{${it.str.trim()}}` : it.str, x0, x1, base: f, size, font: it.fontName, space: false, supOnly: lone, spans: [{ text: it.str, x0, x1 }] };
+      lines.push(cur);
+    }
+    if (it.hasEOL) cur = null;
+  }
+  return lines.map((l) => ({ text: l.text, x0: l.x0, x1: l.x1, y0: l.base - 0.22 * l.size, y1: l.base + 0.78 * l.size, size: l.size, font: l.font, spans: l.spans }));
+}
+
+/** 글자 인식 줄([{ text, box }]) → 번역용 글줄. 크기는 낱말 상자 높이로 짐작한다 */
+function linesFromOCR(ocrLines) {
+  // 낱말 사이가 크게 벌어진 곳(단 사이·그림 이름표)에서 줄을 나눈다(1.21.22: Tesseract가 두 단을 한 줄로 읽어 번역이 쪽을 가로질렀다)
+  const split = [];
+  for (const words of ocrLines) {
+    const ws = [...words].sort((a, b) => a.box[0] - b.box[0]);
+    const hs = ws.map((w) => w.box[3] - w.box[1]).sort((a, b) => a - b);
+    const h = hs[Math.floor(hs.length / 2)] || 10;
+    let cur = [];
+    for (const w of ws) {
+      if (cur.length && w.box[0] - cur[cur.length - 1].box[2] > 2.2 * h) { split.push(cur); cur = []; }
+      cur.push(w);
+    }
+    if (cur.length) split.push(cur);
+  }
+  ocrLines = split;
+  return ocrLines.map((words) => {
+    const box = words.reduce((r, w) => [Math.min(r[0], w.box[0]), Math.min(r[1], w.box[1]), Math.max(r[2], w.box[2]), Math.max(r[3], w.box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
+    const heights = words.map((w) => w.box[3] - w.box[1]).sort((a, b) => a - b);
+    const h = heights[Math.floor(heights.length / 2)] || box[3] - box[1];
+    // 낱말 자리(spans): 단 끝을 넘어 붙은 그림 이름표를 떼어 낼 때 쓴다(translate-core splitAtColumns, 1.21.22)
+    return { text: words.map((w) => w.text).join(" "), x0: box[0], y0: box[1], x1: box[2], y1: box[3], size: h * 1.15, spans: words.map((w) => ({ text: w.text, x0: w.box[0], x1: w.box[2] })) };
+  }).filter((l) => l.text.trim());
+}
+
+const letterCount = (text) => (String(text || "").match(/\p{L}/gu) || []).length;
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** 문단 자리의 배경색(가장자리에서 가장 흔한 색)과 글자색(배경과 다른 색의 평균) */
+export function sampleRect(img, w, h, r) {
+  const x0 = Math.max(0, Math.floor(r[0])), y0 = Math.max(0, Math.floor(r[1]));
+  const x1 = Math.min(w - 1, Math.ceil(r[2])), y1 = Math.min(h - 1, Math.ceil(r[3]));
+  if (x1 <= x0 || y1 <= y0) return null;
+  const px = (x, y) => { const k = (y * w + x) * 4; return [img[k], img[k + 1], img[k + 2]]; };
+  const counts = new Map();
+  const ring = 3;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (x - x0 >= ring && x1 - x >= ring && y - y0 >= ring && y1 - y >= ring) continue;
+      const c = px(x, y);
+      const key = c.map((v) => v >> 4).join(",");
+      const slot = counts.get(key) ?? { n: 0, sum: [0, 0, 0] };
+      slot.n++; slot.sum[0] += c[0]; slot.sum[1] += c[1]; slot.sum[2] += c[2];
+      counts.set(key, slot);
+    }
+  }
+  const top = [...counts.values()].sort((a, b) => b.n - a.n)[0];
+  if (!top) return null;
+  const bg = top.sum.map((v) => v / top.n);
+  const fg = [0, 0, 0];
+  let n = 0;
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const c = px(x, y);
+      if (dist(c, bg) > 90) { fg[0] += c[0]; fg[1] += c[1]; fg[2] += c[2]; n++; }
+    }
+  }
+  return { bg, fg: n ? fg.map((v) => v / n) : (bg[0] + bg[1] + bg[2] > 384 ? [0, 0, 0] : [255, 255, 255]) };
+}
+
+export class DocTranslator {
+  constructor(reader) {
+    this.reader = reader;
+    this.job = null;
+    this.banner = null;
+    window.yeobaek.on("translate:progress", (p) => this.onProgress(p));
+  }
+
+  get running() { return !!this.job; }
+
+  /** 툴바 ‘번역’: 언어와 범위를 고르는 창 */
+  async openDialog() {
+    if (this.running) { this.reader.toast("번역본을 만드는 중입니다"); return; }
+    const r = this.reader;
+    if (!r.pdf) return;
+    const [settings, status] = await Promise.all([window.yeobaek.translate.settings(), window.yeobaek.ai.status()]);
+    const total = r.pdf.numPages;
+    const current = (r.viewer?.currentPageNumber ?? 1);
+    const option = (l, selected) => el("option", { value: l.code, selected: l.code === selected }, l.name);
+    const source = el("select.tr-select", { "aria-label": "원문 언어" }, el("option", { value: "auto", selected: settings.source === "auto" }, "자동으로 알아보기"), ...settings.langs.map((l) => option(l, settings.source)));
+    const target = el("select.tr-select", { "aria-label": "번역할 언어" }, ...settings.langs.map((l) => option(l, settings.target)));
+    const scope = (value, label, checked) => el("label.tr-radio", {}, el("input", { type: "radio", name: "tr-scope", value, checked }), label);
+    const from = el("input.tr-num", { type: "number", min: "1", max: String(total), value: String(current), "aria-label": "시작 쪽" });
+    const to = el("input.tr-num", { type: "number", min: "1", max: String(total), value: String(Math.min(total, current + 9)), "aria-label": "끝 쪽" });
+    const msg = el("p.sig-msg");
+    // 받을 파일(1.17): 번역한 쪽만, 또는 번역 안 한 쪽까지 든 문서 전체
+    const output = (value, label) => el("label.tr-radio", {}, el("input", { type: "radio", name: "tr-output", value, checked: (settings.output ?? "range") === value }), label);
+    const outputRow = el("div.tr-row.tr-output", {}, el("span.tr-label", { text: "받을 파일" }),
+      output("range", "번역한 쪽만"), output("all", "문서 전체(나머지 쪽은 원문 그대로)"));
+    // 번역 규칙·용어집: ‘원어 = 번역어’ 한 줄씩, 또는 문체 규칙. 이 컴퓨터에 저장된다
+    const rules = el("textarea.tr-rules", { rows: "4", spellcheck: false, "aria-label": "내 용어집" });
+    rules.value = settings.rules ?? settings.defaultRules;
+    // 분야별 용어집(1.23, 사용자 요청 “학회마다 번역하는 용어가 달라서 선택할 수 있게”): 여러 개를 고를 수 있고, 먼저 고른 분야가 앞선다
+    const fieldList = settings.fieldList ?? [];
+    let chosen = (settings.fields ?? settings.defaultFields ?? []).filter((id) => fieldList.some((f) => f.id === id));
+    const preview = el("div.tr-field-lines");
+    // 출처(2026-11-12 사용자 요청 “어디 기준인지 써 줘”): 고른 분야마다 대조한 사전
+    const sources = el("ul.tr-sources");
+    const previewBox = el("details.tr-field-preview", {}, el("summary"), preview);
+    const chips = fieldList.map((f) => el("button.tr-field", { type: "button", title: f.hint, "data-id": f.id,
+      onclick: () => { chosen = chosen.includes(f.id) ? chosen.filter((x) => x !== f.id) : [...chosen, f.id]; syncFields(); } },
+      el("span", { text: f.name })));
+    const syncFields = () => {
+      for (const c of chips) c.setAttribute("aria-pressed", String(chosen.includes(c.dataset.id)));
+      const picked = chosen.map((id) => fieldList.find((f) => f.id === id));
+      previewBox.querySelector("summary").textContent = picked.length ? `고른 분야의 번역어 ${picked.reduce((n, f) => n + f.lines.length, 0)}개와 출처 보기` : "고른 분야가 없습니다. 내 용어집만 씁니다";
+      // 번역어마다 출처 링크(1.31.1, 사용자: “각 출처는 무조건 있어야 해, url로 접속이 가능하게”)
+      const link = (r) => el("a.tr-src-link", { href: r.url, text: r.name, title: r.url, onclick: (e) => { e.preventDefault(); window.yeobaek.openExternal(r.url); } });
+      preview.replaceChildren(...picked.map((f) => el("div.tr-field-group", {},
+        el("div.tr-field-group-name", { text: f.name }),
+        el("ul.tr-term-list", {}, f.lines.map((l, i) => el("li", {}, el("span.tr-term", { text: l }), f.refs?.[i] ? link(f.refs[i]) : el("span.tr-src-none", { text: "출처 없음" })))))));
+      previewBox.hidden = !picked.length;
+      sources.replaceChildren(...picked.map((f) => el("li", {}, el("b", { text: f.name }), ` — ${f.source}`,
+        ...(f.docs ?? []).flatMap((d) => [" · 표기 기준: ", link(d)]))));
+    };
+    syncFields();
+    // 2026-11-12 사용자 요청: 접어 두지 말고 펼쳐 둔다
+    const rulesBox = el("details.tr-rules-box", { open: true },
+      el("summary", { text: "번역 규칙·용어집" }),
+      el("div.tr-sub", {}, el("span.tr-sub-title", { text: "분야 용어집" }),
+        el("p.tr-note", { text: "논문 분야를 고르면 그 분야에서 쓰는 번역어로 옮깁니다. 여러 개를 고르면 먼저 고른 분야가 앞섭니다." }),
+        el("div.tr-fields", { role: "group", "aria-label": "분야 용어집" }, chips),
+        el("span.tr-sources-title", { text: "출처" }), sources,
+        previewBox),
+      el("div.tr-sub", {}, el("span.tr-sub-title", { text: "내 용어집" }),
+        el("p.tr-note", { text: "‘원어 = 번역어’를 한 줄에 하나씩 적으면 분야 용어집보다 먼저 그 말로 옮깁니다. 투고할 학회가 다르게 쓰는 말도 여기에 적습니다." }),
+        rules,
+        el("button.btn.small", { type: "button", text: "기본값으로", onclick: () => { rules.value = settings.defaultRules; } })));
+    // 여러 AI로 나눠 번역(1.12): 준비된 AI가 둘 넘으면 쪽 범위를 AI마다 나눠 맡긴다(처음엔 고르게)
+    const ready = status.readyIds ?? [];
+    const share = ready.length >= 2 ? { on: el("input", { type: "checkbox", checked: status.team?.chosen?.length ? status.team.members.length >= 2 : true }), rows: ready.map((id) => ({
+      id, use: el("input", { type: "checkbox", checked: !status.team?.chosen?.length || status.team.chosen.includes(id) }),
+      from: el("input.tr-num", { type: "number", min: "1", max: String(total), "aria-label": `${status.providers[id].short} 시작 쪽` }),
+      to: el("input.tr-num", { type: "number", min: "1", max: String(total), "aria-label": `${status.providers[id].short} 끝 쪽` }),
+    })) } : null;
+    const range = () => {
+      const mode = overlay.querySelector("input[name=tr-scope]:checked")?.value ?? "all";
+      if (mode === "page") return [current, current];
+      if (mode === "range") { const a = Math.max(1, Math.min(total, Number(from.value) || 1)); return [a, Math.max(a, Math.min(total, Number(to.value) || a))]; }
+      return [1, total];
+    };
+    const evenSplit = () => {
+      if (!share) return;
+      const [a, b] = range();
+      const used = share.rows.filter((r) => r.use.checked);
+      const n = b - a + 1;
+      let at = a;
+      used.forEach((r, k) => {
+        const size = Math.floor(n / used.length) + (k < n % used.length ? 1 : 0);
+        r.from.value = String(size ? at : ""); r.to.value = String(size ? at + size - 1 : "");
+        at += size;
+      });
+      for (const r of share.rows) if (!r.use.checked) { r.from.value = ""; r.to.value = ""; }
+    };
+    const shareBox = share ? el("div.tr-share", {},
+      el("label.tr-check", {}, share.on, "여러 AI가 쪽을 나눠 번역"),
+      el("p.tr-note", { text: "AI마다 맡을 쪽을 정합니다. 동시에 옮겨서 빨라지고, 한 회사의 요청 한도에 덜 걸립니다. 처음엔 고르게 나눠 두니 필요하면 고치십시오." }),
+      el("div.tr-share-rows", {}, share.rows.map((r) => el("div.tr-share-row", {},
+        el("label.tr-check", {}, r.use, status.providers[r.id].short), r.from, "–", r.to, "쪽"))),
+      el("button.btn.small", { type: "button", text: "고르게 나누기", onclick: evenSplit })) : null;
+    const close = () => overlay.remove();
+    const start = el("button.btn.primary", { type: "button", text: "번역본 만들기", disabled: !status.ready });
+    const overlay = el("div.sig-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
+      el("div.sig-dialog.tr-dialog.flyout", { role: "dialog", "aria-label": "문서 번역" },
+        el("h3", { text: "문서 번역" }),
+        el("p.sig-lead", { text: "번역한 글을 원문이 있던 자리에 넣은 새 PDF를 만들어 엽니다. 그림·표·배경 같은 디자인은 그대로 두고, 원본 파일은 바뀌지 않습니다." }),
+        el("div.tr-row", {}, el("span.tr-label", { text: "원문" }), source, iconEl("chevronRight"), el("span.tr-label", { text: "번역" }), target),
+        el("div.tr-row", {}, el("span.tr-label", { text: "범위" }),
+          scope("all", `전체 ${total}쪽`, true), scope("page", `이 쪽(${current}쪽)`, false),
+          el("label.tr-radio", {}, el("input", { type: "radio", name: "tr-scope", value: "range" }), from, "–", to, "쪽")),
+        outputRow,
+        rulesBox,
+        shareBox,
+        el("p.tr-note", { text: status.ready
+          ? `${status.label}로 옮깁니다. 유료 AI는 쓴 만큼 요금이 나갑니다. 쪽이 많으면 몇 분 걸릴 수 있습니다.`
+          : "먼저 AI 설정에서 쓸 AI를 고르십시오." }),
+        msg,
+        el("div.sig-row.end", {},
+          status.ready ? null : el("button.btn", { type: "button", text: "AI 설정…", onclick: () => { close(); window.yeobaek.ai.openSettings(); } }),
+          el("button.btn", { type: "button", text: "취소", onclick: close }),
+          start)));
+    for (const input of [from, to]) input.addEventListener("focus", () => { overlay.querySelector("input[value=range]").checked = true; syncOutput(); });
+    // 전체를 옮길 때는 고를 것이 없다
+    const syncOutput = () => {
+      const whole = (overlay.querySelector("input[name=tr-scope]:checked")?.value ?? "all") === "all"
+        || (overlay.querySelector("input[name=tr-scope]:checked")?.value === "range" && Number(from.value) <= 1 && Number(to.value) >= total);
+      outputRow.classList.toggle("off", whole);
+      for (const i of outputRow.querySelectorAll("input")) i.disabled = whole;
+    };
+    for (const input of overlay.querySelectorAll("input[name=tr-scope]")) input.addEventListener("change", syncOutput);
+    for (const input of [from, to]) input.addEventListener("input", syncOutput);
+    syncOutput();
+    if (share) {
+      evenSplit();
+      for (const input of overlay.querySelectorAll("input[name=tr-scope]")) input.addEventListener("change", evenSplit);
+      for (const input of [from, to]) input.addEventListener("change", evenSplit);
+      for (const r of share.rows) r.use.addEventListener("change", evenSplit);
+    }
+    start.addEventListener("click", () => {
+      const mode = overlay.querySelector("input[name=tr-scope]:checked")?.value ?? "all";
+      let a = 1, b = total;
+      if (mode === "page") a = b = current;
+      if (mode === "range") {
+        a = Math.max(1, Math.min(total, Number(from.value) || 1));
+        b = Math.max(a, Math.min(total, Number(to.value) || a));
+      }
+      close();
+      const mine = rules.value.trim() === settings.defaultRules.trim() ? null : rules.value;
+      const assign = share?.on.checked ? share.rows.filter((x) => x.use.checked && Number(x.from.value) && Number(x.to.value))
+        .map((x) => ({ provider: x.id, from: Math.max(a, Number(x.from.value)), to: Math.min(b, Number(x.to.value)) })).filter((x) => x.from <= x.to) : null;
+      if (share) window.yeobaek.ai.saveTeam({ members: share.rows.filter((x) => x.use.checked).map((x) => x.id) });
+      const out = overlay.querySelector("input[name=tr-output]:checked")?.value ?? "range";
+      this.run({ target: target.value, source: source.value, from: a, to: b, rules: mine, fields: chosen, assign: assign?.length >= 2 ? assign : null, output: out });
+    });
+    r.root.append(overlay);
+    start.focus();
+  }
+
+  setBanner(parts) {
+    this.banner?.remove();
+    this.banner = parts ? el("div.banner.tr-banner.flyout", {}, parts) : null;
+    if (this.banner) this.reader.floatLayer.append(this.banner);
+  }
+
+  /**
+   * 번역 진행 창(2026-11-03 사용자 요청 “기능 전체를 인터랙티브하게”): 단계(글 읽기 → 글자 정보 확인 → 번역 → 제자리에 넣기),
+   * 막대, 문단·쪽·남은 시간, 방금 옮긴 문단 미리 보기, 흐른 시간, 멈추기. stage를 안 주면 지금 단계를 그대로 둔다
+   */
+  progressBanner(text, done = null, total = null, stage = null) {
+    const job = this.job;
+    if (!job) return;
+    if (stage) job.stage = stage;
+    if (!this.card?.isConnected) this.buildCard();
+    const card = this.card;
+    const at = STAGES.findIndex(([k]) => k === (job.stage ?? "read"));
+    card.querySelectorAll(".tp-step").forEach((n, k) => { n.classList.toggle("done", k < at); n.classList.toggle("on", k === at); });
+    card.querySelector(".tp-text").textContent = text;
+    const fill = card.querySelector(".tp-fill"), bar = card.querySelector(".tp-bar");
+    bar.classList.toggle("indeterminate", !total);
+    fill.style.width = total ? `${Math.round(((done ?? 0) / Math.max(1, total)) * 100)}%` : "";
+    this.tickCard();
+  }
+
+  buildCard() {
+    const lang = this.reader.langs?.find((l) => l.code === this.job?.target)?.name;
+    this.card = el("div.banner.tr-banner.flyout.tp-card", { role: "status", "aria-live": "polite" },
+      el("div.tp-head", {}, iconEl("translate"), el("div.t1.tp-title", { text: lang ? `문서 번역 · ${lang}로` : "문서 번역" }),
+        el("span.tp-time"), el("button.btn.small.tp-stop", { type: "button", text: "멈추기", onclick: () => this.cancel() })),
+      el("ol.tp-steps", {}, STAGES.map(([, label]) => el("li.tp-step", {}, el("span.tp-dot"), el("span", { text: label })))),
+      el("div.tp-bar", {}, el("div.tp-fill")),
+      el("div.t2.tp-text"),
+      el("div.tp-preview", { hidden: true }, el("div.tp-pv-head"), el("div.tp-src"), el("div.tp-dst")));
+    this.setBanner(null);
+    this.banner = this.card;
+    // 떠 있는 도구 막대(.tool-float) 위로 보이게 쪽 칸에 바로 둔다(휴대폰에서 막대가 미리 보기를 가렸다)
+    (this.reader.floatLayer.parentNode ?? this.reader.floatLayer).append(this.card);
+    clearInterval(this.cardTimer);
+    this.cardTimer = setInterval(() => { if (this.job && this.card?.isConnected) this.tickCard(); else clearInterval(this.cardTimer); }, 500);
+  }
+
+  tickCard() {
+    const job = this.job;
+    if (!job || !this.card) return;
+    const secs = (Date.now() - job.startedAt) / 1000;
+    this.card.querySelector(".tp-time").textContent = secs < 60 ? `${Math.floor(secs)}초` : `${Math.floor(secs / 60)}분 ${Math.floor(secs % 60)}초`;
+  }
+
+  onProgress(p) {
+    if (!this.job || (this.job.id && p.id !== this.job.id)) return;
+    this.job.id = p.id;
+    if (p.phase === "translating") {
+      const job = this.job;
+      if (!job.trStart) job.trStart = { at: Date.now(), done: p.done };
+      // 남은 시간은 문단을 조금 옮긴 뒤부터, 지금까지의 빠르기로 어림한다
+      const moved = p.done - job.trStart.done, took = (Date.now() - job.trStart.at) / 1000;
+      const left = moved > 0 && p.done < p.total && took > 3 ? (took / moved) * (p.total - p.done) : null;
+      const who = { gemini: "Gemini", openai: "ChatGPT", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" }[p.provider] ?? null;
+      this.progressBanner([`문단 ${p.done}/${p.total}`, p.page != null ? `${p.page + 1}쪽까지` : null,
+        left !== null ? `약 ${left < 60 ? `${Math.max(1, Math.round(left))}초` : `${Math.round(left / 60)}분`} 남음` : p.done ? null : "AI에게 보내는 중", who].filter(Boolean).join(" · "), p.done, p.total, "translate");
+      if (p.last) {
+        const pv = this.card?.querySelector(".tp-preview");
+        if (pv) {
+          pv.hidden = false;
+          pv.querySelector(".tp-pv-head").textContent = `방금 옮긴 문단 · ${p.last.page + 1}쪽`;
+          pv.querySelector(".tp-src").textContent = p.last.src;
+          const dst = pv.querySelector(".tp-dst");
+          dst.textContent = p.last.dst;
+          dst.classList.remove("fresh"); void dst.offsetWidth; dst.classList.add("fresh");
+        }
+      }
+    }
+    if (p.phase === "composing") this.progressBanner("번역 글을 원문 자리에 넣고 새 PDF로 묶는 중…", null, null, "place");
+  }
+
+  /** 범위 쪽의 글줄을 뽑아 번역본을 만든다. 끝나면 { ok, path } */
+  async run({ target, source = "auto", from = 1, to = null, rules, fields, assign = null, output = "range" }) {
+    const r = this.reader;
+    if (!r.pdf || this.running) return { ok: false, error: "busy" };
+    to = to ?? r.pdf.numPages;
+    this.job = { id: null, cancelled: false, target, startedAt: Date.now(), stage: "read" };
+    await window.yeobaek.translate.saveSettings({ target, source, output, ...(rules === undefined ? {} : { rules }), ...(Array.isArray(fields) ? { fields } : {}) });
+    const only = output !== "all" && (from > 1 || to < r.pdf.numPages);
+    this.progressBanner(`${to - from + 1}쪽의 글을 읽는 중…`, 0, to - from + 1, "read");
+    try {
+      const pages = [];
+      for (let i = from - 1; i < to; i++) {
+        if (i > from - 1 && (i - from + 1) % 5 === 0) this.progressBanner(`${to - from + 1}쪽의 글을 읽는 중… ${i - from + 1}/${to - from + 1}`, i - from + 1, to - from + 1);
+        const page = await r.pdf.getPage(i + 1);
+        const tc = await page.getTextContent();
+        pages.push({ index: i, lines: linesFromItems(tc.items, { sup: true }) });
+      }
+      if (this.job.cancelled) throw Object.assign(new Error("멈췄습니다"), { code: "cancelled" });
+      // 화면 글자는 맞는데 글자 정보가 깨진 PDF: 글자 인식 결과로 읽는다(쪽 두 개로 확인)
+      const stop = () => this.job?.cancelled;
+      const cancelled = () => Object.assign(new Error("멈췄습니다"), { code: "cancelled" });
+      this.job.brokenLayer = await this.checkLayer(pages);
+      if (this.job.cancelled) throw cancelled();
+      if (this.job.brokenLayer) {
+        // 범위 쪽을 모두 글자 인식하고(확인 때 읽은 쪽은 다시 읽지 않는다), 쪽마다 견줘 실제로 깨진 쪽만 글자 인식 줄로 바꾼다
+        const cache = this.ocrCache ?? new Map();
+        const rest = pages.map((p) => p.index).filter((i) => !cache.has(i));
+        const fresh = rest.length ? await runOCR(r.pdf, rest, (d, t, info) => this.progressBanner(`글자 정보가 깨진 PDF라 글자 인식으로 읽는 중 ${d}/${t}쪽${info?.reading != null ? ` · ${info.reading + 1}쪽` : ""}`, d, t, "check"), stop) : [];
+        for (const o of fresh) cache.set(o.page, o);
+        const pairs = pages.map((p) => ({ p, o: cache.get(p.index) })).filter((x) => x.o);
+        const check = await window.yeobaek.translate.layerCheck(pairs.map(({ o, p }) => ({
+          layer: p.lines.map((l) => l.text).join("\n"),
+          ocr: o.lines.map((ws) => ws.map((w) => w.text).join(" ")).join("\n"),
+        })), 0.5);
+        pairs.forEach(({ o, p }, k) => {
+          const layerLetters = letterCount(p.lines.map((l) => l.text).join(" "));
+          const ocrLetters = letterCount(o.lines.map((ws) => ws.map((w) => w.text).join(" ")).join(" "));
+          if (ocrLetters < 20 && layerLetters >= 20) return; // 글자 인식이 거의 빈 쪽은 글자 층을 지우지 않는다
+          if (layerLetters < 20 || check.each[k]) { p.lines = linesFromOCR(o.lines); p.ocr = true; }
+        });
+        this.job.ocrPages = pages.filter((p) => p.ocr).length;
+      }
+      // 다른 프로그램이 스캔 위에 깐 보이지 않는 글자 층(학술 DB의 옛 스캔 논문 등, 1.21.21): 글자가 틀리고 낱말이 조각나 번역이 흩어졌다
+      // (사용자 “스캔해서 ocr이 잘 안 된 문서도 잘 되게”). Folane 글자 인식으로 다시 읽어 스캔 쪽처럼 칠해 옮긴다. Folane이 깐 층은 그대로 쓴다
+      const foreign = [];
+      for (const p of pages) if (!p.ocr && p.lines.length && await foreignOCRLayer(r.pdf, p.index)) foreign.push(p);
+      if (foreign.length && !this.job.cancelled) {
+        // 기존 글자 층이 거의 라틴 글자면 영어 인식기로(윈도우 내장 인식기)
+        const layer = foreign.flatMap((p) => p.lines.map((l) => l.text)).join(" ");
+        const latin = (layer.match(/[A-Za-z]/g) || []).length, all = letterCount(layer);
+        const lang = all > 0 && latin / all > 0.8 ? "en" : "ko";
+        const got = await runOCR(r.pdf, foreign.map((p) => p.index), (d, t, info) => this.progressBanner(`스캔 위 글자 층이 부정확해 글자 인식으로 다시 읽는 중 ${d}/${t}쪽${info?.reading != null ? ` · ${info.reading + 1}쪽` : ""}`, d, t, "check"), stop, lang);
+        for (const o of got) {
+          const p = foreign.find((x) => x.index === o.page);
+          if (p && letterCount(o.lines.map((ws) => ws.map((w) => w.text).join(" ")).join(" ")) >= 20) {
+            const fresh = linesFromOCR(o.lines);
+            // 글자 인식이 원래 층과 거의 같은 글을 읽었으면 층이 정확한 것이다(ABBYY로 만든 전자책 스캔 등) → 층을 그대로 쓴다(1.26.4).
+            // 그러지 않으면 정확한 층의 자리·크기를 버리고 들쭉날쭉한 인식 줄로 옮겨 목차 글씨가 작아지거나 어긋났다
+            const layerText = p.lines.map((l) => l.text).join(" "), ocrText = fresh.map((l) => l.text).join(" ");
+            if (wordAgreement(layerText, ocrText) >= 0.85 && wordAgreement(ocrText, layerText) >= 0.85) continue;
+            // 글자 인식이 통째로 놓친 줄(‘Seizo Morita***’)은 원래 글자 층의 줄을 그대로 보탠다(1.21.22) — 안 그러면 그 자리만 영어로 남았다
+            const hit = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+            const missed = p.lines.filter((l) => letterCount(l.text) >= 2 && fresh.every((f) => hit(f, l) < 0.2 * (l.x1 - l.x0) * (l.y1 - l.y0)));
+            p.lines = [...fresh, ...missed.map((l) => ({ ...l, sup: undefined }))].sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+            p.ocr = true;
+          }
+        }
+        this.job.ocrPages = pages.filter((p) => p.ocr).length;
+        this.job.enOCRMissing = lang === "en" && /^ko/i.test(ocrState.lastEngineLang || "");
+      }
+      if (this.job.cancelled) throw Object.assign(new Error("멈췄습니다"), { code: "cancelled" });
+      const prep = await window.yeobaek.translate.prepare({ pages, target, source, assign, only, title: r.doc.name.replace(/\.pdf$/i, "") });
+      if (!prep.ok) throw Object.assign(new Error(prep.error), { code: prep.code });
+      this.job.id = prep.value.id;
+      const samples = await this.sample(prep.value.fills);
+      if (this.job.cancelled) throw Object.assign(new Error("멈췄습니다"), { code: "cancelled" });
+      const done = await window.yeobaek.translate.finish(prep.value.id, samples);
+      if (!done.ok) throw Object.assign(new Error(done.error), { code: done.code });
+      const name = done.value.path.split(/[\\/]/).pop();
+      const missing = prep.value.blocks - prep.value.translated;
+      const secs = (Date.now() - this.job.startedAt) / 1000;
+      this.card = null;
+      this.setBanner([el("span.ocr-done-mark", {}, iconEl("check")), el("div", {},
+        el("div.t1", { text: `${prep.value.translated}문단을 옮긴 번역본을 새 창으로 열었습니다 · ${name}` }),
+        el("div.t2", { text: [this.job.brokenLayer ? "글자 정보가 깨진 PDF라 글자 인식으로 읽어 번역했습니다." : null,
+          this.job.enOCRMissing ? "이 PC에는 영어 글자 인식기가 없어 한국어 인식기로 읽었습니다. 영어 이름·낱말을 놓친 곳은 원문으로 남습니다(윈도우 설정 › 시간 및 언어 › 언어에서 English를 추가하면 정확해집니다)." : null,
+          only ? `번역한 ${done.value.kept}쪽만 담았습니다.` : null,
+          missing ? `${missing}문단은 AI가 답하지 않아 원문 그대로 뒀습니다.` : "원본 파일은 그대로입니다.",
+          `${secs < 60 ? `${Math.round(secs)}초` : `${Math.floor(secs / 60)}분 ${Math.round(secs % 60)}초`} 걸렸습니다.`].filter(Boolean).join(" ") })),
+        iconButton("close", "닫기", () => this.setBanner(null))]);
+      setTimeout(() => { if (this.banner?.querySelector(".t1")?.textContent.includes(name)) this.setBanner(null); }, 9000);
+      return { ok: true, ...done.value, blocks: prep.value.blocks, translated: prep.value.translated, fills: prep.value.fills, brokenLayer: this.job.brokenLayer, layerScores: this.layerScores, ocrPages: this.job.ocrPages ?? 0 };
+    } catch (err) {
+      this.card = null;
+      const cancelled = err.code === "cancelled" || this.job?.cancelled;
+      if (cancelled) this.setBanner(null);
+      else this.setBanner([iconEl("warning"), el("div.t1", { text: `번역본을 만들지 못했습니다: ${err.message ?? err}` }), iconButton("close", "닫기", () => this.setBanner(null))]);
+      if (cancelled) r.toast("번역을 멈췄습니다");
+      return { ok: false, error: String(err.message ?? err), code: err.code };
+    } finally {
+      this.job = null;
+    }
+  }
+
+  /** 글자가 넉넉한 쪽(처음과 가운데) 두 개를 글자 인식해 글자 층과 견준다. 깨졌으면 true */
+  async checkLayer(pages) {
+    this.layerScores = null;
+    this.ocrCache = new Map();
+    const rich = pages.filter((p) => letterCount(p.lines.map((l) => l.text).join(" ")) >= 100);
+    if (!rich.length) return false;
+    // 처음·가운데 쪽 + 값싼 신호로 의심되는 쪽(최대 3개)
+    const cheap = await window.yeobaek.translate.cheapCheck(rich.map((p) => p.lines.map((l) => l.text).join("\n")));
+    const suspects = rich.filter((_, k) => cheap[k]).slice(0, 3);
+    const picks = [...new Set([rich[0], rich[Math.floor(rich.length / 2)], ...suspects])];
+    this.progressBanner("글자 정보가 화면 글자와 맞는지 확인하는 중…", null, null, "check");
+    let ocr;
+    try { ocr = await runOCR(this.reader.pdf, picks.map((p) => p.index), null, () => this.job?.cancelled); } catch { return false; }
+    for (const o of ocr) this.ocrCache.set(o.page, o);
+    const samples = picks.map((p) => ({
+      layer: p.lines.map((l) => l.text).join("\n"),
+      ocr: (ocr.find((o) => o.page === p.index)?.lines ?? []).map((ws) => ws.map((w) => w.text).join(" ")).join("\n"),
+    })).filter((x) => letterCount(x.ocr) >= 50);
+    if (!samples.length) return false;
+    const r = await window.yeobaek.translate.layerCheck(samples);
+    this.layerScores = r.scores;
+    return r.broken;
+  }
+
+  /** 배경을 칠할 문단(글자가 그림에 박힌 스캔 문서 등)의 배경색·글자색을 쪽 그림에서 잰다 */
+  async sample(fills) {
+    const out = {};
+    const scale = 2;
+    for (const f of fills ?? []) {
+      const page = await this.reader.pdf.getPage(f.index + 1);
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(vp.width);
+      canvas.height = Math.ceil(vp.height);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      out[f.index] = {};
+      for (const { id, rect } of f.rects) {
+        const [ax, ay] = vp.convertToViewportPoint(rect[0] - 1.5, rect[1] - 1.5);
+        const [bx, by] = vp.convertToViewportPoint(rect[2] + 1.5, rect[3] + 1.5);
+        const box = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+        const s = sampleRect(img, canvas.width, canvas.height, box);
+        if (!s) continue;
+        // 글자 인식 상자가 낱말 끝까지 닿지 않으면(윈도우 한국어 인식기가 영어 이름을 짧게 잡음: ‘Seizo Morita***’) 잉크가 이어지는 데까지 칠한다(1.21.22).
+        // 글줄 높이만큼 빈 곳이 나오면 멈춘다(옆 그림까지 덮지 않게), 문단 너비의 40%까지만
+        const ink = (x) => {
+          if (x < 0 || x >= canvas.width) return false;
+          for (let y = Math.max(0, Math.round(box[1])); y < Math.min(canvas.height, Math.round(box[3])); y += 1) {
+            const k = (y * canvas.width + x) * 4;
+            if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) return true;
+          }
+          return false;
+        };
+        const lineH = Math.max(6, Math.min(box[3] - box[1], 14 * scale * 1.4));
+        const grow = (from, dir) => {
+          let x = Math.round(from), last = x, gap = 0;
+          const limit = 0.4 * (box[2] - box[0]);
+          while (Math.abs(x - from) < limit && gap < lineH) { x += dir; if (ink(x)) { last = x; gap = 0; } else gap++; }
+          return last;
+        };
+        const nx0 = grow(box[0], -1), nx1 = grow(box[2], 1);
+        if (nx0 < box[0] - 1 || nx1 > box[2] + 1) {
+          const [px0, py0] = vp.convertToPdfPoint(nx0 - 1, box[3]);
+          const [px1, py1] = vp.convertToPdfPoint(nx1 + 1, box[1]);
+          s.rect = [Math.min(px0, px1), Math.min(py0, py1), Math.max(px0, px1), Math.max(py0, py1)];
+        }
+        out[f.index][id] = s;
+      }
+    }
+    return out;
+  }
+
+  cancel() {
+    if (!this.job) return;
+    this.job.cancelled = true;
+    if (this.job.id) window.yeobaek.translate.cancel(this.job.id);
+    this.progressBanner("멈추는 중…");
+    const stop = this.card?.querySelector(".tp-stop");
+    if (stop) { stop.disabled = true; stop.textContent = "멈추는 중…"; }
+  }
+}

@@ -1,0 +1,157 @@
+/* 분류 탭 툴바(1.36). 애플 토큰: #F5F5F7 바탕, #1D1D1F/#6E6E73 글자, 파랑 #0071E3 하나, AI만 무지개 */
+:root {
+  --rb-bg: #f5f5f7; --rb-surface: #ffffff; --rb-ink: #1d1d1f; --rb-copy: #6e6e73; --rb-soft: #86868b;
+  --rb-rule: #d2d2d7; --rb-fill: rgba(0, 0, 0, .05); --rb-fill2: rgba(0, 0, 0, .08);
+  --rb-accent: #0071e3; --rb-accent-soft: rgba(0, 113, 227, .12); --rb-tab-on: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rb-bg: #1c1c1e; --rb-surface: #2c2c2e; --rb-ink: #f5f5f7; --rb-copy: #a1a1a6; --rb-soft: #8e8e93;
+    --rb-rule: #3a3a3c; --rb-fill: rgba(255, 255, 255, .08); --rb-fill2: rgba(255, 255, 255, .12);
+    --rb-accent: #2997ff; --rb-accent-soft: rgba(41, 151, 255, .18); --rb-tab-on: #636366;
+  }
+}
+
+.toolbar.ribbon {
+  display: block; height: auto; width: 100%; margin-left: 0; padding: 0;
+  background: var(--rb-bg); border-bottom: 1px solid var(--rb-rule); color: var(--rb-ink);
+  -webkit-app-region: no-drag; isolation: auto;
+}
+.toolbar.ribbon > .cap-layer { display: none; }
+
+/* 윗줄: 창을 끄는 자리. 윈도우는 오른쪽 위 창 단추(최소화·최대화·닫기) 자리를 비운다 */
+.toolbar.ribbon > .rb-top {
+  height: 58px; display: grid; grid-template-columns: minmax(160px, 1fr) auto minmax(160px, 1fr); align-items: center; gap: 12px;
+  padding: 0 calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 10px) 0 calc(env(titlebar-area-x, 0px) + 10px);
+  -webkit-app-region: drag;
+}
+html.platform-darwin .toolbar.ribbon > .rb-top { padding-left: 84px; }
+.toolbar.ribbon .rb-top > *, .toolbar.ribbon .rb-top button, .toolbar.ribbon .rb-top input { -webkit-app-region: no-drag; }
+.toolbar.ribbon .rb-top > .title { -webkit-app-region: drag; }
+/* 사이드바 단추 + 문서 이름 */
+.toolbar.ribbon .rb-top > .icon-btn { justify-self: start; }
+.toolbar.ribbon .rb-top { grid-template-columns: auto minmax(120px, 1fr) auto minmax(160px, 1fr); }
+.toolbar.ribbon .title { margin: 0 6px; max-width: 320px; }
+.toolbar.ribbon .title .name { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: var(--rb-ink); }
+.toolbar.ribbon .title .sub { font-size: 11.5px; color: var(--rb-soft); }
+
+/* 분류 탭: 가운데 분할 단추 */
+.rb-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--rb-fill); }
+.rb-tab { border: 0; background: transparent; color: var(--rb-ink); font: 500 13px/1 var(--font); padding: 7px 15px; border-radius: 7px; cursor: pointer; transition: background .15s ease; white-space: nowrap; }
+.rb-tab:hover { background: var(--rb-fill); }
+.rb-tab.on { background: var(--rb-tab-on); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 .5px rgba(0, 0, 0, .04); }
+.rb-tab.rb-fold { padding: 4px 8px; color: var(--rb-copy); display: inline-flex; align-items: center; }
+.rb-tab.rb-fold .icon { width: 14px; height: 14px; }
+
+/* 오른쪽 위 늘 쓰는 단추 */
+.rb-quick { justify-self: end; display: flex; align-items: center; gap: 2px; }
+
+/* 이름표가 붙은 단추(아이콘 위, 이름 아래) */
+.toolbar.ribbon .icon-btn.rb-btn {
+  width: auto; min-width: 56px; height: 54px; padding: 4px 6px; border-radius: 10px;
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  background: transparent; color: var(--rb-ink); box-shadow: none; transition: background .15s ease, transform .1s ease;
+}
+.toolbar.ribbon .rb-quick .icon-btn.rb-btn { min-width: 52px; height: 50px; }
+.toolbar.ribbon .icon-btn.rb-btn .icon { width: 20px; height: 20px; }
+.toolbar.ribbon .icon-btn.rb-btn:hover { background: var(--rb-fill); }
+.toolbar.ribbon .icon-btn.rb-btn:active { transform: scale(.96); }
+.toolbar.ribbon .icon-btn.rb-btn.on { background: var(--rb-accent-soft); color: var(--rb-accent); box-shadow: none; }
+.toolbar.ribbon .icon-btn.rb-btn.on:hover { background: var(--rb-accent-soft); }
+.toolbar.ribbon .icon-btn.rb-btn[disabled] { opacity: .35; }
+.rb-label { font: 500 11.5px/1.15 var(--font); white-space: nowrap; }
+/* 색 단추: 지금 색 동그라미 */
+.toolbar.ribbon .color-btn.rb-btn .dot { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+
+/* AI에게 묻기: 밝은 알약 + 무지개 테두리 + 색 별 */
+.toolbar.ribbon .ai-btn.ai-pill {
+  width: auto; height: 38px; margin-left: 8px; padding: 0 16px 0 12px; gap: 7px; border-radius: 980px; flex-direction: row;
+  border: 1.5px solid transparent; color: var(--rb-ink); font: 600 13px var(--font);
+  background: linear-gradient(var(--rb-surface), var(--rb-surface)) padding-box, linear-gradient(120deg, #0a84ff, #bf5af2, #ff375f, #ff9f0a) border-box;
+  box-shadow: 0 2px 12px rgba(191, 90, 242, .22); transition: box-shadow .2s ease, transform .1s ease;
+}
+.toolbar.ribbon .ai-btn.ai-pill:hover { background: linear-gradient(var(--rb-surface), var(--rb-surface)) padding-box, linear-gradient(120deg, #0a84ff, #bf5af2, #ff375f, #ff9f0a) border-box; box-shadow: 0 2px 16px rgba(191, 90, 242, .34); }
+.toolbar.ribbon .ai-btn.ai-pill:active { transform: scale(.97); }
+.toolbar.ribbon .ai-btn.ai-pill.on { background: linear-gradient(var(--rb-accent-soft), var(--rb-accent-soft)) padding-box, linear-gradient(120deg, #0a84ff, #bf5af2, #ff375f, #ff9f0a) border-box; color: var(--rb-ink); }
+.ai-star { width: 20px; height: 20px; flex: none; }
+.ai-pill-text { white-space: nowrap; }
+
+/* 가운데 줄: 고른 분류의 도구 */
+.rb-tools { height: 66px; display: flex; align-items: center; justify-content: safe center; gap: 2px; padding: 0 16px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; transition: height .2s ease, opacity .2s ease; }
+.rb-tools::-webkit-scrollbar { display: none; }
+.rb-tools.folded { height: 0; opacity: 0; }
+.rb-group { display: flex; align-items: center; gap: 2px; flex: none; }
+.rb-sep { flex: none; width: 1px; height: 36px; margin: 0 8px; background: var(--rb-rule); }
+
+/* 아랫줄: 고른 도구에 따라서만 */
+.rb-context { height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; border-top: 1px solid transparent; transition: height .2s ease; }
+.rb-context.on { height: 58px; border-top-color: var(--rb-rule); }
+.rb-colors { display: flex; align-items: center; gap: 16px; }
+.rb-ctx-label { color: var(--rb-copy); font-size: 13px; }
+.rb-swatch { width: 26px; height: 26px; border-radius: 50%; border: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); transition: transform .1s ease; }
+.rb-swatch:active { transform: scale(.92); }
+.rb-swatch.on { box-shadow: 0 0 0 2px var(--rb-bg), 0 0 0 4px var(--rb-accent); }
+.rb-find { display: flex; align-items: center; gap: 10px; width: min(560px, 90%); }
+.rb-find .search-box { flex: 1; height: 36px; margin: 0; border-radius: 10px; background: var(--rb-fill); border: 0; box-shadow: none; }
+/* 펜·지우개 막대를 아랫줄 안에(떠 있지 않게) */
+.penbar.in-ribbon { position: static; transform: none; box-shadow: none; background: transparent; border: 0; padding: 0; gap: 14px; display: flex; align-items: center; }
+.penbar.in-ribbon.hidden { display: none; }
+.penbar.in-ribbon .bar-fold { display: none; }
+.penbar.in-ribbon .swatch-btn { width: auto; height: auto; padding: 4px; border-radius: 50%; }
+.penbar.in-ribbon .swatch { width: 26px; height: 26px; }
+.penbar.in-ribbon .swatch.on { box-shadow: 0 0 0 2px var(--rb-bg), 0 0 0 4px var(--rb-accent); }
+.penbar.in-ribbon > .icon { display: none; }
+@media (prefers-reduced-motion: reduce) { .rb-tools, .rb-context { transition: none; } }
+/* 왼쪽 위 사이드바 단추: 유리 툴바의 파란 동그라미 대신 평범한 단추 */
+.toolbar.ribbon .rb-top > .icon-btn { width: 36px; height: 36px; border-radius: 8px; background: transparent; color: var(--rb-ink); box-shadow: none; }
+.toolbar.ribbon .rb-top > .icon-btn:hover { background: var(--rb-fill); }
+.toolbar.ribbon .rb-top > .icon-btn.on { background: var(--rb-accent-soft); color: var(--rb-accent); box-shadow: none; }
+.rb-fold .icon.up { transform: rotate(180deg); }
+
+/* ---------- 휴대폰·태블릿(1.36.2, 사용자 “모바일용은 작업을 안 했네?”) ----------
+   안드로이드 화면 규칙(html.platform-android .toolbar …)보다 우선하도록 같은 머리를 붙인다 */
+html.platform-android .toolbar.ribbon { height: auto; padding: 0; overflow: visible; flex-wrap: nowrap; -webkit-mask-image: none; mask-image: none; }
+html.platform-android .toolbar.ribbon::after { display: none; }
+html.platform-android .toolbar.ribbon > .rb-top { padding: 0 12px; }
+html.platform-android .toolbar.ribbon .title { display: flex; max-width: none; }
+html.platform-android .toolbar.ribbon .icon-btn.rb-btn { min-width: 66px; height: 64px; font-size: 12px; }
+html.platform-android .toolbar.ribbon .rb-quick .icon-btn.rb-btn { min-width: 56px; height: 52px; }
+html.platform-android .toolbar.ribbon .rb-tab { padding: 9px 16px; font-size: 14px; }
+html.platform-android .toolbar.ribbon .rb-fold { padding: 4px 10px; }
+html.platform-android .rb-context.on { height: 62px; }
+html.platform-android .rb-swatch, html.platform-android .penbar.in-ribbon .swatch { width: 32px; height: 32px; }
+html.platform-android .penbar.in-ribbon { position: static; left: auto; right: auto; max-width: none; transform: none; }
+
+/* 휴대폰: 윗줄은 문서 이름·찾기·더 보기·AI(둥근 단추), 분류 탭은 그 아래 한 줄, 도구 줄은 옆으로 밀기 */
+@media (max-width: 699px) {
+  html.platform-android .toolbar.ribbon > .rb-top {
+    height: auto; padding: 6px 8px 8px; row-gap: 6px; column-gap: 4px;
+    grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "side title quick" "tabs tabs tabs";
+  }
+  html.platform-android .toolbar.ribbon > .rb-top > .icon-btn { grid-area: side; width: 44px; height: 44px; }
+  html.platform-android .toolbar.ribbon > .rb-top > .title { grid-area: title; margin: 0 4px; }
+  html.platform-android .toolbar.ribbon .title .name { font-size: 15px; }
+  html.platform-android .toolbar.ribbon .title .sub { font-size: 12px; }
+  html.platform-android .toolbar.ribbon > .rb-top > .rb-tabs { grid-area: tabs; justify-self: stretch; overflow-x: auto; scrollbar-width: none; }
+  html.platform-android .toolbar.ribbon .rb-tabs::-webkit-scrollbar { display: none; }
+  html.platform-android .toolbar.ribbon .rb-tab { flex: 1 0 auto; height: 36px; padding: 0 12px; }
+  html.platform-android .toolbar.ribbon > .rb-top > .rb-quick { grid-area: quick; gap: 0; }
+  html.platform-android .toolbar.ribbon .rb-quick .rb-label, html.platform-android .toolbar.ribbon .rb-quick .rb-share { display: none; }
+  html.platform-android .toolbar.ribbon .rb-quick .icon-btn.rb-btn { min-width: 44px; width: 44px; height: 44px; padding: 0; }
+  html.platform-android .toolbar.ribbon .ai-btn.ai-pill { width: 40px; height: 40px; padding: 0; margin-left: 4px; border-radius: 50%; justify-content: center; }
+  html.platform-android .toolbar.ribbon .ai-pill-text { display: none; }
+  html.platform-android .toolbar.ribbon .rb-tools {
+    height: 72px; justify-content: flex-start; padding: 0 8px 6px; scroll-snap-type: x proximity;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 28px), transparent);
+  }
+  html.platform-android .toolbar.ribbon .rb-tools.folded { height: 0; }
+  html.platform-android .toolbar.ribbon .icon-btn.rb-btn { min-width: 62px; height: 60px; scroll-snap-align: start; }
+  html.platform-android .rb-sep { margin: 0 6px; height: 38px; }
+  html.platform-android .rb-context.on { height: 60px; justify-content: flex-start; padding: 0 14px; overflow-x: auto; scrollbar-width: none; }
+  html.platform-android .rb-context::-webkit-scrollbar { display: none; }
+  html.platform-android .rb-colors { gap: 14px; flex: none; }
+  html.platform-android .penbar.in-ribbon { gap: 4px; flex: none; }
+  html.platform-android .penbar.in-ribbon .swatch { width: 28px; height: 28px; }
+  html.platform-android .rb-find { width: 100%; }
+}

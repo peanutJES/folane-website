@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Drive 연결</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --text: #1d1d1f; --muted: #57575c; --panel: #f5f5f7; --accent: #006edb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --text: #f5f5f7; --muted: #b0b0b6; --panel: #252527; --accent: #80baff; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: clamp(20px, 5vw, 48px); background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, "Segoe UI", "Malgun Gothic", system-ui, sans-serif; }
+  main { width: min(100%, 520px); }
+  h1 { margin: 0; font-size: clamp(27px, 6vw, 39px); line-height: 1.2; letter-spacing: -.03em; }
+  p { margin: 12px 0 0; color: var(--muted); }
+  .steps { margin: 22px 0 0; padding: 16px 18px; border-radius: 14px; background: var(--panel); font-size: 14px; }
+  .steps p { margin: 0; }
+  .steps p + p { margin-top: 8px; }
+  footer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; align-items: center; }
+  button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px; background: transparent; color: var(--accent); font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1.25; cursor: pointer; }
+  button.primary { background: #0062c6; color: #fff; }
+  button.primary img { width: 20px; height: 20px; object-fit: contain; vertical-align: middle; margin-right: 8px; }
+  button:hover { background: var(--panel); }
+  button.primary:hover { background: #0055ab; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  button:disabled { opacity: .6; cursor: wait; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Google Drive로 PDF 이어 보기</h1>
+  <p>Folane에서 Google 계정을 연결하면 같은 계정의 ‘Folane’ 폴더를 다른 기기에서도 사용할 수 있습니다.</p>
+  <div class="steps">
+    <p>Google Drive 화면에서 계정을 연결하고 기기 폴더와 Drive 폴더를 확인한 뒤 ‘동기화 시작’을 누르십시오.</p>
+    <p>Drive 폴더에 이미 있는 PDF는 ‘Drive에서 PDF 고르기’로 한 번 고르십시오. Google 정책상 골라 준 PDF만 Folane이 열 수 있습니다. 브라우저 Drive에서 PDF를 오른쪽 클릭해 ‘연결 앱 → Folane’으로 열면 고르지 않아도 됩니다.</p>
+    <p>PDF와 PDF에 저장한 표시가 동기화됩니다. 한쪽에서 지운 파일은 다른 쪽에서 자동으로 지우지 않습니다.</p>
+  </div>
+  <footer>
+    <button class="primary" id="connect" type="button"><img src="assets/google-drive.png" alt="">Google Drive 연결</button>
+    <button id="later" type="button">나중에</button>
+  </footer>
+  <p id="status" role="status"></p>
+</main>
+<script>
+"use strict";
+const connect = document.getElementById("connect");
+const feedback = document.getElementById("status");
+const next = new URLSearchParams(location.search).get("next") || "";
+const safeNext = /^(tour|whatsnew|chatgpt-notice|cite-notice)\.html(\?[^#]*)?$/i.test(next) ? next : "";
+
+async function call(name) {
+  const webkit = window.webkit?.messageHandlers?.folaneAI;
+  if (!webkit && !window.folaneAI?.call) throw new Error("Google Drive 화면을 열 수 없습니다.");
+  const result = webkit ? await webkit.postMessage({ name, args: {} }) : await window.folaneAI.call(name, {});
+  return typeof result === "string" ? JSON.parse(result) : result;
+}
+
+function finish() {
+  if (safeNext) location.replace(safeNext);
+  else call("finish").catch(() => window.close());
+}
+
+document.getElementById("later").addEventListener("click", finish);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") finish(); });
+connect.addEventListener("click", async () => {
+  connect.disabled = true;
+  feedback.textContent = "";
+  try {
+    const result = await call("openDrive");
+    if (result?.ok === false || result?.error) throw new Error(result.error || "Google Drive 화면을 열 수 없습니다.");
+    finish();
+  } catch (error) {
+    feedback.textContent = error.message || "Google Drive 화면을 열 수 없습니다.";
+    connect.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

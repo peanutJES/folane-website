@@ -1,0 +1,743 @@
+// 내 라이브러리(조테로식): 왼쪽은 최근에 읽은 문서와 라이브러리 폴더의 분류 나무, 오른쪽은 고른 분류의 PDF.
+// 분류는 실제 폴더다. Google Drive로 맞추는 폴더는 별도의 전용 화면에서 관리한다.
+import { el, iconEl, iconButton } from "./lib/util.js";
+import { popMenu } from "./rail.js";
+
+/** 경로의 마지막 폴더 이름(‘Folane 라이브러리’, 1.8에서 쓰던 사람은 ‘여백 라이브러리’) */
+const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : "Folane 라이브러리");
+
+const root = document.getElementById("app");
+const lib = window.yeobaek.library;
+const driveView = new URLSearchParams(location.search).get("view") === "drive";
+
+/** place: { kind: "recent" } | { kind: "local", path } | { kind: "drive" }(1.36.3: Google Drive와 맞추는 기기 폴더) */
+const state = {
+  place: { kind: "recent" },
+  local: null, // { root, defaultRoot, tree, recent, syncLabel, syncFolders }
+  files: [],
+  collapsed: new Set(),
+  filter: "",
+};
+
+const info = await window.yeobaek.info();
+document.documentElement.classList.add(`platform-${info.platform}`);
+// 문서 창의 구름 단추에서 폴더를 바꾸거나 문서를 넣으면 다시 읽는다
+if (!driveView) window.yeobaek.on("library:changed", () => loadLocal());
+
+// 구글 드라이브 연결(1.35): 라이브러리 폴더 ↔ 드라이브 ‘Folane’ 폴더. 이 빌드에 연결 정보가 없으면 숨긴다
+const drive = driveView ? lib.drive : null;
+let driveState = drive ? await drive.state().catch(() => null) : null;
+let displayedFiles = "";
+drive?.onChange?.(() => updateDrive());
+
+// 1.36.3(지인 “라이브러리 구드 연동이 안 되는 것 같음”): Drive와 맞추는 기기 폴더는 라이브러리와 겹치지 않게 따로 두므로
+// 예전에는 Drive 창에서만 PDF가 보였다. 이제 라이브러리 왼쪽에 ‘Google Drive’ 칸을 두고 거기서 바로 연다.
+// 안드로이드는 Drive 목록·상태를 Drive 화면에서만 읽으므로(Native.drivePage) 라이브러리에는 Drive 화면으로 가는 단추만 둔다(Codex 검토)
+const onAndroid = document.documentElement.classList.contains("platform-android");
+const libDrive = !driveView && lib.drive?.state ? lib.drive : null;
+let libDriveState = libDrive && !onAndroid ? await libDrive.state().catch(() => null) : null;
+const driveKey = (d) => `${d?.available}|${d?.connected}|${d?.root}|${d?.remote?.name}|${d?.email}`;
+libDrive?.onChange?.(async () => {
+  if (onAndroid) return;
+  const before = driveKey(libDriveState);
+  libDriveState = await libDrive.state().catch(() => libDriveState);
+  // 파일마다 오는 진행 알림에 화면 전체를 다시 그리면 입력 중인 분류 이름·찾기 칸이 지워진다(Codex 검토):
+  // Drive 칸이면 동기화가 끝났을 때만 목록을 다시 읽고, 다른 칸이면 연결 상태가 바뀔 때만 다시 그린다
+  if (state.place.kind === "drive") { if (!libDriveState?.busy) await loadFiles(); }
+  else if (driveKey(libDriveState) !== before) render();
+});
+const driveReady = () => !!(libDriveState?.available && libDriveState.connected && libDriveState.root);
+
+async function updateDrive() {
+  driveState = await drive.state().catch(() => driveState);
+  renderDrive();
+}
+function driveText(d) {
+  if (d.busy) return d.total ? `맞추는 중 ${d.done}/${d.total}` : "맞추는 중…";
+  if (d.error) return d.error;
+  if (!d.lastSync) return d.manual ? "‘지금 맞추기’를 누르십시오." : "곧 맞춥니다";
+  const mins = Math.round((Date.now() - d.lastSync) / 60000);
+  return mins < 1 ? "방금 맞췄습니다" : mins < 60 ? `${mins}분 전에 맞췄습니다` : `${fmtDate(new Date(d.lastSync).toISOString())}에 맞췄습니다`;
+}
+async function driveConnect(btn) {
+  btn.disabled = true;
+  btn.textContent = driveState?.manual ? "Google 계정을 선택하십시오…" : "브라우저에서 로그인하십시오…";
+  const r = await drive.connect();
+  if (!r.ok) toast(r.error);
+  else toast("연결했습니다. 동기화할 폴더를 확인하십시오.");
+  await updateDrive();
+}
+function driveBox() {
+  const d = driveState;
+  if (!d?.available) return el("section.drive-box", {}, el("p.drive-note", { text: "이 버전에서는 Google Drive를 연결할 수 없습니다." }));
+  if (!d.connected) {
+    const btn = el("button.btn.drive-connect", { type: "button", disabled: d.busy, onclick: () => driveConnect(btn) }, iconEl("cloud"), "Google Drive 연결");
+    return el("section.drive-box", {}, el("h2", { text: "Google 계정" }), btn);
+  }
+  const active = d.enabled;
+  return el(`div.drive-box.on${d.error ? ".err" : ""}`, {},
+    el("div.drive-row", {}, el("span.drive-dot", { "aria-hidden": "true" }),
+      el("div.drive-t", {}, el("b", { text: "Google 계정" }), el("span", { text: d.email || "" })),
+      iconButton("more", "드라이브 연결 메뉴", (e) => popMenu(e, [
+        { label: "연결 끊기", run: disconnectDrive },
+      ]))),
+    active ? el("p.drive-status", { role: "status" }, d.busy ? el("span.spinner.small") : null, el("span", { text: driveText(d) })) : null);
+}
+
+async function driveSync() {
+  const result = await drive.sync();
+  if (!result.ok) toast(result.error);
+  await updateDrive();
+}
+
+async function disconnectDrive() {
+  if (!confirm("이 기기에서 구글 드라이브 연결을 끊겠습니까? 드라이브와 이 기기의 파일은 그대로 남습니다.")) return;
+  const result = await drive.disconnect();
+  if (!result.ok) toast(result.error);
+  else toast("이 기기에서 Google Drive 연결을 끊었습니다.");
+  await updateDrive();
+}
+
+async function chooseDriveRoot() {
+  const result = await drive.setRoot();
+  if (!result?.ok && result?.error) toast(result.error);
+  await updateDrive();
+}
+
+/** Drive에서 PDF 고르기(1.35.3): 구글 정책상 Folane은 직접 골라 준 PDF만 열 수 있다. 구글 선택 창에서 여러 개를 한 번에 고른다 */
+async function pickDrivePdfs(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "브라우저의 Google 창에서 PDF를 고르십시오…"; }
+  const result = await drive.pickFiles(driveState?.sub || driveState?.email);
+  if (!result?.ok) toast(result?.error || "PDF를 고르지 않았습니다.");
+  else toast(`PDF ${result.value.count}개를 가져왔습니다. 이 기기 폴더로 받는 중입니다.`);
+  displayedFiles = "";
+  await updateDrive();
+}
+
+async function importDriveFiles() {
+  const result = await drive.importFiles();
+  if (!result?.ok) toast(result?.error || "PDF를 넣지 못했습니다.");
+  displayedFiles = "";
+  await updateDrive();
+}
+
+function driveFolderId(value) {
+  const link = new URL(value.trim());
+  if (link.origin !== "https://drive.google.com" || link.username || link.password) return null;
+  return link.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]{1,200})\/?$/)?.[1] ?? null;
+}
+
+function chooseRemoteFolder() {
+  if (document.querySelector(".drive-picker[open]")) return;
+  const current = driveState.remote;
+  const account = driveState.sub || driveState.email;
+  const entries = new Map();
+  if (current) entries.set(current.id, current);
+  let place = current?.id ?? null;
+  let loading = true;
+  let busy = false;
+  let picking = false;
+  const path = el("p.drive-picker-path", { "aria-live": "polite" });
+  const back = el("button.btn", { type: "button", text: "상위 폴더", onclick: () => openFolder(parentOf(place)) });
+  const search = el("input.drive-select", { type: "search", placeholder: "폴더 이름 검색", "aria-label": "폴더 이름 검색", oninput: render });
+  const list = el("div.drive-folder-list", { tabindex: "0", role: "region", "aria-label": "Google Drive 폴더 목록" });
+  const status = el("p.drive-note.drive-picker-status", { role: "status" });
+  const link = el("input.drive-select", { type: "url", inputmode: "url", placeholder: "Google Drive 폴더 링크", "aria-label": "Google Drive 폴더 링크" });
+  const folderName = el("input.drive-select", { maxlength: "128", placeholder: "새 폴더 이름", "aria-label": "새 폴더 이름" });
+  const controls = [back, search, link, folderName];
+  const folderButton = (label, apply) => {
+    const btn = el("button.btn", { type: "button", text: label, onclick: () => run(apply) });
+    controls.push(btn);
+    return btn;
+  };
+  const parentOf = (id) => entries.get(id)?.parents?.find((parent) => parent !== id && entries.has(parent)) ?? null;
+  const connectedAccount = () => driveState?.sub || driveState?.email;
+  const checkAccount = () => {
+    if (connectedAccount() !== account) throw new Error("연결한 Google 계정이 바뀌었습니다. 폴더 창을 다시 여십시오.");
+  };
+
+  function openFolder(id) {
+    place = id;
+    search.value = "";
+    render();
+    list.scrollTop = 0;
+    list.focus();
+  }
+  function render() {
+    const query = search.value.trim().normalize("NFC").toLocaleLowerCase("ko");
+    const next = [...entries.values()].filter((item) => query ? item.name.normalize("NFC").toLocaleLowerCase("ko").includes(query) : parentOf(item.id) === place);
+    next.sort((a, b) => a.name.localeCompare(b.name, "ko", { numeric: true }));
+    const names = [];
+    const seen = new Set();
+    for (let id = place; id && !seen.has(id); id = parentOf(id)) {
+      seen.add(id);
+      names.unshift(entries.get(id)?.name || "Google Drive 폴더");
+    }
+    path.textContent = ["사용할 수 있는 폴더", ...names].join(" / ");
+    path.title = path.textContent;
+    controls.forEach((control) => { control.disabled = busy; });
+    back.disabled = busy || !place;
+    use.disabled = busy || !place || !entries.has(place);
+    list.replaceChildren(...next.map((item) => el("button.btn.drive-folder-entry", {
+      type: "button", disabled: busy, onclick: () => openFolder(item.id), title: item.name,
+    }, iconEl("folder"), el("span", { text: item.name }),
+    query && parentOf(item.id) ? el("small", { text: entries.get(parentOf(item.id)).name }) : null)));
+    if (!next.length) list.append(el("p.drive-note.drive-picker-empty", {
+      text: loading ? "폴더를 불러오는 중입니다…" : query ? "이 이름에 맞는 폴더가 없습니다." :
+        place ? "Folane에서 열 수 있는 하위 폴더가 없습니다." : "연결된 폴더가 없습니다. 사용할 Drive 폴더의 링크를 붙여넣으십시오.",
+    }));
+  }
+
+  async function run(operation) {
+    if (busy) return;
+    busy = true;
+    status.textContent = "";
+    render();
+    try { checkAccount(); await operation(); }
+    catch (error) { if (dialog.open) status.textContent = error.message; }
+    finally {
+      busy = false;
+      if (dialog.open) render();
+    }
+  }
+
+  async function useFolder(id) {
+    if (id !== (current?.id ?? null) && !confirm("동기화 폴더를 바꾸겠습니까? 설정한 뒤 ‘동기화 시작’을 다시 누르십시오.")) return;
+    const result = await drive.setRemoteRoot(id, account);
+    if (!result?.ok) throw new Error(result?.error || "Drive 폴더를 설정하지 못했습니다.");
+    dialog.close();
+    await updateDrive();
+    // 폴더를 정하면 그 안 PDF를 바로 고르게 한다(1.35.3)
+    if (drive.pickFiles && confirm("이 폴더의 PDF를 Folane에서 열려면 Google 선택 창에서 PDF를 한 번 골라 줘야 합니다(Google 정책). 지금 고르겠습니까?")) await pickDrivePdfs(null);
+  }
+
+  async function addFolder(id) {
+    status.textContent = id ? "Drive 폴더를 확인하는 중입니다. 권한이 필요하면 Google 화면이 열립니다." : "Google 화면에서 폴더에 대한 접근을 허용하십시오.";
+    picking = true;
+    try {
+      const result = await drive.pickRemoteFolder(id, account);
+      if (!result?.ok) throw new Error(result?.error || "폴더를 고르지 않았습니다.");
+      if (!result.value || !dialog.open) return;
+      checkAccount();
+      entries.set(result.value.id, result.value);
+      link.value = "";
+      linkMethods.open = false;
+      status.textContent = "폴더를 확인했습니다. 아래의 ‘이 폴더 사용’을 누르십시오.";
+      openFolder(result.value.id);
+    } finally { picking = false; }
+  }
+
+  const use = folderButton("이 폴더 사용", () => useFolder(place));
+  use.classList.add("primary");
+  const defaultFolder = folderButton("기본 Folane 폴더 사용", () => useFolder(null));
+  const addLink = folderButton("폴더 추가", async () => {
+    let id;
+    try { id = driveFolderId(link.value); } catch { /* 잘못된 링크는 아래에서 안내한다. */ }
+    if (!id || id === "root") throw new Error("Google Drive에서 폴더를 열고 주소창의 링크를 복사하십시오.");
+    await addFolder(id);
+  });
+  const browse = folderButton("Google에서 직접 찾아 추가", () => addFolder(null));
+  const create = folderButton("폴더 만들기", async () => {
+    if (!folderName.value.trim()) throw new Error("새 폴더 이름을 적으십시오.");
+    const result = await drive.createRemoteFolder(folderName.value, place, account);
+    if (!result?.ok) throw new Error(result?.error || "폴더를 만들지 못했습니다.");
+    if (!dialog.open) return;
+    checkAccount();
+    entries.set(result.value.id, result.value);
+    folderName.value = "";
+    createMethods.open = false;
+    status.textContent = "폴더를 만들었습니다. 아래의 ‘이 폴더 사용’을 누르십시오.";
+    openFolder(result.value.id);
+  });
+  const linkRow = el("form.drive-actions", { onsubmit: (event) => { event.preventDefault(); addLink.click(); } }, link, addLink);
+  const linkMethods = el("details.drive-picker-more", {},
+    el("summary", { text: "기존 Drive 폴더 링크로 추가" }), linkRow, browse);
+  const createMethods = el("details.drive-picker-more", {},
+    el("summary", { text: "새 폴더 만들기" }),
+    el("form.drive-actions", { onsubmit: (event) => { event.preventDefault(); create.click(); } }, folderName, create));
+  const dialog = el("dialog.drive-picker", { "aria-label": "동기화할 Google Drive 폴더 고르기" },
+    el("header.drive-picker-head", {},
+      el("h2", { text: "동기화할 Google Drive 폴더" }),
+      el("div.drive-picker-location", {}, back, path), search),
+    list,
+    el("section.drive-picker-options", {}, drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
+    el("footer.drive-actions.end", {}, defaultFolder,
+      el("button.btn", { type: "button", text: "취소", onclick: () => dialog.close() }), use));
+  dialog.addEventListener("close", () => {
+    if (picking) drive.cancelRemotePicker?.().catch(() => {});
+    dialog.remove();
+  });
+  document.body.append(dialog);
+  render();
+  dialog.showModal();
+  list.focus();
+  drive.folders(account).then((result) => {
+    if (!dialog.open) return;
+    checkAccount();
+    if (!result?.ok) throw new Error(result?.error || "Drive 폴더 목록을 불러오지 못했습니다.");
+    for (const item of result.value) entries.set(item.id, item);
+    if (!entries.size) linkMethods.open = true;
+  }).catch((error) => { if (dialog.open) status.textContent = error.message; }).finally(() => {
+    loading = false;
+    if (dialog.open) render();
+  });
+}
+
+async function refreshDriveFiles(d, list) {
+  if (d.busy) return;
+  const marker = `${String(d.root)}|${d.lastSync ?? ""}|${d.done ?? 0}`;
+  if (marker === displayedFiles) return;
+  displayedFiles = marker;
+  const result = d.root && drive.files ? await drive.files(d.root).catch(() => null) : null;
+  if (marker !== displayedFiles) return;
+  const files = result?.ok ? result.value : [];
+  if (files.length) list.replaceChildren(...files.map((file) => el("button.btn.drive-file", { type: "button", onclick: () => drive.openFile(file.path) },
+    iconEl("pdf"), file.name)));
+  else if (d.root && d.connected && drive.pickFiles) {
+    const pick = el("button.btn.primary", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 PDF 가져오기");
+    list.replaceChildren(el("div.drive-empty", {}, el("p.drive-note", { text: "Drive 웹이나 다른 앱으로 올린 PDF는 여기 바로 보이지 않습니다. ‘Drive에서 PDF 가져오기’로 한 번만 가져오면 됩니다." }), pick));
+  } else list.replaceChildren(el("p.drive-note", { text: d.root ? "이 폴더에 PDF가 없습니다." : "기기 폴더를 고르면 여기에 PDF가 보입니다." }));
+}
+
+function renderDrive() {
+  const slot = document.querySelector(".drive-slot");
+  if (!slot) return;
+  const d = driveState;
+  const items = [driveBox()];
+  if (d?.available) items.push(el("section.drive-box", {},
+    el("h2", { text: "동기화할 폴더" }),
+    el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "기기 폴더" }), el("span", { text: d.folderName || d.root || "선택한 폴더가 없습니다." })),
+      el("button.btn", { type: "button", text: "폴더 고르기", disabled: d.busy, onclick: chooseDriveRoot })),
+    el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "Google Drive 폴더" }), el("span", { text: d.remote?.name || "Folane (기본 폴더)" })),
+      el("button.btn", { type: "button", text: "Drive 폴더 고르기", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder })),
+    el("button.btn.primary.drive-connect", { type: "button", text: d.enabled ? "지금 맞추기" : "동기화 시작", disabled: !d.connected || !d.root || d.busy, onclick: driveSync }),
+    // 1.36.3(사용자 지인 “매번 액세스 허용을 눌러야 하나?”·“설명이 어렵다”): 맞추는 중에도 가져오기·넣기를 누를 수 있고,
+    // 무엇을 왜 한 번만 하는지 세 단계로 풀어 쓴다. Google은 고를 때마다 ‘허용’ 창을 띄우므로(drive.file 고르기 창은 prompt=consent 필수) 그 창은 없앨 수 없다
+    drive.pickFiles && d.connected ? (() => {
+      const pick = el("button.btn.drive-connect", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 PDF 가져오기");
+      return el("div.drive-pick", {}, pick,
+        el("ol.drive-steps", {},
+          el("li", { text: "단추를 누르면 브라우저에 Google 창이 열립니다." }),
+          el("li", { text: "가져올 논문 PDF를 모두 고릅니다. 여러 개를 한꺼번에 고를 수 있습니다." }),
+          el("li", { text: "‘허용’을 누르면 끝입니다. 고른 PDF가 이 기기 폴더로 받아집니다." })),
+        el("p.drive-note", { text: `한 번 가져온 PDF는 다시 고르지 않아도 됩니다. 새로 올린 논문만 가져오면 됩니다.${d.picked ? ` 지금까지 ${d.picked}개를 가져왔습니다.` : ""}` }),
+        el("p.drive-note", { text: "Folane에서 ‘PDF 넣기’로 넣은 PDF는 이렇게 가져오지 않아도 다른 기기에 바로 보입니다. Google이 Folane에 Drive 전체가 아니라 내가 고른 파일만 열어 주기 때문에, Drive 웹이나 다른 앱으로 직접 올린 PDF만 이렇게 가져옵니다." }));
+    })() : null,
+    d.root && drive.importFiles ? el("button.btn.drive-connect", { type: "button", text: "PDF 넣기…", onclick: importDriveFiles }) : null));
+  slot.replaceChildren(...items);
+  const list = document.querySelector(".drive-files");
+  if (list && d?.available) refreshDriveFiles(d, list);
+}
+
+function showDrive() {
+  document.title = "Google Drive";
+  root.replaceChildren(
+    el("header.toolbar", {}, el("div.title", {}, el("div.name", { text: "Google Drive" }))),
+    el("main.drive-screen", {}, el("div.drive-content", {},
+      // 1.35.3(사용자 “모바일 비율 개선: 구글드라이브”): 설정 앱처럼 큰 제목과 한 줄 설명
+      el("div.drive-hero", {}, el("img.drive-hero-logo", { src: "assets/google-drive.png", alt: "" }),
+        el("div", {}, el("h1", { text: "Google Drive" }), el("p", { text: "같은 Google 계정을 연결한 기기끼리 PDF와 표시를 맞춥니다." }))),
+      el("div.drive-slot"),
+      drive?.files && drive?.openFile ? el("section.drive-box", {},
+        el("div.drive-folder-row", {}, el("h2", { text: "동기화 폴더의 PDF" }),
+          drive.revealRoot ? el("button.btn", { type: "button", text: "기기 폴더 열기", onclick: async () => {
+            const result = await drive.revealRoot();
+            if (!result?.ok && result?.error) toast(result.error);
+          } }) : null), el("div.drive-files")) : null)));
+  renderDrive();
+}
+
+function toast(text, ms = 3600) {
+  document.querySelectorAll(".toast").forEach((t) => t.remove());
+  const t = el("div.toast.flyout", { text });
+  document.body.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+const fmtDate = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}.${two(d.getMonth() + 1)}.${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+};
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+const samePlace = (a, b) => a.kind === b.kind && a.path === b.path && a.provider === b.provider && a.id === b.id;
+
+function flatten(node, depth = 0, key = "id") {
+  return node ? [{ depth, node }, ...node.children.flatMap((c) => flatten(c, depth + 1, key))] : [];
+}
+
+// ---------- 불러오기 ----------
+
+async function loadLocal() {
+  const r = await lib.state();
+  if (r.ok) state.local = r.value;
+  if (state.place.kind === "local" && state.local?.root && !insideRoot(state.place.path)) state.place = { kind: "local", path: state.local.root };
+  if (state.place.kind === "recent" && state.local?.root && !loadLocal.started) state.place = { kind: "local", path: state.local.root };
+  loadLocal.started = true;
+  await loadFiles();
+}
+
+async function loadFiles() {
+  if (state.place.kind === "local") {
+    const r = await lib.files(state.place.path);
+    state.files = r.ok ? r.value : [];
+  } else if (state.place.kind === "drive") {
+    const r = driveReady() ? await libDrive.files(libDriveState.root) : null;
+    state.files = r?.ok ? r.value : [];
+    if (r && !r.ok) toast(r.error || "Google Drive 폴더의 파일 목록을 읽지 못했습니다.");
+  }
+  render();
+}
+
+const insideRoot = (p) => {
+  const r = state.local?.root?.toLowerCase();
+  const q = p.toLowerCase();
+  return !!r && (q === r || q.startsWith(r + "\\") || q.startsWith(r + "/"));
+};
+const rootLabel = () => "이 기기";
+
+function select(place) {
+  state.place = place;
+  state.filter = "";
+  loadFiles();
+}
+
+// ---------- 지금 고른 곳의 문서 ----------
+
+function rows() {
+  let all = [];
+  const p = state.place;
+  if (p.kind === "recent") {
+    all = (state.local?.recent ?? []).map((f) => ({ id: f.path, name: f.name, detail: placeLabel(f.dir), local: f.path }));
+  } else if (p.kind === "local") {
+    all = state.files.map((f) => ({ id: f.path, name: f.name, detail: `${fmtDate(f.modified)} · ${fmtSize(f.size)}`, local: f.path }));
+  } else if (p.kind === "drive") {
+    all = state.files.map((f) => ({ id: f.path, name: f.name.split(/[\\/]/).pop(), detail: `${f.name.includes("/") ? `${f.name.split("/").slice(0, -1).join(" › ")} · ` : ""}${fmtDate(f.modified)} · ${fmtSize(f.size)}`, local: f.path, drive: true }));
+  }
+  const q = state.filter.trim().toLowerCase();
+  return q ? all.filter((r) => r.name.toLowerCase().includes(q)) : all;
+}
+
+function placeLabel(dir) {
+  const r = state.local?.root;
+  if (r && dir.toLowerCase().startsWith(r.toLowerCase())) {
+    const rel = dir.slice(r.length).replace(/^[\\/]+/, "");
+    return rel ? `${rootLabel()} › ${rel.split(/[\\/]/).join(" › ")}` : rootLabel();
+  }
+  return dir;
+}
+
+function title() {
+  const p = state.place;
+  if (p.kind === "recent") return "최근에 읽은 문서";
+  if (p.kind === "drive") return libDriveState?.remote?.name ? `Google Drive · ${libDriveState.remote.name}` : "Google Drive";
+  return p.path === state.local?.root ? rootLabel() : p.path.split(/[\\/]/).pop();
+}
+
+function moveTargets() {
+  const out = [];
+  if (state.local?.tree) {
+    for (const { depth, node } of flatten({ ...state.local.tree, id: state.local.tree.path, children: mapLocal(state.local.tree.children) })) {
+      out.push({ place: { kind: "local", path: node.id }, label: `${" ".repeat(depth)}${depth ? node.name : rootLabel()}` });
+    }
+  }
+  return out.filter((t) => !samePlace(t.place, state.place));
+}
+const mapLocal = (children) => children.map((c) => ({ ...c, id: c.path, children: mapLocal(c.children) }));
+
+// ---------- 하기 ----------
+
+async function chooseRoot(useDefault) {
+  const r = await lib.setRoot(useDefault);
+  if (!r.ok) { toast(r.error); return; }
+  applyRoot(r);
+}
+
+/** 구글 드라이브·OneDrive 폴더 바로 연결(그 안에 ‘Folane 라이브러리’) */
+async function connectFolder(dir) {
+  const r = await lib.connect(dir);
+  if (!r.ok) { toast(r.error); return; }
+  applyRoot(r);
+}
+
+function applyRoot(r) {
+  state.local = r.value;
+  if (r.value.root) { state.place = { kind: "local", path: r.value.root }; toast(`라이브러리 폴더: ${r.value.root}`); }
+  loadFiles();
+}
+
+async function newCollection(name) {
+  const typed = name.trim();
+  const p = state.place;
+  if (p.kind === "local" || (p.kind === "recent" && state.local?.root)) {
+    const parent = p.kind === "local" ? p.path : state.local.root;
+    // 이름 없이 단추만 눌러도 만든다(2026-11-03 사용자 신고 “새 폴더 단추가 안 먹음”): ‘새 분류’, 있으면 ‘새 분류 2’…
+    let clean = typed;
+    if (!clean) {
+      const find = (n) => (n.path === parent ? n : (n.children ?? []).map(find).find(Boolean));
+      const names = new Set((find(state.local?.tree ?? {})?.children ?? []).map((c) => c.name));
+      clean = "새 분류";
+      for (let k = 2; names.has(clean); k++) clean = `새 분류 ${k}`;
+    }
+    const r = await lib.mkdir(parent, clean);
+    if (!r.ok) { toast(r.error); return; }
+    state.collapsed.delete(parent);
+    const s = await lib.state();
+    if (s.ok) state.local = s.value;
+    select({ kind: "local", path: r.value });
+    toast(`‘${clean}’ 분류를 만들었습니다`);
+  } else {
+    toast("먼저 라이브러리 폴더를 정하십시오");
+  }
+}
+
+/** PDF를 분류에 복사해 넣는다(원본은 그대로) */
+async function addFiles(files, target = state.place) {
+  const pdfs = files.filter((f) => /\.pdf$/i.test(f));
+  if (!pdfs.length) { toast("PDF 파일만 넣을 수 있습니다"); return; }
+  let dest = target;
+  if (dest.kind === "recent" && state.local?.root) dest = { kind: "local", path: state.local.root };
+  if (dest.kind === "local") {
+    const r = await lib.add(pdfs, dest.path);
+    if (!r.ok) { toast(r.error); return; }
+    const s = await lib.state();
+    if (s.ok) state.local = s.value;
+    toast(`${r.value.length}개를 넣었습니다`);
+    loadFiles();
+  } else {
+    toast("먼저 라이브러리 폴더를 정하십시오");
+  }
+}
+
+async function chooseFiles() {
+  const files = await lib.chooseFiles();
+  if (files.length) addFiles(files);
+}
+
+function open(row) {
+  if (row.drive) libDrive.openFile(row.local).then((r) => { if (r && !r.ok) toast(r.error); });
+  else if (row.local) lib.open(row.local);
+}
+
+/** 다른 분류로: 라이브러리 안의 문서는 옮기고, 최근 문서 중 라이브러리 밖의 것은 복사해 넣는다 */
+async function move(row, target) {
+  if (target.kind !== "local" || !row.local) return;
+  if (state.place.kind === "recent" && !insideRoot(row.local)) { addFiles([row.local], target); return; }
+  const r = await lib.move(row.local, target.path);
+  if (!r.ok) { toast(r.error, 5200); return; }
+  const s = await lib.state();
+  if (s.ok) state.local = s.value;
+  toast(`‘${target.path.split(/[\\/]/).pop()}’ 분류로 옮겼습니다`);
+  loadFiles();
+}
+
+// ---------- 그리기 ----------
+
+function placeRow(place, name, icon, depth, count, kids, key) {
+  const on = samePlace(place, state.place);
+  const row = el(`div.lib-place${on ? ".on" : ""}`, { style: { paddingLeft: `${6 + depth * 14}px` }, tabindex: "0", role: "button", onclick: () => select(place), onkeydown: (e) => { if (e.key === "Enter") select(place); } },
+    kids ? el("button.lib-twist", { type: "button", "aria-label": state.collapsed.has(key) ? "펴기" : "접기", onclick: (e) => { e.stopPropagation(); if (state.collapsed.has(key)) state.collapsed.delete(key); else state.collapsed.add(key); render(); } },
+      iconEl(state.collapsed.has(key) ? "chevronRight" : "chevronDown")) : el("span.lib-twist"),
+    iconEl(icon), el("span.nm", { text: name }), count ? el("span.n", { text: String(count) }) : null);
+  if (place.kind === "local") {
+    row.addEventListener("dragover", (e) => { e.preventDefault(); row.classList.add("drop"); });
+    row.addEventListener("dragleave", () => row.classList.remove("drop"));
+    row.addEventListener("drop", (e) => { e.preventDefault(); row.classList.remove("drop"); dropOn(e, place); });
+  }
+  return row;
+}
+
+/** 목록의 문서나 탐색기의 PDF를 분류 위에 놓으면 옮기거나 넣는다 */
+function dropOn(e, place) {
+  const files = [...(e.dataTransfer?.files ?? [])].map((f) => window.yeobaek.pathForFile(f)).filter(Boolean);
+  if (files.length) { addFiles(files, place); return; }
+  const id = e.dataTransfer?.getData("text/plain") ?? "";
+  if (!id.startsWith("yeobaek-lib:")) return;
+  const row = rows().find((r) => r.id === id.slice("yeobaek-lib:".length));
+  if (row) move(row, place);
+}
+
+function visible(items) {
+  const out = [];
+  let hideBelow = null;
+  for (const it of items) {
+    if (hideBelow !== null && it.depth > hideBelow) continue;
+    hideBelow = null;
+    out.push(it);
+    if (state.collapsed.has(it.node.id ?? it.node.path)) hideBelow = it.depth;
+  }
+  return out;
+}
+
+function sidebar() {
+  const nav = el("nav.lib-side");
+  nav.append(el("div.section", { text: "라이브러리" }), placeRow({ kind: "recent" }, "최근에 읽은 문서", "history", 0, 0, false, "recent"));
+  const tree = state.local?.tree;
+  if (tree) {
+    const items = visible(flatten({ ...tree, id: tree.path, children: mapLocal(tree.children) }));
+    for (const { depth, node } of items) nav.append(placeRow({ kind: "local", path: node.id }, depth ? node.name : rootLabel(), depth ? "folder" : "desktop", depth, node.count, node.children.length > 0, node.id));
+  } else {
+    nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => chooseRoot(true) }, iconEl("folderAdd"), "이 컴퓨터에 라이브러리 만들기"));
+  }
+  if (libDrive && onAndroid) {
+    nav.append(el("div.section", { text: "Google Drive" }));
+    nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("cloud"), "Google Drive 열기"));
+  } else if (libDrive && libDriveState?.available) {
+    nav.append(el("div.section", { text: "Google Drive" }));
+    if (driveReady()) nav.append(placeRow({ kind: "drive" }, libDriveState.remote?.name || "Google Drive", "cloud", 0, state.place.kind === "drive" ? state.files.length : 0, false, "drive"));
+    else nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("cloud"), libDriveState.connected ? "동기화할 폴더 고르기" : "Google Drive 연결하기"));
+  }
+  const input = el("input", { type: "text", maxlength: "80", placeholder: newPlaceholder(), "aria-label": "새 분류 이름" });
+  const add = () => { const v = input.value; input.value = ""; newCollection(v); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  const foot = el("div.lib-side-foot", {},
+    el("div.lib-add", {}, input, iconButton("folderAdd", "고른 분류 안에 새 분류 만들기(이름을 비워 두면 ‘새 분류’)", add)),
+    el("button.link-btn.lib-root", { type: "button", title: state.local?.root ?? "라이브러리 폴더를 정하십시오", onclick: (e) => popMenu(e, [
+      { label: `문서 › ${baseName(state.local?.defaultRoot)}`, run: () => chooseRoot(true) },
+      { label: "다른 폴더 고르기…", run: () => chooseRoot(false) },
+      ...(state.local?.root ? [{ label: "탐색기에서 보기", run: () => lib.reveal(state.local.root) }] : []),
+    ]) }, iconEl("folder"), state.local?.root ? `폴더: ${rootLabel()} · ${state.local.root.split(/[\\/]/).pop()}` : "폴더 연결하기"));
+  // 라이브러리를 첫 화면으로 쓸 때(1.36.5): 문서 열기와 시작 화면(새 노트·둘러보기·AI 상태)으로 가는 길을 맨 위에 둔다
+  const home = window.yeobaek.start && window.yeobaek.openDialog ? el("div.lib-home", {},
+    el("button.btn.primary", { type: "button", onclick: () => window.yeobaek.openDialog() }, iconEl("open"), "PDF·한글 열기"),
+    el("button.btn", { type: "button", title: "새 노트·둘러보기·AI 설정이 있는 시작 화면", onclick: () => window.yeobaek.start.welcome() }, "시작 화면")) : null;
+  return el("aside.lib-sidebar", {}, home, nav, foot);
+}
+
+function newPlaceholder() {
+  const p = state.place;
+  if (p.kind === "local" && p.path !== state.local?.root) return `‘${p.path.split(/[\\/]/).pop()}’ 안에 새 분류`;
+  return "새 분류";
+}
+
+function firstRun() {
+  return el("div.lib-first", {},
+    el("h3", { text: "라이브러리를 어디에 두겠습니까?" }),
+    el("p", { text: "이 기기에서 저장할 PDF와 분류를 담을 폴더를 고르십시오." }),
+    el("div.row", {},
+      el("button.btn.primary", { type: "button", onclick: () => chooseRoot(true) }, `문서 › ${baseName(state.local?.defaultRoot)} 쓰기`),
+      el("button.btn", { type: "button", onclick: () => chooseRoot(false) }, "다른 폴더 고르기…")));
+}
+
+/** Google Drive 칸(1.36.3): 맞추는 폴더의 PDF 목록과 가져오기·넣기·Drive 창 */
+function driveDetail(search, sub) {
+  const pick = el("button.btn", { type: "button", onclick: async () => {
+    pick.disabled = true;
+    const r = await libDrive.pickFiles(libDriveState?.sub || libDriveState?.email);
+    pick.disabled = false;
+    toast(r?.ok ? `PDF ${r.value.count}개를 가져왔습니다. 이 기기 폴더로 받는 중입니다.` : r?.error || "PDF를 고르지 않았습니다.");
+  } }, iconEl("cloud"), "Drive에서 PDF 가져오기…");
+  const head = el("div.lib-head", {},
+    el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
+    el("div.spacer"), search,
+    libDrive.importFiles ? el("button.btn", { type: "button", title: "이 컴퓨터의 PDF를 Google Drive에 넣습니다(복사)", onclick: async () => { const r = await libDrive.importFiles(); if (r && !r.ok) toast(r.error); await loadFiles(); } }, iconEl("open"), "PDF 넣기…") : null,
+    libDrive.pickFiles ? pick : null,
+    iconButton("settings", "Google Drive 설정·동기화", () => libDrive.open()));
+  const body = el("div.lib-content");
+  const list = el("div.lib-list2");
+  body.append(list);
+  renderList.target = list;
+  renderList();
+  return el("section.lib-detail", {}, head, body);
+}
+
+function detail() {
+  const p = state.place;
+  const search = el("input.lib-search", { type: "search", placeholder: "이름으로 찾기", value: state.filter, "aria-label": "이름으로 찾기" });
+  search.addEventListener("input", () => { state.filter = search.value; renderList(); });
+  const canAdd = p.kind === "local" || (p.kind === "recent" && state.local?.root);
+  const sub = p.kind === "recent" ? "Folane에서 최근에 연 PDF" : p.kind === "drive" ? `${libDriveState?.email || ""} · 다른 기기와 같은 PDF·표시를 맞춥니다` : p.path;
+  if (p.kind === "drive") return driveDetail(search, sub);
+  const head = el("div.lib-head", {},
+    el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
+    el("div.spacer"), search,
+    el("button.btn", { type: "button", disabled: !canAdd, title: "고른 분류에 PDF를 복사해 넣습니다(원본은 그대로). 탐색기에서 끌어 놓아도 됩니다.", onclick: chooseFiles }, iconEl("open"), "PDF 넣기…"));
+  const body = el("div.lib-content");
+  if (!state.local?.root && p.kind === "recent") body.append(firstRun());
+  const list = el("div.lib-list2");
+  list.addEventListener("dragover", (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault(); });
+  list.addEventListener("drop", (e) => { e.preventDefault(); dropOn(e, state.place); });
+  body.append(list);
+  renderList.target = list;
+  renderList();
+  return el("section.lib-detail", {}, head, body);
+}
+
+function renderList() {
+  const list = renderList.target;
+  if (!list) return;
+  const items = rows();
+  if (!items.length) {
+    const p = state.place;
+    list.replaceChildren(el("div.lib-empty", {}, iconEl("pdf", "big"), el("p", {
+      text: p.kind === "drive" ? "아직 받은 PDF가 없습니다. Drive 웹이나 다른 앱으로 올린 PDF는 위의 ‘Drive에서 PDF 가져오기’로 한 번만 골라 주면 여기에 보입니다. 다른 기기의 Folane에서 넣은 PDF는 동기화가 끝나면 저절로 보입니다." : p.kind === "recent" ? "아직 연 문서가 없습니다." : "이 분류에는 아직 PDF가 없습니다. ‘PDF 넣기’를 누르거나 탐색기에서 PDF를 끌어 놓으십시오. 문서 창의 구름 단추로 지금 문서를 넣을 수도 있습니다.",
+    })));
+    return;
+  }
+  const targets = state.place.kind === "drive" ? [] : moveTargets();
+  list.replaceChildren(...items.map((row) => {
+    // Drive 칸의 문서는 끌어 옮기지 않는다: 동기화 폴더 밖으로 옮겨지면 표시가 Drive에 남지 않는다(Codex 검토)
+    const node = el("div.lib-file", { tabindex: "0", role: "button", draggable: row.drive ? "false" : "true", ondblclick: () => open(row), onkeydown: (e) => { if (e.key === "Enter") open(row); } },
+      iconEl("pdf"),
+      el("div.meta", {}, el("div.n", { text: row.name }), el("div.d", { text: row.detail })),
+      el("button.btn.small", { type: "button", onclick: () => open(row) }, "열기"),
+      targets.length ? iconButton("moveTo", "다른 분류로 옮기기 · 왼쪽 분류로 끌어 놓아도 됩니다", (e) => popMenu(e, targets.map((t) => ({ label: t.label, run: () => move(row, t.place) })))) : null,
+      row.local ? iconButton("folder", "탐색기에서 보기", () => lib.reveal(row.local)) : null);
+    if (!row.drive) node.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/plain", `yeobaek-lib:${row.id}`); e.dataTransfer.effectAllowed = "move"; });
+    return node;
+  }));
+}
+
+/**
+ * 처음 여는 동안(2026-11-03 사용자 신고 “라이브러리가 인터랙티브하게 열리지 않음”): 빈 상태(‘폴더를 연결해 주세요’)를 잠깐 보였다가
+ * 확 바뀌던 것을, 자리만 잡은 뼈대와 움직이는 막대로 보여 주고 다 읽으면 부드럽게 나타나게 한다
+ */
+function skeleton() {
+  const bars = (n, cls) => Array.from({ length: n }, (_, i) => el(`div.sk ${cls}`.replace(" ", "."), { style: { animationDelay: `${i * 80}ms` } }));
+  root.replaceChildren(
+    el("header.toolbar", {}, el("div.title", {}, el("div.name", { text: "내 기기의 라이브러리" }), el("div.sub", { text: "여는 중…" }))),
+    el("div.lib-shell.loading", { role: "status", "aria-label": "라이브러리를 여는 중" },
+      el("aside.lib-sidebar", {}, el("nav.lib-side", {}, ...bars(5, "sk-row"))),
+      el("section.lib-detail", {}, el("div.lib-head", {}, el("div.sk.sk-title")), el("div.lib-content", {}, el("div.lib-list2", {}, ...bars(6, "sk-file"))))));
+}
+
+/**
+ * 툴바의 동기화 단추(1.35.13, 사용자 “동기화 버튼은 왜 아무 반응이 없지?”). 예전에는 폴더만 다시 읽고 아무 말이 없었다.
+ * Google Drive 동기화가 켜져 있으면 바로 맞추고, 아니면 폴더를 다시 읽은 뒤 무엇을 했는지 알린다.
+ */
+async function syncNow(btn) {
+  if (btn?.classList.contains("busy")) return;
+  btn?.classList.add("busy");
+  try {
+    const d = lib.drive ? await lib.drive.state().catch(() => null) : null;
+    if (d?.connected && d.enabled) {
+      toast("Google Drive와 맞추는 중입니다…");
+      const r = await lib.drive.sync().catch((err) => ({ ok: false, error: err.message }));
+      await loadLocal();
+      toast(r?.ok === false ? r.error || "Google Drive와 맞추지 못했습니다" : "Google Drive와 맞췄습니다");
+    } else {
+      await loadLocal();
+      toast(d?.connected
+        ? "폴더를 다시 읽었습니다. Google Drive와 맞추려면 시작 화면의 ‘Google Drive’에서 ‘동기화 시작’을 누르십시오."
+        : "폴더를 다시 읽었습니다. 다른 기기와 맞추려면 시작 화면의 ‘Google Drive 연결’에서 계정을 연결하십시오.", 6000);
+    }
+  } finally { btn?.classList.remove("busy"); }
+}
+
+function render() {
+  const first = !render.done;
+  render.done = true;
+  const toolbar = el("header.toolbar", {},
+    el("div.title", {}, el("div.name", { text: "내 기기의 라이브러리" }), el("div.sub", { text: state.local?.root ? `${rootLabel()} · ${state.local.root.split(/[\\/]/).pop()}` : "폴더를 연결하십시오" })),
+    el("div.spacer"),
+    iconButton("sync", "지금 맞추기 · Google Drive 동기화가 켜져 있으면 바로 맞추고, 아니면 폴더를 다시 읽습니다", (e) => syncNow(e.currentTarget)),
+    iconButton("open", "이 기기의 PDF 열기", () => window.yeobaek.openDialog()));
+  root.replaceChildren(toolbar, el(`div.lib-shell${first ? ".appear" : ""}`, {}, sidebar(), detail()));
+}
+
+// 자동 점검이 부를 수 있게(맥판 LibraryModel과 같은 동작)
+window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, loadLocal, chooseRoot, connectFolder };
+
+if (driveView) showDrive();
+else { skeleton(); await loadLocal(); }

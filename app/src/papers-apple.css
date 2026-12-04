@@ -1,0 +1,122 @@
+/* 관련 논문·고른 문헌 창 — 애플식(1.33, 사용자 “문헌 찾기 창 디자인도 애플식처럼”).
+   회색 바탕 #F5F5F7 위 흰 둥근 묶음, 글자 #1D1D1F·#6E6E73, 강조는 파랑 #0071E3 하나. chatgpt-notice.html과 같은 토큰 */
+.papers-win {
+  --p-bg: #f5f5f7; --p-card: #ffffff; --p-ink: #1d1d1f; --p-ink-2: #6e6e73; --p-ink-3: #86868b; --p-line: rgba(0,0,0,.08); --p-accent: #0071e3;
+  --p-sans: -apple-system, "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+  background: var(--p-bg); color: var(--p-ink); font-family: var(--p-sans);
+}
+@media (prefers-color-scheme: dark) {
+  .papers-win { --p-bg: #000000; --p-card: #1c1c1e; --p-ink: #f5f5f7; --p-ink-2: #a1a1a6; --p-ink-3: #86868b; --p-line: rgba(255,255,255,.1); --p-accent: #2997ff; }
+}
+.papers-win .papers { gap: 0; padding: 0 28px 24px; overflow: auto; max-width: 760px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+.papers-win .phead { padding: 4px 0 18px; }
+.papers-win .papers h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 6px; color: var(--p-ink); }
+.papers-win .queries { gap: 4px 10px; font-size: 13px; color: var(--p-ink-2); }
+.papers-win .queries .lbl { color: var(--p-ink-3); }
+.papers-win .chip { background: none; padding: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--p-ink-2); }
+.papers-win .chip .q-n { color: var(--p-ink); font-weight: 600; }
+.papers-win .chip.q-wait { opacity: .55; }
+
+.papers-win .grp-wrap { margin: 0 0 22px; }
+.papers-win .grp-label { margin: 0 0 7px 14px; font-size: 13px; font-weight: 600; color: var(--p-ink-2); letter-spacing: 0; }
+.papers-win .grp { background: var(--p-card); border-radius: 12px; overflow: hidden; }
+.papers-win .grp > * { padding: 13px 16px; position: relative; }
+.papers-win .grp > * + *::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--p-line); }
+.papers-win .grp-row { font-size: 13px; line-height: 1.5; color: var(--p-ink); }
+.papers-win .grp-row.note { color: var(--p-ink-2); }
+.papers-win .grp-row.busy { display: flex; align-items: center; gap: 8px; color: var(--p-ink-2); }
+.papers-win .cite-raw { font-size: 13px; color: var(--p-ink-2); }
+.papers-win .cite-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--p-ink-3); font-size: 12.5px; }
+.papers-win .cite-links a, .papers-win .pfoot a, .papers-win .link-btn { color: var(--p-accent); text-decoration: none; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.papers-win .cite-links a:hover, .papers-win .pfoot a:hover, .papers-win .link-btn:hover { text-decoration: underline; }
+
+.papers-win .paper { border-top: 0; padding: 14px 16px; gap: 4px; }
+.papers-win .ptitle { color: var(--p-ink); font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.4; }
+.papers-win .ptitle:hover { color: var(--p-accent); text-decoration: none; }
+.papers-win .pmeta { font-size: 12.5px; color: var(--p-ink-2); }
+.papers-win .pwhy { font-size: 13px; color: var(--p-ink); }
+.papers-win .pabs { font-size: 12.5px; color: var(--p-ink-2); opacity: 1; }
+.papers-win .pabs.none { font-style: normal; color: var(--p-ink-3); }
+.papers-win .pfoot { font-size: 12px; color: var(--p-ink-3); gap: 12px; margin-top: 2px; }
+.papers-win .pfoot .free { color: var(--p-ink-2); }
+
+.papers-win .refs-intro { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.papers-win .refs-intro p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--p-ink-2); }
+.papers-win .pill { appearance: none; border: 0; border-radius: 980px; background: var(--p-accent); color: #fff; font: 500 13.5px/1 var(--p-sans); padding: 9px 18px; cursor: pointer; transition: filter .15s, transform .1s; }
+.papers-win .pill:hover { filter: brightness(1.08); }
+.papers-win .pill:active { transform: scale(.97); }
+.papers-win .refs-again { font-size: 13px; }
+
+.papers-win .pg { background: var(--p-card); border-radius: 12px; padding: 14px 16px; margin: 0 0 22px; }
+.papers-win .grp .pg { margin: 0; padding: 0; }
+.papers-win .perr { color: #d70015; font-size: 13px; }
+.papers-win .pnote { font-size: 12px; line-height: 1.55; color: var(--p-ink-3); margin: 4px 14px 0; }
+.papers-win .grp > .cite-raw { background: none; border-radius: 0; padding: 13px 16px; }
+.papers-win .queries .chip { border: 0; box-shadow: none; }
+.papers-win .queries .chip .q-n { color: var(--p-ink); }
+.papers-win .cite-links > span:first-child { min-width: 92px; color: var(--p-ink-2); font-weight: 600; }
+.papers-win .cite-links.k-free a { font-weight: 600; }
+.papers-win .ai-cand { display: flex; flex-direction: column; gap: 4px; }
+.papers-win .ai-cand .ptitle { color: var(--p-ink); }
+.papers-win .ai-cand .pfoot { flex-wrap: wrap; }
+/* 책·논문 구분(1.33.4): 제목 위 작은 회색 글자 */
+.papers-win .pkind { font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--p-ink-3); }
+/* 책 표지·논문 첫 쪽(1.33.5): 왼쪽 작은 그림, 받는 동안은 옅은 자리 */
+.papers-win .paper.has-thumb { display: grid; grid-template-columns: 64px minmax(0, 1fr); column-gap: 14px; }
+.papers-win .paper.has-thumb > :not(.pthumb) { grid-column: 2; }
+.papers-win .pthumb { grid-column: 1; grid-row: 1 / span 8; width: 64px; height: 90px; border-radius: 6px; background: color-mix(in srgb, var(--p-ink) 6%, transparent); overflow: hidden; align-self: start; }
+.papers-win .pthumb.on { background: none; height: auto; box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 0 0 .5px rgba(0,0,0,.08); }
+.papers-win .pthumb img { display: block; width: 64px; height: auto; }
+
+/* ---------- 고른 문헌 카드(1.34.1, 사용자 “문헌 찾기 창도 좀 디자인 잘 해 봐”) ---------- */
+.papers-win .cite-wrap { margin: 0 0 28px; display: flex; flex-direction: column; gap: 12px; }
+.papers-win .cite-quote { margin: 0; padding: 2px 0 2px 14px; border-left: 3px solid color-mix(in srgb, var(--p-ink) 14%, transparent); font-size: 13px; line-height: 1.55; color: var(--p-ink-2); display: flex; flex-direction: column; gap: 2px; }
+.papers-win .cq-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--p-ink-3); }
+.papers-win .hero {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 20px; padding: 20px; align-items: start;
+  background: var(--p-card); border-radius: 18px;
+  box-shadow: 0 0 0 .5px var(--p-line), 0 12px 32px -12px rgba(0,0,0,.18);
+  animation: hero-in .5s cubic-bezier(.22,1,.36,1) both;
+}
+@keyframes hero-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+.papers-win .pthumb.big { width: 112px; height: auto; min-height: 156px; border-radius: 8px; grid-row: auto; grid-column: auto; }
+.papers-win .pthumb.big.on { min-height: 0; box-shadow: 0 1px 2px rgba(0,0,0,.12), 0 14px 28px -10px rgba(0,0,0,.35), 0 0 0 .5px rgba(0,0,0,.08); transform: perspective(600px) rotateY(-4deg); transform-origin: left center; transition: transform .5s cubic-bezier(.22,1,.36,1); }
+.papers-win .hero:hover .pthumb.big.on { transform: none; }
+.papers-win .pthumb.big img { width: 112px; }
+.papers-win .pthumb.blank { display: grid; place-items: center; background: linear-gradient(160deg, color-mix(in srgb, var(--p-ink) 5%, transparent), color-mix(in srgb, var(--p-ink) 10%, transparent)); color: var(--p-ink-3); font-size: 13px; font-weight: 600; }
+.papers-win .hero-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.papers-win .hero-kind { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: var(--p-ink-3); }
+.papers-win .hero-src { font-weight: 500; display: inline-flex; align-items: center; gap: 5px; }
+.papers-win .hero-src::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--p-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M4 7.2l2 2 4-4.4' fill='none' stroke='white' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/14px no-repeat; }
+.papers-win .hero-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.28; color: var(--p-ink); text-decoration: none; }
+.papers-win .hero-title:hover { color: var(--p-accent); }
+.papers-win .hero-meta { font-size: 14px; color: var(--p-ink-2); }
+.papers-win .hero .pabs { margin-top: 4px; font-size: 13px; line-height: 1.6; }
+.papers-win .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.papers-win .hero-actions.wrap { margin-top: 0; }
+.papers-win a.pill { display: inline-flex; align-items: center; text-decoration: none; padding: 9px 18px; border-radius: 980px; background: var(--p-accent); color: #fff; font: 600 13.5px/1 var(--p-sans); box-shadow: 0 4px 14px color-mix(in srgb, var(--p-accent) 30%, transparent); transition: transform .35s cubic-bezier(.34,1.56,.64,1), filter .15s; }
+.papers-win a.pill:hover { filter: brightness(1.06); }
+.papers-win a.pill:active, .papers-win .ghost:active { transform: scale(.95); transition-duration: .1s; }
+.papers-win a.pill.soft { background: color-mix(in srgb, var(--p-ink) 6%, transparent); color: var(--p-ink); font-weight: 500; box-shadow: none; }
+.papers-win a.pill.soft:hover { background: color-mix(in srgb, var(--p-ink) 10%, transparent); filter: none; }
+.papers-win .ghost { appearance: none; border: 0; background: none; color: var(--p-accent); font: 500 13px/1 var(--p-sans); padding: 9px 6px; cursor: pointer; transition: transform .35s cubic-bezier(.34,1.56,.64,1); }
+.papers-win .hero-find { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--p-line); font-size: 12.5px; }
+.papers-win .hero-find > span { color: var(--p-ink-3); font-weight: 600; }
+.papers-win .hero-find a { color: var(--p-accent); text-decoration: none; }
+.papers-win .hero-find a:hover { text-decoration: underline; }
+/* 찾는 동안: 카드 모양 자리 + 반짝임 */
+.papers-win .sk { height: 12px; border-radius: 6px; }
+.papers-win .sk-s { width: 30%; } .papers-win .sk-l { width: 80%; height: 20px; } .papers-win .sk-m { width: 55%; }
+.papers-win .shimmer { background: linear-gradient(90deg, color-mix(in srgb, var(--p-ink) 6%, transparent) 25%, color-mix(in srgb, var(--p-ink) 12%, transparent) 50%, color-mix(in srgb, var(--p-ink) 6%, transparent) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.papers-win .hero-wait { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--p-ink-2); }
+/* 비슷한 논문 줄: 마우스를 올리면 살짝 밝게 */
+.papers-win .grp > .paper { transition: background-color .2s ease; }
+.papers-win .grp > .paper:hover { background: color-mix(in srgb, var(--p-ink) 3%, transparent); }
+@media (max-width: 420px) {
+  .papers-win .hero { grid-template-columns: 1fr; }
+  .papers-win .pthumb.big { width: 110px; min-height: 150px; }
+  .papers-win .pthumb.big img { width: 110px; }
+}
+@media (prefers-reduced-motion: reduce) { .papers-win .hero, .papers-win .shimmer { animation: none; } .papers-win .pthumb.big.on { transform: none; } }
+.papers-win .hero-inside { font-size: 13px; color: var(--p-ink); font-weight: 500; }

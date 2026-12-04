@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 준비</title>
+<!--
+  AI 준비(1.11, 2026-10-28 사용자 요청: “사용 설명 안내 한 다음에 시작하기 누르기 전에 AI 설정부터 하게끔 유도…
+  로컬 AI를 다운받아서 얼마나 기다려야 하고 성능은 어떤지, 지금 컴퓨터에서 가능한지 체크해서 다운 가능하게…
+  클라우드 AI를 등록할 때는 구독 중인 요금과 별개로 돈이 별도로 든다는 안내도”).
+  둘러보기(tour.html) 마지막 쪽 다음에 이어지고, AI 설정 창·업데이트 안내 창에서도 연다. 맥판과 윈도우판이 같은 파일을 쓴다.
+
+  앱 쪽 연결(bridge): call(name, args) → Promise(JSON 문자열이나 객체)
+    맥: window.webkit.messageHandlers.folaneAI (WKScriptMessageHandlerWithReply), 윈도우: window.folaneAI.call (preload)
+    info()        → { platform, os, osOK, osNeed, chip, arch, ramGB, freeGB, gpu, vramGB, appleAI, current:{provider,model,label,ready}, installed:[모델 id], builtin }
+    catalog()     → ai-catalog.json(공개 저장소의 최신본, 못 받으면 앱에 든 것)
+    detect()      → { lmstudio:{running, base, models:[]}, ollama:{running, base, models:[]} }
+    info().elsewhere → [{ app: "LM Studio"|"Ollama", name }]  꺼져 있어도 모델 폴더에서 찾은 것(1.35.13, 없으면 빈 목록)
+    speed({url})  → { bps }  (모델 파일 앞부분을 잠깐 받아 내려받기 속도를 잰다)
+    download({id}) → 받기 시작. 진행은 window.__aiSetup.event("progress", {id, phase, done, total, bps}) / ("done", {id}) / ("error", {id, message})
+    cancel()      → 받기 멈춤
+    test({id})    → { ok, tps, seconds, sample, error }  내장 실행기로 짧게 답해 보고, 되면 이 모델을 쓰도록 설정한다
+    use({kind, base, model, id}) → { ok, label }  kind: builtin | local | apple
+    remove({id})  → 받은 모델 지우기
+    openSettings({provider}) / openURL({url}) / finish()
+-->
+<style>
+  :root {
+    --desk: #eef0f3; --paper: #ffffff; --ink: #1c1d21; --ink-2: #5d616a; --ink-3: #8d919a;
+    --line: rgba(28, 29, 33, 0.12); --faint: rgba(28, 29, 33, 0.16); --chrome: #f6f7f9; --chrome-2: #e9ebef;
+    --rule: #ff2e54; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 12px 32px rgba(20,24,40,.10);
+    --green: #1f9d4c; --blue: #007aff; --teal: #0f7a8a; --amber: #b26a00; --red: #d0302f; --tab: #0f7a8a;
+    --serif: "KoPubWorldBatang", "KoPubWorld바탕체", "AppleMyungjo", "Batang", "바탕", serif;
+    --sans: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --desk: #18191c; --paper: #232428; --ink: #ececee; --ink-2: #a9adb5; --ink-3: #7b7f87;
+      --line: rgba(255,255,255,.12); --faint: rgba(255,255,255,.18); --chrome: #2b2c31; --chrome-2: #35373c;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 12px 32px rgba(0,0,0,.45);
+      --green: #3ccf6e; --amber: #f0a530; --red: #ff6b66;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--desk); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; overflow: hidden; }
+  b { font-weight: 650; }
+  a { color: var(--blue); text-decoration: none; cursor: pointer; }
+  a:hover { text-decoration: underline; }
+
+  .sheet { flex: 1; min-width: 0; margin: 18px; background: var(--paper); border-radius: 10px; box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
+  .head { padding: 26px 34px 4px; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
+  .eyebrow i { width: 10px; height: 10px; border-radius: 3px; background: var(--tab); display: inline-block; }
+  h1 { margin: 8px 0 6px; font-family: var(--serif); font-weight: 700; font-size: 27px; letter-spacing: -.01em; line-height: 1.25; }
+  .lead { margin: 0; font-size: 14px; line-height: 1.65; color: var(--ink-2); }
+  .scroll { flex: 1; min-height: 0; overflow: auto; padding: 14px 34px 20px; }
+
+  /* 세 갈래: 받기 · 연결 · 클라우드 */
+  .ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .way { text-align: left; padding: 12px 14px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--chrome); color: var(--ink); cursor: pointer; font: inherit; }
+  .way:hover { border-color: var(--faint); background: var(--chrome-2); }
+  .way.on { border-color: var(--tab); background: color-mix(in srgb, var(--tab) 9%, var(--paper)); }
+  .way .t { font-weight: 700; font-size: 14px; }
+  .way .s { font-size: 12px; color: var(--ink-2); margin-top: 3px; line-height: 1.45; }
+  .way:focus-visible, .btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  .machine { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12.5px; color: var(--ink-2); padding: 10px 12px; border-radius: 8px; background: var(--chrome); margin-bottom: 12px; }
+  .machine b { color: var(--ink); }
+  .notice { font-size: 12.5px; line-height: 1.6; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 9%, var(--paper)); }
+  .notice.ok { border-color: var(--green); background: color-mix(in srgb, var(--green) 9%, var(--paper)); }
+
+  .model { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+  .model:first-of-type { border-top: none; }
+  .model .name { font-weight: 700; font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tag { font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 99px; background: var(--chrome-2); color: var(--ink-2); }
+  .tag.rec { background: var(--tab); color: #fff; }
+  .tag.no { background: color-mix(in srgb, var(--red) 14%, var(--paper)); color: var(--red); }
+  .tag.slow { background: color-mix(in srgb, var(--amber) 16%, var(--paper)); color: var(--amber); }
+  .tag.have { background: color-mix(in srgb, var(--green) 16%, var(--paper)); color: var(--green); }
+  .model .sum { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink-2); }
+  .facts span b { color: var(--ink); font-weight: 650; }
+  .side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; justify-content: center; }
+  .bar { grid-column: 1 / -1; display: none; }
+  .bar.on { display: block; }
+  .track { height: 6px; border-radius: 99px; background: var(--chrome-2); overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--tab); transition: width .2s; }
+  .barText { font-size: 12px; color: var(--ink-2); margin-top: 5px; display: flex; justify-content: space-between; gap: 10px; }
+  .result { grid-column: 1 / -1; font-size: 12.5px; line-height: 1.55; display: none; padding: 9px 11px; border-radius: 8px; background: var(--chrome); }
+  .result.on { display: block; }
+
+  .apps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .app, .cloud { border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .app .top, .cloud .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .app h3, .cloud h3 { margin: 0; font-size: 14.5px; }
+  .muted { font-size: 12.5px; color: var(--ink-2); line-height: 1.55; }
+  select { font: 13px var(--sans); padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); max-width: 100%; }
+
+  .clouds { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .cloud .price { font-size: 12px; font-weight: 700; }
+  .cloud .sub { font-size: 12.5px; line-height: 1.55; padding: 8px 10px; border-radius: 7px; background: color-mix(in srgb, var(--amber) 10%, var(--paper)); }
+  .cloud .links { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; margin-top: auto; }
+  .stamp { font-size: 11.5px; color: var(--ink-3); margin-top: 12px; }
+
+  .foot { display: flex; align-items: center; gap: 10px; padding: 12px 22px 14px 34px; border-top: 1px solid var(--line); }
+  .foot .grow { flex: 1; font-size: 12.5px; color: var(--ink-2); }
+  .btn { font: 600 13px var(--sans); padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--chrome); color: var(--ink); cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--chrome-2); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.primary { background: var(--ink); color: var(--paper); border-color: transparent; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+  .btn.small { padding: 5px 11px; font-size: 12.5px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    .ways, .clouds, .apps { grid-template-columns: 1fr; }
+    /* 휴대폰: 바닥 글이 한 글자씩 세로로 쌓이던 것(1.14.2). 글은 한 줄 다 쓰고 단추는 그 아래로 */
+    .foot { flex-wrap: wrap; padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); }
+    .foot .grow { flex: 1 0 100%; order: -1; }
+    .foot .btn { flex: 1; }
+    .foot .btn.ghost { flex: none; }
+  }
+  /* ---------- 1.25 다듬기(사용자 “AI 준비 창도 세련되게”, AI 설정 창과 같은 결) ---------- */
+  .sheet { border-radius: 14px; }
+  .head { padding: 28px 34px 8px; }
+  .eyebrow i { border-radius: 50%; }
+  h1 { font-family: var(--sans); font-weight: 750; font-size: 25px; letter-spacing: -.02em; margin: 10px 0 8px; }
+  .lead { font-size: 13.5px; max-width: 680px; }
+  .ways { gap: 12px; margin-bottom: 18px; }
+  .way { position: relative; display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--paper);
+    box-shadow: 0 1px 2px rgba(0,0,0,.04); transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease, background .15s ease; }
+  .way:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(20,24,40,.10); background: var(--paper); border-color: var(--faint); }
+  .way:active { transform: translateY(0) scale(.98); }
+  .way.on { border-color: var(--tab); background: color-mix(in srgb, var(--tab) 7%, var(--paper)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tab) 18%, transparent); }
+  .wi { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--chrome); color: var(--ink-2); transition: background .15s, color .15s; }
+  .wi svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .way.on .wi { background: var(--tab); color: #fff; }
+  .wt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .way .t { font-size: 14px; }
+  .ck { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--faint); transition: all .15s; }
+  .way.on .ck { border-color: var(--tab); background: var(--tab) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3L15 7' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat; }
+  .notice { border-radius: 10px; border-left-width: 4px; }
+  .machine { gap: 8px; padding: 0; background: none; }
+  .spec { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 999px; background: var(--chrome); border: 1px solid var(--line); font-size: 12.5px; }
+  .model { gap: 8px 16px; padding: 16px 18px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); transition: transform .15s ease, box-shadow .15s ease, border-color .15s; }
+  .model:first-of-type { border-top: 1px solid var(--line); }
+  .model:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(20,24,40,.08); }
+  .model.rec { border-color: var(--tab); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tab) 14%, transparent); }
+  .model.using { border-color: var(--green); }
+  .model.cant { opacity: .62; }
+  .model.cant:hover { transform: none; box-shadow: none; }
+  .speed { display: inline-flex; align-items: center; gap: 6px; }
+  .meter { display: inline-block; width: 64px; height: 6px; border-radius: 99px; background: var(--chrome-2); overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--amber), var(--green)); }
+  .app, .cloud { border-radius: 14px; background: var(--paper); transition: transform .15s ease, box-shadow .15s ease, border-color .15s; }
+  .app:hover, .cloud:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(20,24,40,.10); }
+  .cloud.featured { border: 1.5px solid var(--green); background: color-mix(in srgb, var(--green) 5%, var(--paper)); }
+  .cloud.featured .sub { background: color-mix(in srgb, var(--green) 10%, var(--paper)); }
+  .btn { border-radius: 10px; transition: transform .12s ease, background .15s ease, box-shadow .15s ease; }
+  .btn:not(:disabled):active { transform: scale(.96); }
+  .btn.primary:not(:disabled):hover { box-shadow: 0 4px 12px rgba(0,0,0,.18); }
+  .fill { background: linear-gradient(90deg, var(--tab), color-mix(in srgb, var(--tab) 60%, var(--green))); }
+  section[id^="pane-"]:not([hidden]) { animation: paneIn .25s ease both; }
+  @keyframes paneIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .way, .model, .app, .cloud, .btn, .wi, .ck { transition: none !important; transform: none !important; } section[id^="pane-"] { animation: none !important; } }
+
+  /* 안드로이드: 기기에 받아 두는 AI와 컴퓨터의 AI 앱은 없어서 클라우드 칸만 둔다 */
+  .android .ways { display: none; }
+  /* 1.26.1 AI 설정 창 안에 끼워 넣을 때: 머리·바닥·클라우드 갈래를 빼고 설정 창 바탕에 맞춘다 */
+  html.embed, html.embed body { background: transparent; }
+  html.embed .sheet { margin: 0; box-shadow: none; background: transparent; border-radius: 0; }
+  html.embed .head, html.embed .foot, html.embed .way[data-way="cloud"], html.embed #pane-cloud { display: none !important; }
+  html.embed .scroll { padding: 4px 4px 24px; }
+  html.embed .ways { grid-template-columns: 1fr 1fr; }
+
+  /* 1.26.2 애플식 다듬기(사용자 “내 컴퓨터 AI 창도 깔끔하게”): 갈래는 분할 단추, 사양은 한 줄 묶음, 모델은 설정 앱처럼 한 상자 안 목록 */
+  html { --ap-fill: #f5f5f7; --ap-line: rgba(0,0,0,.08); --ap-ink-2: #6e6e73; --ap-blue: #0071e3; }
+  @media (prefers-color-scheme: dark) { html { --ap-fill: #1c1c1e; --ap-line: rgba(255,255,255,.1); --ap-ink-2: #a1a1a6; --ap-blue: #2997ff; } }
+  html.embed .scroll { padding: 2px 2px 28px; }
+  html .ways { display: inline-grid; grid-template-columns: auto auto auto; gap: 2px; padding: 3px; margin: 0 0 16px; border-radius: 10px; background: var(--ap-fill); }
+  html .way { flex-direction: row; gap: 8px; padding: 7px 16px; min-height: 0; border: 0; border-radius: 8px; background: transparent; box-shadow: none; transform: none !important; }
+  html .way .wi, html .way .ck, html .way .wt .s { display: none; }
+  html .way .wt .t { font-size: 13px; font-weight: 600; color: var(--ap-ink-2); }
+  html .way.on { background: var(--paper); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  html .way.on .wt .t { color: var(--ink); }
+  html .way:hover:not(.on) .wt .t { color: var(--ink); }
+  html .notice { border-radius: 12px; border: 0; background: var(--ap-fill); font-size: 12.5px; }
+  html .machine { display: flex; flex-wrap: wrap; gap: 0; padding: 0; margin: 0 0 18px; border-radius: 12px; background: var(--ap-fill); overflow: hidden; }
+  html .spec { flex: 1 1 auto; justify-content: center; padding: 10px 14px; border: 0; border-radius: 0; background: none; font-size: 12px; color: var(--ap-ink-2); white-space: nowrap; }
+  html .spec + .spec { box-shadow: inset 1px 0 0 var(--ap-line); }
+  html .spec b { color: var(--ink); font-weight: 600; }
+  html #models { border-radius: 12px; background: var(--ap-fill); padding: 0 16px; }
+  html .model { margin: 0; padding: 14px 0; border: 0; border-radius: 0; background: none; box-shadow: none; border-top: 1px solid var(--ap-line); transform: none !important; }
+  html .model:first-child { border-top: 0; }
+  html .model.rec { background: none; box-shadow: none; }
+  html .model .name { font-size: 14px; font-weight: 600; }
+  html .model .sum { font-size: 12.5px; color: var(--ap-ink-2); margin-top: 2px; }
+  html .model .facts { font-size: 11.5px; color: var(--ap-ink-2); gap: 4px 14px; margin-top: 6px; }
+  html .model .tag { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; }
+  html .model .tag.rec { background: var(--ap-blue); color: #fff; }
+  html .model .side .btn { border-radius: 999px; padding: 5px 16px; font-weight: 600; background: var(--paper); border: 1px solid var(--ap-line); color: var(--ap-blue); }
+  html .model .side .btn.primary { background: var(--ap-blue); color: #fff; border-color: transparent; }
+  html .model .side .btn:hover:not(:disabled) { filter: brightness(1.04); }
+  html .model .side .btn:active:not(:disabled) { transform: scale(.96); }
+  html .model.cant { opacity: .55; }
+  html .muted { font-size: 11.5px; color: var(--ap-ink-2); text-align: center; margin-top: 14px; }
+
+  /* 1.26.3 AI 준비 창 전체 애플식(사용자 “AI 준비 창도 예전 디자인”): 기준 claude-memory/feedback-folane-apple-design.md */
+  :root { --desk: #ffffff; --paper: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #86868b; --line: rgba(0,0,0,.08); --chrome: #f5f5f7; --chrome-2: #ebebef;
+    --blue: #0071e3; --tab: #0071e3; --teal: #0071e3; --serif: var(--sans);
+    --sans: -apple-system, "SF Pro Display", "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --desk: #000; --paper: #000; --ink: #f5f5f7; --ink-2: #a1a1a6; --ink-3: #86868b; --line: rgba(255,255,255,.12); --chrome: #1c1c1e; --chrome-2: #2c2c2e; --blue: #2997ff; --tab: #2997ff; --teal: #2997ff; } }
+  html:not(.embed) .sheet { margin: 0; border-radius: 0; box-shadow: none; }
+  html:not(.embed) .head { padding: 36px 40px 10px; text-align: center; }
+  html:not(.embed) .eyebrow { justify-content: center; color: var(--blue); font-size: 13px; }
+  html:not(.embed) .eyebrow i { display: none; }
+  html:not(.embed) h1 { font-family: var(--sans); font-size: 32px; font-weight: 700; letter-spacing: -.022em; line-height: 1.15; margin: 8px 0 10px; }
+  html:not(.embed) .lead { max-width: 620px; margin: 0 auto; font-size: 15px; color: var(--ink-2); }
+  html:not(.embed) .scroll { padding: 18px 40px 20px; text-align: left; }
+  html:not(.embed) .ways { display: flex; width: max-content; max-width: 100%; margin: 0 auto 20px; }
+  html .app, html .cloud { background: var(--chrome); border: 0; border-radius: 12px; box-shadow: none; transform: none !important; }
+  html .app:hover, html .cloud:hover { background: var(--chrome-2); }
+  html .cloud .sub { background: var(--paper); }
+  html:not(.embed) .foot { justify-content: center; border-top: 0; padding: 14px 32px 24px; gap: 12px; }
+  html:not(.embed) .foot .btn { border-radius: 999px; padding: 10px 22px; font-size: 14px; border: 0; background: var(--chrome); color: var(--blue); }
+  html:not(.embed) .foot .btn.primary { background: var(--blue); color: #fff; min-width: 200px; }
+  html:not(.embed) .foot .btn.ghost { background: none; }
+  html:not(.embed) .foot .btn:active { transform: scale(.97); }
+  html:not(.embed) #status { font-size: 12.5px; color: var(--ink-3); }
+</style>
+</head>
+<body>
+<main class="sheet" aria-label="AI 준비">
+  <div class="head">
+    <div class="eyebrow"><i></i><span id="eyebrow">AI 준비</span></div>
+    <h1>읽다가 막히는 곳을 물어볼 AI를 정합니다</h1>
+    <p class="lead">고른 낱말 설명, 대목 풀이, 문서 번역·요약에 씁니다. 셋 가운데 하나를 고르면 되고, 나중에 <b>AI 설정</b>에서 언제든 바꿀 수 있습니다.</p>
+  </div>
+  <div class="scroll" id="scroll">
+    <div class="ways" role="tablist">
+      <button class="way" type="button" data-way="local" role="tab"><span class="wi" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M12 7v5m0 0-2-2m2 2 2-2"/></svg></span><span class="wt"><span class="t">이 컴퓨터에 AI 받기</span><span class="s">무료 · 인터넷 없이 · 문서가 밖으로 나가지 않습니다</span></span><span class="ck" aria-hidden="true"></span></button>
+      <button class="way" type="button" data-way="apps" role="tab"><span class="wi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 7H6a3 3 0 0 0 0 6h3m6-6h3a3 3 0 0 1 0 6h-3M8 10h8"/></svg></span><span class="wt"><span class="t">이미 있는 AI 앱 연결</span><span class="s">LM Studio · Ollama를 쓰고 있다면</span></span><span class="ck" aria-hidden="true"></span></button>
+      <button class="way" type="button" data-way="cloud" role="tab"><span class="wi" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-7.97A6 6 0 0 0 6 10.5 3.75 3.75 0 0 0 7 18z"/></svg></span><span class="wt"><span class="t">클라우드 AI 쓰기</span><span class="s">ChatGPT 구독 로그인 · Gemini(무료로 시작) · Claude · Grok</span></span><span class="ck" aria-hidden="true"></span></button>
+    </div>
+    <div id="appleNote" class="notice ok" hidden></div>
+
+    <section id="pane-local" hidden>
+      <div class="machine" id="machine">이 컴퓨터를 살펴보는 중입니다…</div>
+      <div id="localNotice" class="notice" hidden></div>
+      <div id="models"></div>
+      <p class="muted">모델 파일은 처음 한 번만 받습니다. 받은 뒤에는 인터넷 없이 돌아가고, 고른 글이 이 컴퓨터 밖으로 나가지 않습니다. 실행기는 llama.cpp(MIT 라이선스), 모델은 구글 Gemma·알리바바 Qwen(Apache 2.0)입니다.</p>
+    </section>
+
+    <section id="pane-apps" hidden>
+      <p class="muted" style="margin-top:0">이 컴퓨터에서 켜져 있는 AI 앱을 찾아 바로 잇습니다. LM Studio는 <b>Developer</b> 탭에서 서버를 켜고(Start server) 모델을 하나 불러 두면 됩니다. Ollama는 설치만 돼 있으면 저절로 켜집니다.</p>
+      <div class="apps" id="apps"></div>
+      <div style="margin-top:10px"><button class="btn small" id="redetect" type="button">다시 찾기</button></div>
+    </section>
+
+    <section id="pane-cloud" hidden>
+      <div class="notice" id="siwcNotice"><b>ChatGPT를 구독 중이면 키가 필요 없습니다.</b> 맥·윈도우에서는 ‘ChatGPT 구독으로 로그인’을 누르면 내 플랜 사용량으로 답을 받습니다. 키로 쓰는 클라우드 AI는 구독료와 <b>별개로</b> 쓴 만큼 요금이 나갑니다. Claude는 구독 로그인을 지원하지 않지만, Max 구독자는 매달 API 크레딧을 받아 키로 쓸 수 있습니다. Gemini는 무료 한도 안에서는 돈이 들지 않습니다.</div>
+      <div class="clouds" id="clouds"></div>
+      <div class="stamp" id="stamp"></div>
+    </section>
+  </div>
+  <div class="foot">
+    <button class="btn ghost" id="back" type="button">← 둘러보기</button>
+    <div class="grow" id="status"></div>
+    <button class="btn" id="later" type="button">나중에 하겠습니다</button>
+    <button class="btn primary" id="start" type="button">시작하기</button>
+  </div>
+</main>
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const q = new URLSearchParams(location.search);
+  const from = q.get("from") || "tour";
+  const platform = q.get("platform") || (window.webkit?.messageHandlers?.folaneAI ? "mac" : "win");
+  if (platform === "android") {
+    document.documentElement.classList.add("android");
+    document.querySelector(".lead").innerHTML = "고른 낱말 설명, 대목 풀이, 문서 번역·요약에 씁니다. 아래 클라우드 AI 가운데 하나의 키를 넣으면 되고, 나중에 <b>AI 설정</b>에서 언제든 바꿀 수 있습니다.";
+  }
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const gb = (b) => (b / 1e9).toFixed(b >= 1e10 ? 0 : 1) + "GB";
+
+  async function call(name, args = {}) {
+    let r;
+    if (window.webkit?.messageHandlers?.folaneAI) r = await window.webkit.messageHandlers.folaneAI.postMessage({ name, args });
+    else if (window.folaneAI?.call) r = await window.folaneAI.call(name, args);
+    // 1.26.1: AI 설정 창의 ‘내 컴퓨터 AI’ 칸에 끼워 넣으면(embed) 바깥 창의 연결을 쓴다
+    else if (window.parent !== window && window.parent.folaneAI?.call) r = await window.parent.folaneAI.call(name, args);
+    else throw new Error("앱과 연결되지 않았습니다");
+    return typeof r === "string" ? JSON.parse(r) : r;
+  }
+
+  let info = null, catalog = null, bps = 0, way = null, busy = null;
+  const results = {};
+
+  // ---------- 컴퓨터 점검 ----------
+  /** 한 번 답을 낼 때 1초에 몇 토큰을 쓸지 어림한다. 메모리에서 모델을 읽어 오는 속도가 거의 전부를 정한다. */
+  function bandwidth() {
+    if (info.platform === "mac") {
+      const c = (info.chip || "").toLowerCase();
+      if (!c.includes("apple")) return 30;                       // 인텔 맥: CPU로만
+      if (c.includes("ultra")) return 800;
+      if (c.includes("max")) return 400;
+      if (c.includes("pro")) return 220;
+      if (/m[1]\b/.test(c)) return 68;
+      return 110;
+    }
+    if (info.vramGB >= 6) return 300;                            // 따로 단 그래픽 카드
+    if (info.vramGB >= 2) return 150;                            // 그래픽 메모리가 작은 카드(Vulkan)
+    return 45;                                                   // 내장 그래픽·CPU
+  }
+  function judge(m) {
+    const size = m.size / 1e9;
+    const need = size + 2;                                       // 모델 + 대화 기억(맥락) 여유
+    const disk = info.freeGB >= size + 2;
+    let fits, where;
+    if (info.platform === "mac") { fits = need <= info.ramGB * 0.72; where = "메모리"; }
+    else if (info.vramGB && need <= info.vramGB) { fits = true; where = "그래픽 메모리"; }
+    else { fits = need <= info.ramGB * 0.6; where = "메모리"; }
+    // 한 토큰마다 읽는 양: Gemma E 모델은 파일 일부(activeGB)만, 나눠 쓰는(MoE) 모델은 active/params만큼만 읽는다
+    const active = m.activeGB || (m.active ? size * m.active / m.params : size);
+    let bw = bandwidth();
+    if (info.platform !== "mac" && info.vramGB && need > info.vramGB) bw = 45;  // 그래픽 메모리에 안 들어가면 CPU 속도
+    const tps = Math.max(1, Math.round(bw / active * 0.7));
+    const level = tps >= 25 ? "빠름" : tps >= 10 ? "보통" : tps >= 4 ? "느림" : "아주 느림";
+    return { fits, disk, where, tps, level };
+  }
+  function waitText(size) {
+    if (!bps) return "재는 중…";
+    const s = size / bps;
+    if (s < 90) return "1분 안쪽";
+    if (s < 3600) return `약 ${Math.round(s / 60)}분`;
+    return `약 ${Math.floor(s / 3600)}시간 ${Math.round((s % 3600) / 60)}분`;
+  }
+
+  function renderMachine() {
+    const bits = [
+      info.chip && `<b>${esc(info.chip)}</b>`,
+      `메모리 <b>${info.ramGB}GB</b>`,
+      info.gpu && `그래픽 <b>${esc(info.gpu)}${info.vramGB ? ` (${info.vramGB}GB)` : ""}</b>`,
+      `남은 저장 공간 <b>${Math.round(info.freeGB)}GB</b>`,
+      info.os && esc(info.os),
+      bps ? `내려받기 속도 <b>${(bps * 8 / 1e6).toFixed(0)}Mbps</b>` : "내려받기 속도 재는 중…",
+    ].filter(Boolean);
+    $("machine").innerHTML = bits.map((b) => `<span class="spec">${b}</span>`).join("");
+    const n = $("localNotice");
+    if (!info.osOK) {
+      n.hidden = false;
+      n.innerHTML = `이 컴퓨터의 운영체제로는 내장 AI 실행기를 돌릴 수 없습니다(${esc(info.osNeed)} 이상이 필요합니다). 이미 있는 AI 앱을 잇거나 클라우드 AI를 쓰십시오.`;
+    } else n.hidden = true;
+  }
+
+  // 1.35.13(사용자 “이미 로컬 AI 모델이 다른 것 때문에 깔려 있는데 똑같은 모델을 추천해 주면 어쩌니?”):
+  // LM Studio·Ollama에 이미 있는 모델(켜져 있으면 불러온 목록, 꺼져 있어도 모델 폴더)을 찾아 받기 추천에서 뺀다
+  let found = {}; // 모델 id → { app, name, base, running }
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  async function scanElsewhere() {
+    const list = (info.elsewhere || []).map((x) => ({ ...x, running: false }));
+    try {
+      const d = await call("detect");
+      for (const [key, app] of [["lmstudio", "LM Studio"], ["ollama", "Ollama"]]) {
+        const a = d?.[key];
+        if (a?.running) for (const name of a.models || []) list.unshift({ app, name, base: a.base, running: true });
+      }
+    } catch { /* 앱을 못 찾아도 디스크에서 찾은 것은 쓴다 */ }
+    found = {};
+    for (const m of catalog.models) {
+      const k = norm(m.name);
+      const hit = list.find((x) => norm(x.name).includes(k));
+      if (hit) found[m.id] = hit;
+    }
+  }
+
+  function recommendedId() {
+    // 이 컴퓨터가 돌릴 수 있는 모델이 이미 다른 앱에 있으면 새로 받기를 권하지 않는다
+    if (catalog.models.some((m) => found[m.id] && !info.installed.includes(m.id) && judge(m).fits)) return null;
+    const ok = catalog.models.filter((m) => { const j = judge(m); return j.fits && j.disk && j.tps >= 8 && !found[m.id]; });
+    return ok.length ? ok[ok.length - 1].id : null;
+  }
+
+  function renderModels() {
+    const rec = recommendedId();
+    $("models").innerHTML = catalog.models.map((m) => {
+      const j = judge(m);
+      const have = info.installed.includes(m.id);
+      const using = info.builtin === m.id && info.current?.provider === "local";
+      const other = !have ? found[m.id] : null;
+      let tag = "";
+      if (using) tag = '<span class="tag have">쓰는 중</span>';
+      else if (have) tag = '<span class="tag have">받음</span>';
+      else if (other) tag = `<span class="tag have">${esc(other.app)}에 있습니다</span>`;
+      else if (!j.fits) tag = '<span class="tag no">이 컴퓨터엔 무리</span>';
+      else if (!j.disk) tag = '<span class="tag no">저장 공간 부족</span>';
+      else if (m.id === rec) tag = '<span class="tag rec">이 컴퓨터에 추천</span>';
+      else if (j.tps < 8) tag = '<span class="tag slow">느릴 수 있습니다</span>';
+      const can = info.osOK && j.fits && j.disk;
+      const usingOther = other && info.current?.provider === "local" && !info.builtin && info.current?.model === other.name;
+      const btn = have
+        ? `<button class="btn small" data-act="use" data-id="${m.id}" type="button"${using ? " disabled" : ""}>${using ? "쓰는 중" : "이걸로 쓰기"}</button><button class="btn ghost small" data-act="remove" data-id="${m.id}" type="button">지우기</button>`
+        : other
+          ? (other.running
+            ? `<button class="btn small primary" data-act="useapp" data-id="${m.id}" type="button"${usingOther ? " disabled" : ""}>${usingOther ? "쓰는 중" : `${esc(other.app)}로 쓰기`}</button>`
+            : `<button class="btn small" data-act="howapp" data-id="${m.id}" type="button">${esc(other.app)}로 쓰기</button>`) +
+            `<button class="btn ghost small" data-act="get" data-id="${m.id}" type="button"${can && !busy ? "" : " disabled"}>그래도 받기</button>`
+          : `<button class="btn small${m.id === rec ? " primary" : ""}" data-act="get" data-id="${m.id}" type="button"${can && !busy ? "" : " disabled"}>받기</button>`;
+      const otherNote = other ? `<span>${esc(other.app)}에 이미 있습니다(<b>${esc(other.name)}</b>). ${other.running ? "새로 받지 않고 그대로 이어 씁니다." : `${esc(other.app)}를 켜면 새로 받지 않고 이어 씁니다.`}</span>` : "";
+      const why = !j.fits ? `${j.where}가 ${Math.ceil(m.size / 1e9 + 2)}GB쯤 필요합니다` : !j.disk ? `저장 공간이 ${Math.ceil(m.size / 1e9 + 2)}GB 필요합니다` : "";
+      return `<div class="model${m.id === rec && !have ? " rec" : ""}${!j.fits || !j.disk ? " cant" : ""}${using ? " using" : ""}" id="m-${m.id}">
+        <div>
+          <div class="name">${esc(m.name)} <span class="tag">${esc(m.tier)}</span> ${tag}</div>
+          <div class="sum">${esc(m.summary)}</div>
+          <div class="facts">
+            <span>크기 <b>${gb(m.size)}</b></span>
+            <span>받는 시간 <b>${have ? "받아 둠" : waitText(m.size)}</b></span>
+            <span class="speed">예상 속도 <b>${j.level}</b> <i class="meter" aria-hidden="true"><i style="width:${Math.min(100, Math.round(j.tps / 50 * 100))}%"></i></i> 초당 약 ${j.tps}토큰${results[m.id]?.tps ? ` · 시험 ${results[m.id].tps}토큰` : ""}</span>
+            ${why ? `<span style="color:var(--red)">${why}</span>` : ""}
+            ${otherNote}
+          </div>
+        </div>
+        <div class="side">${btn}</div>
+        <div class="bar" id="bar-${m.id}"><div class="track"><div class="fill" id="fill-${m.id}"></div></div><div class="barText"><span id="bt-${m.id}"></span><a id="cancel-${m.id}" data-act="cancel">멈추기</a></div></div>
+        <div class="result${results[m.id] ? " on" : ""}" id="res-${m.id}">${results[m.id]?.html ?? ""}</div>
+      </div>`;
+    }).join("");
+  }
+
+  // ---------- 받기 ----------
+  window.__aiSetup = window.__aiSetupEmbedded = {
+    event(type, d) {
+      if (type === "progress") {
+        const bar = $(`bar-${d.id}`);
+        if (!bar) return;
+        bar.classList.add("on");
+        const pct = d.total ? Math.min(100, d.done / d.total * 100) : 0;
+        $(`fill-${d.id}`).style.width = pct.toFixed(1) + "%";
+        const left = d.bps && d.total ? (d.total - d.done) / d.bps : 0;
+        const leftText = left > 0 ? ` · 남은 시간 ${left < 60 ? "1분 안쪽" : left < 3600 ? `약 ${Math.round(left / 60)}분` : `약 ${Math.floor(left / 3600)}시간 ${Math.round((left % 3600) / 60)}분`}` : "";
+        const phase = { engine: "실행기 받는 중", model: "모델 받는 중", verify: "파일이 온전한지 확인하는 중", unpack: "실행기 푸는 중" }[d.phase] || d.phase;
+        $(`bt-${d.id}`).textContent = d.phase === "verify" || d.phase === "unpack" ? phase + "…" : `${phase} ${gb(d.done)} / ${gb(d.total)}${leftText}`;
+      } else if (type === "done") {
+        finishDownload(d.id);
+      } else if (type === "error") {
+        busy = null;
+        results[d.id] = { html: `<span style="color:var(--red)">${esc(d.message)}</span>` };
+        renderModels();
+      }
+    },
+  };
+
+  async function finishDownload(id) {
+    $(`bt-${id}`).textContent = "다 받았습니다. 시험으로 한 번 답해 보는 중…";
+    $(`cancel-${id}`).hidden = true;
+    try {
+      info = await call("info");
+      const r = await call("test", { id });
+      busy = null;
+      info = await call("info");
+      results[id] = r.ok
+        ? { tps: r.tps, html: `✓ 이 모델로 설정했습니다. 시험 답(${r.seconds}초, 초당 ${r.tps}토큰): “${esc(r.sample)}”` }
+        : { html: `<span style="color:var(--red)">받았지만 실행하지 못했습니다: ${esc(r.error)}</span>` };
+    } catch (e) {
+      busy = null;
+      results[id] = { html: `<span style="color:var(--red)">${esc(e.message)}</span>` };
+    }
+    renderModels();
+    updateStatus();
+  }
+
+  $("models").addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-act]");
+    if (!t) return;
+    const id = t.dataset.id || busy;
+    if (t.dataset.act === "get") {
+      busy = id;
+      delete results[id];
+      renderModels();
+      $(`bar-${id}`).classList.add("on");
+      $(`bt-${id}`).textContent = "받을 준비를 하는 중…";
+      try { await call("download", { id }); } catch (err) { window.__aiSetup.event("error", { id, message: err.message }); }
+    } else if (t.dataset.act === "useapp" || t.dataset.act === "howapp") {
+      const o = found[id];
+      if (!o) return;
+      if (t.dataset.act === "howapp") {
+        results[id] = { html: o.app === "Ollama"
+          ? "Ollama를 켠 뒤 ‘이미 있는 AI 앱 연결’에서 ‘다시 찾기’를 누르면 이 모델을 바로 이어 씁니다."
+          : "LM Studio를 켜고 Developer 탭에서 서버를 켠 뒤(모델을 불러 두면 더 빠릅니다) ‘이미 있는 AI 앱 연결’에서 ‘다시 찾기’를 누르십시오." };
+        renderModels();
+        return;
+      }
+      t.disabled = true;
+      const r = await call("use", { kind: "local", base: o.base, model: o.name });
+      info = await call("info");
+      results[id] = r.ok ? { html: `✓ ${esc(o.app)}의 ${esc(o.name)}로 설정했습니다. 새로 받지 않았습니다.` } : { html: `<span style="color:var(--red)">${esc(o.app)}에 잇지 못했습니다</span>` };
+      renderModels();
+      updateStatus();
+    } else if (t.dataset.act === "cancel") {
+      await call("cancel");
+      busy = null;
+      renderModels();
+    } else if (t.dataset.act === "use") {
+      t.disabled = true;
+      const r = await call("test", { id });
+      info = await call("info");
+      results[id] = r.ok ? { tps: r.tps, html: `✓ 이 모델로 설정했습니다(초당 ${r.tps}토큰).` } : { html: `<span style="color:var(--red)">${esc(r.error)}</span>` };
+      renderModels();
+      updateStatus();
+    } else if (t.dataset.act === "remove") {
+      const m = catalog.models.find((x) => x.id === id);
+      if (!confirm(`${m.name} 모델 파일(${gb(m.size)})을 지우겠습니까? 다시 쓰려면 새로 받아야 합니다.`)) return;
+      await call("remove", { id });
+      info = await call("info");
+      delete results[id];
+      renderModels();
+      updateStatus();
+    }
+  });
+
+  // ---------- 이미 있는 앱 ----------
+  async function renderApps() {
+    $("apps").innerHTML = '<div class="muted">찾는 중…</div>';
+    let d;
+    try { d = await call("detect"); } catch (e) { $("apps").innerHTML = `<div class="muted">${esc(e.message)}</div>`; return; }
+    const one = (key, title, how) => {
+      const a = d[key] || {};
+      const state = a.running ? (a.models.length ? `켜져 있습니다 · 모델 ${a.models.length}개` : "켜져 있지만 불러온 모델이 없습니다") : "찾지 못했습니다(꺼져 있거나 설치되지 않았습니다)";
+      const ready = a.running && a.models.length;
+      const using = info.current?.provider === "local" && !info.builtin && info.current?.base === a.base;
+      return `<div class="app">
+        <div class="top"><h3>${title}</h3>${using ? '<span class="tag have">쓰는 중</span>' : ready ? '<span class="tag rec">찾았습니다</span>' : ""}</div>
+        <div class="muted">${state}</div>
+        ${ready ? `<select id="sel-${key}">${a.models.map((m) => `<option>${esc(m)}</option>`).join("")}</select>
+          <div><button class="btn small primary" data-app="${key}" data-base="${esc(a.base)}" type="button">이걸로 쓰기</button></div>` : `<div class="muted">${how}</div>`}
+      </div>`;
+    };
+    $("apps").innerHTML = one("lmstudio", "LM Studio", "LM Studio를 켜고 Developer 탭에서 서버를 켠 뒤 ‘다시 찾기’를 누르십시오.") +
+      one("ollama", "Ollama", "Ollama를 설치하고 모델을 하나 받은 뒤(예: ollama pull gemma4) ‘다시 찾기’를 누르십시오.");
+  }
+  $("apps").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-app]");
+    if (!b) return;
+    const model = $(`sel-${b.dataset.app}`).value;
+    b.disabled = true;
+    const r = await call("use", { kind: "local", base: b.dataset.base, model });
+    info = await call("info");
+    b.textContent = r.ok ? "연결했습니다 ✓" : "연결하지 못했습니다";
+    updateStatus();
+  });
+  $("redetect").addEventListener("click", async () => { await renderApps(); await scanElsewhere(); renderModels(); });
+
+  // ---------- 클라우드 ----------
+  function renderCloud() {
+    if ($("siwcNotice")) $("siwcNotice").hidden = info.siwc === false;
+    // 1.25: ChatGPT 구독으로 로그인(맥·윈도우) — 키 없이 플랜으로
+    const sub = info.platform === "android" || info.siwc === false ? "" : `<div class="cloud featured">
+        <div class="top"><h3>ChatGPT 구독으로 로그인</h3>${info.current?.provider === "chatgpt" && info.current?.ready ? '<span class="tag have">쓰는 중</span>' : '<span class="price" style="color:var(--green)">키 없이 · 내 플랜으로</span>'}</div>
+        <div class="sub">ChatGPT Plus·Pro 등을 구독 중이면 API 키 없이 로그인만으로 씁니다. 플랜 한도 안에서 답하고, 넘으면 멈춥니다(유료 API로 넘기지 않습니다).</div>
+        <div class="muted">OpenAI 공식 ‘Sign in with ChatGPT’입니다. 로그인은 브라우저의 OpenAI 화면에서 하고, Folane은 비밀번호를 받지 않습니다. 소리로 읽기 목소리는 이 연결로 만들 수 없습니다.</div>
+        <div><button class="btn small primary" data-key="chatgpt" type="button">로그인하러 가기</button></div>
+      </div>`;
+    $("clouds").innerHTML = sub + (catalog.cloud ?? []).map((c) => {
+      const using = info.current?.provider === c.id && info.current?.ready;
+      return `<div class="cloud">
+        <div class="top"><h3>${esc(c.name)}</h3>${using ? '<span class="tag have">쓰는 중</span>' : `<span class="price" style="color:${c.id === "gemini" ? "var(--green)" : "var(--amber)"}">${esc(c.price)}</span>`}</div>
+        <div class="sub">${esc(c.subscription)}</div>
+        <div class="muted">${esc(c.detail)}</div>
+        <div class="muted"><b>얼마쯤?</b> ${esc(c.example)}</div>
+        <div class="links">
+          <a data-url="${esc(c.link)}">키 받으러 가기</a>
+          ${c.credits ? `<a data-url="${esc(c.credits)}">Max 구독 크레딧 받는 법</a>` : ""}
+          <a data-url="${esc(c.source)}">요금표</a>
+        </div>
+        <div><button class="btn small primary" data-key="${c.id}" type="button">키 넣기</button></div>
+      </div>`;
+    }).join("");
+    $("stamp").textContent = `요금·혜택 정보 기준일 ${catalog.updated}. 회사 사정에 따라 바뀔 수 있어서, 결제 전에는 요금표를 한 번 확인하십시오. 금액은 1달러 ${catalog.usd.toLocaleString()}원으로 어림했습니다.`;
+  }
+  $("clouds").addEventListener("click", (e) => {
+    const a = e.target.closest("[data-url]");
+    if (a) return call("openURL", { url: a.dataset.url });
+    const k = e.target.closest("[data-key]");
+    if (k) call("openSettings", { provider: k.dataset.key });
+  });
+
+  // ---------- 갈래·바닥 ----------
+  function pick(w) {
+    way = w;
+    for (const b of document.querySelectorAll(".way")) { b.classList.toggle("on", b.dataset.way === w); b.setAttribute("aria-selected", b.dataset.way === w); }
+    for (const k of ["local", "apps", "cloud"]) $(`pane-${k}`).hidden = k !== w;
+    if (w === "apps") renderApps();
+  }
+  document.querySelector(".ways").addEventListener("click", (e) => { const b = e.target.closest("[data-way]"); if (b) pick(b.dataset.way); });
+
+  function updateStatus() {
+    const c = info.current;
+    $("status").innerHTML = c?.ready ? `지금 쓰는 AI: <b>${esc(c.label)}</b>` : "아직 AI를 고르지 않았습니다";
+    $("later").hidden = !!c?.ready;
+  }
+
+  function finish() { call("finish").catch(() => window.close()); }
+  $("start").addEventListener("click", finish);
+  $("later").addEventListener("click", finish);
+  $("back").addEventListener("click", () => { location.href = `tour.html?platform=${platform}#${q.get("page") || 99}`; });
+  if (from !== "tour") { $("back").hidden = true; $("start").textContent = "닫기"; $("eyebrow").textContent = "AI 준비"; }
+  else $("eyebrow").textContent = "AI 준비 · 마지막 단계";
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !busy) finish(); });
+
+  // 다른 창(AI 설정)에서 키를 넣고 돌아오면 ‘쓰는 중’을 새로 그린다
+  window.addEventListener("focus", async () => { try { info = await call("info"); updateStatus(); if (way === "cloud") renderCloud(); } catch { /* 무시 */ } });
+
+  (async function boot() {
+    try {
+      [info, catalog] = await Promise.all([call("info"), call("catalog")]);
+    } catch (e) {
+      $("machine").textContent = e.message;
+      pick("local");
+      return;
+    }
+    if (info.appleAI) {
+      $("appleNote").hidden = false;
+      $("appleNote").innerHTML = `이 맥은 <b>Apple Intelligence</b>를 키 없이 바로 쓸 수 있습니다(짧은 설명에 알맞습니다). <a id="useApple">Apple Intelligence로 쓰기</a> · 한국어 답이나 긴 문서는 아래 방법이 더 낫습니다.`;
+      $("useApple").addEventListener("click", async () => { await call("use", { kind: "apple" }); info = await call("info"); updateStatus(); });
+    }
+    renderMachine();
+    await scanElsewhere();
+    renderModels();
+    renderCloud();
+    updateStatus();
+    // 처음 고를 갈래: 이미 쓰는 것 → 그 갈래, 아니면 받기(이 컴퓨터가 못 돌리면 클라우드)
+    const c = info.current;
+    const canLocal = info.osOK && (recommendedId() || Object.keys(found).length);
+    if (platform === "android") { pick("cloud"); return; }
+    // AI 설정 창 안(embed)에서는 이 컴퓨터 칸부터(클라우드는 설정 창의 ‘답하는 AI’에 있다)
+    if (q.get("embed") === "1") pick(q.get("way") === "apps" ? "apps" : "local");
+    else pick(c?.ready ? (c.provider === "local" ? (info.builtin ? "local" : "apps") : ["gemini", "openai", "anthropic", "xai"].includes(c.provider) ? "cloud" : "local") : canLocal ? "local" : "cloud");
+    const first = catalog.models.find((m) => !info.installed.includes(m.id)) || catalog.models[0];
+    try { bps = (await call("speed", { url: first.url })).bps || 0; } catch { bps = 0; }
+    renderMachine();
+    renderModels();
+  })();
+})();
+</script>
+<script>
+// 1.26.1 끼워 넣기: 받기 진행 알림을 바깥 창(AI 설정)이 이 화면에 넘길 수 있게
+(function () {
+  if (!/(^|&)embed=1(&|$)/.test(location.search.slice(1))) return;
+  document.documentElement.classList.add("embed");
+  try { if (window.parent !== window) window.parent.__aiSetup = window.__aiSetupEmbedded; } catch (e) { /* 다른 출처 */ }
+})();
+</script>
+</body>
+</html>

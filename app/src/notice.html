@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>분야 용어집</title>
+<!--
+  새 기능 안내 창(1.23, 2026-11-12 사용자 요청: “이거 기능 추가되면 꼭 중요하니 업데이트 이후 별도로 꼭 볼 수 있게 창 하나 만들어서 배포”).
+  바뀐 점 창과 따로, 업데이트한 사람에게 한 번 띄운다(맥 TourWindow.showOnFirstLaunch · 윈도우 firstLaunchPage · 안드로이드 host.js).
+  notice.html?platform=mac — 닫기는 whatsnew.html과 같은 folaneAI finish.
+  분야 이름·개수·예시는 translate-core.js FIELD_GLOSSARIES에서 옮겼다(바꾸면 여기도 고친다).
+-->
+<style>
+  /* 1.32.3 애플식으로 다시(사용자: “이 창도 좀 다듬어야 할 듯? 애플식으로?”). 토큰은 chatgpt-notice.html과 같다. */
+  :root {
+    --bg: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #86868b; --line: rgba(0,0,0,.08); --fill: #f5f5f7;
+    --accent: #0071e3;
+    --sans: -apple-system, "SF Pro Display", "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --ink: #f5f5f7; --ink-2: #a1a1a6; --ink-3: #86868b; --line: rgba(255,255,255,.12); --fill: #1c1c1e; --accent: #2997ff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; word-break: keep-all; overflow-wrap: anywhere; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 40px 32px 12px; }
+  .col { width: 100%; max-width: 640px; }
+  .mark { width: 72px; height: 72px; border-radius: 20px; display: grid; place-items: center; background: var(--fill); color: var(--accent); margin: 0 auto; animation: pop .6s cubic-bezier(.2,.9,.3,1.2) both; }
+  .mark svg { width: 36px; height: 36px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .kicker { margin: 20px 0 0; text-align: center; font-size: 13px; font-weight: 600; color: var(--accent); animation: rise .5s .05s ease both; }
+  h1 { margin: 6px 0 0; text-align: center; font-size: 36px; line-height: 1.15; font-weight: 700; letter-spacing: -.025em; animation: rise .5s .1s ease both; }
+  .lead { margin: 14px auto 0; max-width: 560px; text-align: center; font-size: 16px; line-height: 1.6; color: var(--ink-2); animation: rise .5s .15s ease both; }
+  .steps { margin: 32px 0 0; display: grid; gap: 18px; }
+  .f { display: grid; grid-template-columns: 40px 1fr; gap: 16px; align-items: start; animation: rise .5s ease both; }
+  .f:nth-child(1) { animation-delay: .2s; } .f:nth-child(2) { animation-delay: .26s; } .f:nth-child(3) { animation-delay: .32s; }
+  .f .ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--fill); color: var(--accent); }
+  .f .ic svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .f b { display: block; font-size: 15px; font-weight: 600; }
+  .f span { display: block; margin-top: 3px; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+  .f code { font: 12.5px var(--mono); color: var(--ink); }
+  h2 { margin: 36px 0 8px 16px; font-size: 13px; font-weight: 400; color: var(--ink-3); text-transform: none; animation: rise .5s .36s ease both; }
+  /* 설정 앱식 묶음 목록 */
+  .group { margin: 0; padding: 0; list-style: none; background: var(--fill); border-radius: 12px; overflow: hidden; animation: rise .5s .4s ease both; }
+  .group li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 11px 16px; position: relative; }
+  .group li + li::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
+  .group b { font-size: 14px; font-weight: 600; }
+  .group .n { font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .group .ex { grid-column: 1 / -1; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
+  .fine { margin: 14px 16px 0; font-size: 12px; line-height: 1.6; color: var(--ink-3); animation: rise .5s .44s ease both; }
+  footer { flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 32px 26px; }
+  .go { font: 600 15px var(--sans); color: #fff; background: var(--accent); border: 0; border-radius: 999px; padding: 12px 34px; min-width: 240px; cursor: pointer; transition: transform .12s ease, filter .15s ease; }
+  .go:hover { filter: brightness(1.08); }
+  .go:active { transform: scale(.97); }
+  button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
+  footer small { font-size: 12px; color: var(--ink-3); text-align: center; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+  @media (max-width: 640px) { main { padding: 32px 18px 12px; } h1 { font-size: 28px; } .lead { font-size: 15px; } .go { width: 100%; min-width: 0; } footer { padding: 14px 18px 22px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="col">
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5h7M7.5 4v1.5M5.5 5.5c.6 2.6 2.4 4.6 5 5.5M9.5 5.5c-.6 2.6-2.4 4.6-5 5.5"/><path d="M12.5 20l3.5-9 3.5 9M13.7 17h4.6"/></svg></div>
+    <p class="kicker">새로 생겼습니다</p>
+    <h1>번역할 때<br>논문 분야를 고릅니다</h1>
+    <p class="lead">같은 영어 낱말도 학계마다 다르게 옮깁니다. 문서 번역 창에서 분야를 고르면 그 분야에서 널리 쓰는 번역어로 옮기고, 내가 정한 번역어는 그보다 먼저 씁니다.</p>
+    <div class="steps">
+      <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/><path d="M14 3.5V8h4"/></svg></span><div><b>번역 창 열기</b><span>PDF를 열고 툴바의 번역을 누릅니다. ‘번역 규칙·용어집’이 펼쳐진 채로 열립니다.</span></div></div>
+      <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.2l2.4 2.4 4.6-4.9"/></svg></span><div><b>분야 고르기</b><span>‘분야 용어집’에서 논문 분야를 누릅니다. 여러 개를 골라도 되고, 같은 원어가 겹치면 먼저 고른 분야를 따릅니다.</span></div></div>
+      <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 19.5h14"/><path d="M14.5 5l3 3L9 16.5H6v-3z"/></svg></span><div><b>내 용어집 적기</b><span>투고할 학회가 다르게 쓰는 말은 ‘내 용어집’에 ‘원어 = 번역어’로 한 줄씩 적습니다. 이 줄을 가장 먼저 씁니다.</span></div></div>
+    </div>
+    <h2>고를 수 있는 분야</h2>
+    <ul class="group">
+      <li><b>문화연구·비판 이론</b><span class="n">66개</span><span class="ex">governmentality → 통치성, habitus → 아비투스</span></li>
+      <li><b>문화인류학</b><span class="n">39개</span><span class="ex">participant observation → 참여관찰, thick description → 중층 기술</span></li>
+      <li><b>언론·미디어학</b><span class="n">23개</span><span class="ex">agenda setting → 의제 설정, spiral of silence → 침묵의 나선</span></li>
+      <li><b>사회학</b><span class="n">35개</span><span class="ex">ideal type → 이념형, iron cage → 쇠우리</span></li>
+      <li><b>경제학</b><span class="n">49개</span><span class="ex">moral hazard → 도덕적 해이, deadweight loss → 사중손실</span></li>
+      <li><b>경영학</b><span class="n">41개</span><span class="ex">corporate governance → 기업 지배구조, absorptive capacity → 흡수 능력</span></li>
+      <li><b>정치학·행정학</b><span class="n">26개</span><span class="ex">deliberative democracy → 숙의 민주주의, street-level bureaucracy → 일선 관료제</span></li>
+      <li><b>심리학</b><span class="n">33개</span><span class="ex">locus of control → 통제 소재, self-efficacy → 자기효능감</span></li>
+      <li><b>교육학</b><span class="n">22개</span><span class="ex">zone of proximal development → 근접 발달 영역, scaffolding → 비계 설정</span></li>
+    </ul>
+    <p class="fine">번역어마다 근거를 달았습니다. 국립국어원 우리말샘, 한국심리학회 「심리학 용어사전」, 한국행정학회 「행정학전자사전」, 논문, 국내 번역서 가운데 하나입니다. 번역 창의 용어 목록에서 낱말마다 출처 링크를 열어 볼 수 있습니다. 문화인류학은 한국문화인류학회 원고 작성요령의 표기를 따릅니다. 처음에는 ‘문화연구·비판 이론’만 골라져 있습니다.</p>
+  </div>
+</main>
+<footer>
+  <button class="go" id="ok" type="button">확인했습니다</button>
+  <small>도움말 메뉴의 ‘분야 용어집 안내’에서 다시 볼 수 있습니다.</small>
+</footer>
+<script>
+"use strict";
+(function () {
+  async function call(name, args = {}) {
+    let r;
+    if (window.webkit?.messageHandlers?.folaneAI) r = await window.webkit.messageHandlers.folaneAI.postMessage({ name, args });
+    else if (window.folaneAI?.call) r = await window.folaneAI.call(name, args);
+    else throw new Error("no bridge");
+    return typeof r === "string" ? JSON.parse(r) : r;
+  }
+  const done = () => call("finish").catch(() => window.close());
+  document.getElementById("ok").addEventListener("click", done);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" || e.key === "Enter") done(); });
+  document.getElementById("ok").focus();
+})();
+</script>
+</body>
+</html>

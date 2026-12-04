@@ -1,0 +1,224 @@
+// 분류 탭 툴바(1.36, 2026-12-03 사용자 “Folane도 문결처럼 디자인이 저런 형태면 좋겠다”).
+// 윗줄: 문서 이름 · 분류 탭(표시·삽입·AI·번역·보기·도구) · 늘 쓰는 단추(찾기·공유·더 보기·AI에게 묻기)
+// 가운데 줄: 고른 분류의 도구(배경 없는 아이콘 + 이름, 묶음 사이 구분선)
+// 아랫줄: 고른 도구에 따라서만(펜 = 색·굵기, 지우개 = 방식·크기, 하이라이트·밑줄·취소선·글자·메모 = 색, 찾기 = 찾기 칸)
+// 기존 단추 노드를 그대로 옮겨 쓰므로 켜짐 표시·단축키·메뉴 동작은 예전과 같다. 휴대폰·태블릿(안드로이드·iOS)은 예전 툴바 그대로.
+import { el, iconEl, store, save } from "./lib/util.js";
+import { COLORS, colorByKey, css } from "./lib/colors.js";
+
+const android = () => document.documentElement.classList.contains("platform-android");
+
+/**
+ * 한 번만(1.36.1·1.36.2): 예전 한 줄 툴바가 좁아 숨겨 둔 도구·단추를 다시 보이고,
+ * 휴대폰에서 처음 배치였던 ‘떠 있는 막대’를 분류 탭 툴바로 바꾼다(사용자 “모바일용은 작업을 안 했네?”)
+ */
+function migrate() {
+  if (store("ribbonUnhid", false)) return;
+  const saved = store("toolbarLayout", null);
+  if (saved) {
+    if (saved.tools) saved.tools.hidden = [];
+    if (saved.buttons) saved.buttons.hidden = [];
+    if (android() && saved.place) saved.place.tools = "bar";
+    save("toolbarLayout", saved);
+  }
+  save("ribbonUnhid", true);
+}
+
+/** 분류 탭 툴바를 쓸지: 툴바 꾸미기에서 ‘떠 있는 막대(예전 툴바)’를 고르지 않았으면(맥·윈도우·휴대폰·태블릿 모두) */
+export const ribbonMode = () => {
+  migrate();
+  return (store("toolbarLayout", null)?.place?.tools ?? "bar") !== "float";
+};
+
+/** 이름표(툴바 단추의 긴 설명 대신 짧은 이름) */
+const LABEL = {
+  select: "선택", highlight: "하이라이트", underline: "밑줄", strike: "취소선", pen: "펜", note: "메모", eraser: "지우개", text: "글자",
+  color: "색", record: "음성 메모", dictate: "말로 메모", hide: "표시 숨기기", insert: "그림·서명", ruler: "자",
+  translate: "문서 번역", ocr: "글자 인식", margin: "메모 칸", spread: "두 쪽 보기", zoomOut: "축소", zoomIn: "확대", fit: "폭 맞춤",
+  back: "뒤로", forward: "앞으로", speak: "소리로 읽기", open: "열기", print: "인쇄", obsidian: "옵시디언", citenote: "인용 노트", folder: "폴더에 넣기",
+};
+
+/** 툴바에 없던 일(예전엔 ⋯ 메뉴 안) — 이 툴바에서 새로 단추로 꺼낸다 */
+function extras(reader) {
+  const y = window.yeobaek;
+  const b = (id, icon, label, title, run) => ({ id, label, node: el("button.icon-btn", { type: "button", title, "aria-label": title, onclick: run }, iconEl(icon)) });
+  return [
+    b("addPage", "add", "쪽 넣기", "끝에 빈 쪽 더하기 · 메모나 필기를 이어 씁니다", () => reader.addNotePage()),
+    b("papers", "docSearch", "관련 문헌", "이 쪽과 관련된 논문·책 찾기 (Ctrl+Shift+D)", () => reader.findPapersForPage()),
+    b("aiSettings", "settings", "AI 설정", "AI 설정 · 쓸 AI와 키, 함께 묻기, 개인정보", () => y.ai.openSettings()),
+    ...(y.openLocalAI ? [b("localAI", "desktop", "내 컴퓨터 AI", "내 컴퓨터 AI 받기 · 인터넷 없이 이 컴퓨터에서 도는 AI", () => y.openLocalAI())] : []),
+    b("railAlign", "grid", "메모 놓는 곳", "메모를 메모 칸 위에서부터 놓기 ↔ 문서의 표시 옆에 놓기", () => {
+      reader.rail.setPacked(!reader.rail.packed);
+      if (!reader.showMargin) reader.setMargin(true);
+      reader.toast(reader.rail.packed ? "메모를 메모 칸 맨 위부터 차곡차곡 놓습니다" : "메모를 문서의 표시 옆에 맞춰 놓습니다");
+    }),
+    b("save", "save", "저장", "저장 (Ctrl+S)", () => reader.save.flush()),
+    b("compress", "pdf", "용량 줄이기", "PDF 용량 줄이기 · 그림을 줄여 파일을 가볍게", () => reader.openCompress()),
+    b("library", "library", "라이브러리", "내 기기의 라이브러리 (Ctrl+Shift+L)", () => y.openLibrary()),
+    ...(y.library?.drive?.open ? [b("drive", "cloud", "Google Drive", "Google Drive 연결·동기화", () => y.library.drive.open())] : []),
+  ];
+}
+
+/** 분류마다 묶음(배열) 안의 단추 id. t:는 그리기 도구 묶음의 도구, 없는 id는 건너뛴다 */
+const TABS = [
+  { id: "mark", label: "표시", groups: [["t:select"], ["t:highlight", "t:underline", "t:strike", "t:pen", "t:eraser"], ["color"], ["t:note", "record", "dictate"], ["hide"]] },
+  { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage"], ["ruler"]] },
+  { id: "ai", label: "AI·번역", groups: [["translate", "ocr"], ["papers"], ["aiSettings", "localAI"]] },
+  { id: "view", label: "보기", groups: [["margin", "railAlign"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
+  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "obsidian", "citenote"], ["library", "folder", "drive"]] },
+];
+/** 그리기 도구를 고르면 그 도구가 있는 분류로 */
+const TOOL_TAB = { select: "mark", highlight: "mark", underline: "mark", strike: "mark", pen: "mark", eraser: "mark", note: "mark", text: "insert" };
+/** 예전 한 줄 툴바에서 기본으로 숨겼던 것(열기·인쇄)은 이 툴바에서는 늘 보인다 */
+const NEVER_HIDE = ["open", "print"];
+
+/** 이름표를 단추 안에 붙인다(한 번만) */
+function labelled(node, text) {
+  if (!node.querySelector(":scope > .rb-label")) node.append(el("span.rb-label", { text }));
+  node.classList.add("rb-btn");
+  return node;
+}
+
+/** 색이 들어간 AI 별(맥판과 같은 모양) */
+export function aiStar() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ai-star");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<defs><linearGradient id="fl-ai-g" x1="0" y1="1" x2="1" y2="0"><stop offset=".22" stop-color="#ff9f0a"/><stop offset=".42" stop-color="#ff375f"/><stop offset=".6" stop-color="#bf5af2"/><stop offset=".8" stop-color="#0a84ff"/></linearGradient></defs>' +
+    '<path fill="url(#fl-ai-g)" d="M10.5 3.2c.5 4.3 3.9 7.7 8.2 8.2-4.3.5-7.7 3.9-8.2 8.2-.5-4.3-3.9-7.7-8.2-8.2 4.3-.5 7.7-3.9 8.2-8.2z"/>' +
+    '<path fill="url(#fl-ai-g)" d="M18.6 1.6c.2 1.7 1.5 3 3.2 3.2-1.7.2-3 1.5-3.2 3.2-.2-1.7-1.5-3-3.2-3.2 1.7-.2 3-1.5 3.2-3.2z"/>';
+  return svg;
+}
+
+export class Ribbon {
+  constructor(reader) {
+    this.reader = reader;
+    this.tab = store("ribbonTab", "mark");
+    if (!TABS.some((t) => t.id === this.tab)) this.tab = "mark";
+    this.folded = store("ribbonFolded", false) === true;
+    this.findOpen = false;
+    this.extra = new Map(extras(reader).map((x) => [x.id, x]));
+    for (const x of this.extra.values()) labelled(x.node, x.label);
+    this.tabsEl = el("div.rb-tabs", { role: "tablist", "aria-label": "툴바 분류" });
+    this.toolsEl = el("div.rb-tools", { role: "toolbar" });
+    this.contextEl = el("div.rb-context");
+    this.colorRow = el("div.rb-colors");
+    // 늘 쓰는 단추(오른쪽 위)
+    this.findButton = labelled(el("button.icon-btn", { type: "button", title: "문서에서 찾기 (Ctrl+F)", "aria-label": "문서에서 찾기", onclick: () => this.toggleFind() }, iconEl("search")), "찾기");
+    this.shareButton = window.yeobaek.shareDoc ? labelled(el("button.icon-btn.rb-share", { type: "button", title: "공유 · 이 PDF를 다른 앱으로 보내기", "aria-label": "공유", onclick: () => window.yeobaek.shareDoc() }, iconEl("send")), "공유") : null;
+    this.quickEl = el("div.rb-quick");
+  }
+
+  /** 툴바 전체를 다시 놓는다(applyLayout이 부른다) */
+  apply(layout) {
+    const r = this.reader;
+    const bar = r.toolbarEl;
+    bar.classList.add("ribbon");
+    const items = new Map(r.toolbarItems.map((i) => [i.id, i]));
+    const tools = new Map(r.toolItems.map((i) => [i.id, i]));
+    // 숨김은 사용자가 툴바 꾸미기로 고른 것만(휴대폰 처음 배치의 기본 숨김은 한 줄 툴바용이라 따르지 않는다)
+    const saved = store("toolbarLayout", null);
+    const hiddenButtons = new Set((saved?.buttons?.hidden ?? []).filter((id) => !NEVER_HIDE.includes(id)));
+    const hiddenTools = new Set(saved?.tools?.hidden ?? []);
+    r.root.classList.remove("toolbar-bottom");
+    this.resolve = (id) => {
+      if (id.startsWith("t:")) {
+        const k = id.slice(2);
+        const t = tools.get(k);
+        return t && !hiddenTools.has(k) ? labelled(t.node, LABEL[k] ?? t.label) : null;
+      }
+      if (this.extra.has(id)) return this.extra.get(id).node;
+      const it = items.get(id);
+      if (!it || hiddenButtons.has(id)) return null;
+      return labelled(it.node, LABEL[id] ?? it.label);
+    };
+    // 윗줄
+    const more = labelled(r.moreButton, "더 보기");
+    more.title = "더 보기 · 최근 파일·녹음·둘러보기·사용 방법·업데이트·툴바 꾸미기";
+    r.aiButton.classList.add("ai-pill");
+    this.quickEl.replaceChildren(this.findButton, ...(this.shareButton ? [this.shareButton] : []), more, r.aiButton);
+    const top = el("div.rb-top", {}, ...r.toolbarLead, this.tabsEl, this.quickEl);
+    bar.replaceChildren(top, this.toolsEl, this.contextEl);
+    r.toolbarShown = [];
+    this.render();
+  }
+
+  setTab(id) {
+    this.tab = id;
+    save("ribbonTab", id);
+    if (this.folded) { this.folded = false; save("ribbonFolded", false); }
+    this.render();
+  }
+
+  toggleFold() {
+    this.folded = !this.folded;
+    save("ribbonFolded", this.folded);
+    this.render();
+  }
+
+  /** 그리기 도구를 고르면(단축키 포함) 그 도구가 있는 분류를 보이고 아랫줄을 맞춘다 */
+  onTool(tool) {
+    const want = TOOL_TAB[tool];
+    if (want && want !== this.tab && tool !== "select") { this.tab = want; save("ribbonTab", want); this.renderTools(); this.renderTabs(); }
+    this.renderContext();
+  }
+
+  toggleFind(open = !this.findOpen) {
+    this.findOpen = open;
+    this.findButton.classList.toggle("on", open);
+    this.renderContext();
+    if (open) { this.reader.searchInput.focus(); this.reader.searchInput.select(); }
+    else { this.reader.searchInput.value = ""; this.reader.clearSearch?.(); }
+  }
+
+  render() {
+    this.renderTabs();
+    this.renderTools();
+    this.renderContext();
+  }
+
+  renderTabs() {
+    this.tabsEl.replaceChildren(
+      ...TABS.map((t) => el(`button.rb-tab${t.id === this.tab && !this.folded ? ".on" : ""}`, {
+        type: "button", role: "tab", text: t.label, "aria-selected": String(t.id === this.tab), onclick: () => (t.id === this.tab && !this.folded ? null : this.setTab(t.id)),
+      })),
+      el("button.rb-tab.rb-fold", { type: "button", title: this.folded ? "도구 줄 펼치기" : "도구 줄 접기", "aria-label": this.folded ? "도구 줄 펼치기" : "도구 줄 접기", onclick: () => this.toggleFold() },
+        iconEl("chevronDown", this.folded ? "" : "up")));
+  }
+
+  renderTools() {
+    const tab = TABS.find((t) => t.id === this.tab) ?? TABS[0];
+    const groups = tab.groups.map((g) => g.map((id) => this.resolve(id)).filter(Boolean)).filter((g) => g.length);
+    const nodes = [];
+    groups.forEach((g, k) => { if (k) nodes.push(el("span.rb-sep", { "aria-hidden": "true" })); nodes.push(el("div.rb-group", {}, ...g)); });
+    this.toolsEl.replaceChildren(...nodes);
+    this.toolsEl.classList.toggle("folded", this.folded);
+  }
+
+  renderContext() {
+    const r = this.reader;
+    const ctx = this.contextEl;
+    let content = null;
+    if (this.findOpen) content = el("div.rb-find", {}, r.searchBox, el("button.btn.small", { type: "button", text: "닫기", onclick: () => this.toggleFind(false) }));
+    else if (r.tool === "pen" && r.penBar) { r.penBar.node.classList.add("in-ribbon"); content = r.penBar.node; }
+    else if (r.tool === "eraser" && r.eraserBar) { r.eraserBar.node.classList.add("in-ribbon"); content = r.eraserBar.node; }
+    else if (["highlight", "underline", "strike", "text", "note"].includes(r.tool)) content = this.colors();
+    if (this.folded && !this.findOpen) content = null;
+    ctx.replaceChildren(...(content ? [content] : []));
+    ctx.classList.toggle("on", !!content);
+  }
+
+  colors() {
+    const r = this.reader;
+    this.colorRow.replaceChildren(el("span.rb-ctx-label", { text: "색" }),
+      ...COLORS.map((c) => el(`button.rb-swatch${c.key === r.colorKey ? ".on" : ""}`, {
+        type: "button", title: c.name, "aria-label": c.name, "aria-pressed": String(c.key === r.colorKey), style: { background: css(c.base) },
+        onclick: () => r.setColorKey(c.key),
+      })));
+    return this.colorRow;
+  }
+}
+
+export { colorByKey };

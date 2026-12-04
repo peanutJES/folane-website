@@ -1,0 +1,31 @@
+{
+  "name": "Folane",
+  "short_name": "Folane",
+  "lang": "ko",
+  "dir": "ltr",
+  "description": "밑줄을 긋고, 모르는 말은 바로 찾아보고, 생각은 옆 메모 칸에 펼쳐 두는 PDF 리더",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

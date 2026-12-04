@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data: https:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:">
+  <title>탭</title>
+  <style>
+    :root { --text: #1a1a1a; --text-2: #5d5d5d; --tab: #ffffff; --hover: rgba(0,0,0,0.05); --line: rgba(0,0,0,0.08); --accent: #005fb8; }
+    @media (prefers-color-scheme: dark) { :root { --text: #ffffff; --text-2: #c5c5c5; --tab: #2b2b2b; --hover: rgba(255,255,255,0.06); --line: rgba(255,255,255,0.08); --accent: #60cdff; } }
+    html, body { margin: 0; height: 100%; background: transparent; font: 12px "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif; color: var(--text); user-select: none; overflow: hidden; }
+    /* 빈 자리를 끌면 창이 움직인다. 오른쪽은 윈도우 창 단추 자리 */
+    .strip { display: flex; align-items: flex-end; height: 40px; padding: 0 146px 0 8px; box-sizing: border-box; -webkit-app-region: drag; gap: 2px; }
+    html.mac .strip { padding: 0 8px 0 84px; }
+    .tab { -webkit-app-region: no-drag; position: relative; display: flex; align-items: center; gap: 6px; height: 32px; min-width: 0; flex: 0 1 220px; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--text-2); cursor: default; }
+    .tab:hover { background: var(--hover); }
+    .tab.on { background: var(--tab); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+    .tab.dragging { opacity: 0.7; }
+    .tab .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .tab .x { -webkit-app-region: no-drag; border: none; background: transparent; color: inherit; width: 22px; height: 22px; border-radius: 4px; font-size: 14px; line-height: 1; padding: 0; }
+    .tab .x:hover { background: var(--hover); }
+    .tab .x:focus-visible, .add:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .add { -webkit-app-region: no-drag; align-self: center; border: none; background: transparent; color: var(--text-2); width: 30px; height: 28px; border-radius: 6px; font-size: 18px; line-height: 1; margin-left: 2px; }
+    .add:hover { background: var(--hover); color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="strip" id="strip" role="tablist" aria-label="열린 문서"></div>
+  <script src="tabs-strip.js"></script>
+</body>
+</html>

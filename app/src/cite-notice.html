@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>참고문헌 찾기</title>
+<!--
+  1.33.6(2026-11-22 사용자: “참고 문헌을 논문이나 도서 찾는 기능도 핵심적인 거라 새로운 신기능 하고 창을 띄워서 설명하는 게 있으면 좋겠음,
+  인공지능 chatgpt 구독 연결창처럼”). 업데이트 뒤 바뀐 점(whatsnew.html)이 열릴 때, 1.33.6보다 옛 버전에서 올라온 사람에게 한 번 먼저 띄운다.
+  cite-notice.html?platform=mac&next=<이어서 열 화면, 같은 폴더의 상대 주소>. 연결은 chatgpt-notice.html과 같은 folaneAI(finish).
+-->
+<style>
+  :root {
+    --bg: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #86868b; --line: rgba(0,0,0,.08); --fill: #f5f5f7;
+    --accent: #0071e3; --green: #10a37f;
+    --sans: -apple-system, "SF Pro Display", "SF Pro Text", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --ink: #f5f5f7; --ink-2: #a1a1a6; --ink-3: #86868b; --line: rgba(255,255,255,.12); --fill: #1c1c1e; --accent: #2997ff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 36px 32px 12px; text-align: center; }
+  .mark { width: 76px; height: 76px; border-radius: 20px; display: grid; place-items: center; background: var(--accent); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.18); animation: pop .6s cubic-bezier(.2,.9,.3,1.2) both; }
+  .mark svg { width: 40px; height: 40px; display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .kicker { margin: 22px 0 0; font-size: 13px; font-weight: 600; color: var(--accent); letter-spacing: .01em; animation: rise .5s .05s ease both; }
+  h1 { margin: 6px 0 0; font-size: 40px; line-height: 1.12; font-weight: 700; letter-spacing: -.025em; animation: rise .5s .1s ease both; }
+  .lead { margin: 14px 0 0; max-width: 560px; font-size: 17px; line-height: 1.55; color: var(--ink-2); animation: rise .5s .15s ease both; }
+  .features { margin: 28px 0 0; width: 100%; max-width: 560px; display: grid; gap: 16px; text-align: left; }
+  .f { display: grid; grid-template-columns: 40px 1fr; gap: 16px; align-items: start; animation: rise .5s ease both; }
+  .f:nth-child(1) { animation-delay: .2s; } .f:nth-child(2) { animation-delay: .26s; } .f:nth-child(3) { animation-delay: .32s; } .f:nth-child(4) { animation-delay: .38s; }
+  .f .ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--fill); color: var(--accent); }
+  .f .ic svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .f b { display: block; font-size: 15px; font-weight: 600; }
+  .f span { display: block; margin-top: 3px; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+  .fine { margin: 22px 0 0; max-width: 560px; font-size: 12px; line-height: 1.55; color: var(--ink-3); animation: rise .5s .44s ease both; }
+  footer { flex: none; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 32px 30px; }
+  .go { font: 600 15px var(--sans); color: #fff; background: var(--accent); border: 0; border-radius: 999px; padding: 13px 34px; min-width: 280px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 10px; transition: transform .12s ease, background .15s ease, box-shadow .15s ease; box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .go:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+  .go:active { transform: scale(.97); }
+  .go:disabled { opacity: .6; }
+  .later { font: 500 14px var(--sans); color: var(--accent); background: none; border: 0; padding: 6px 12px; border-radius: 8px; cursor: pointer; transition: opacity .15s, background .15s; }
+  .later:hover { background: var(--fill); }
+  .later:active { opacity: .6; }
+  button:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+  @media (max-width: 640px) { main { padding: 40px 22px 16px; } h1 { font-size: 30px; } .lead { font-size: 15.5px; } .go { min-width: 0; width: 100%; } footer { padding: 16px 22px 24px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M8 8.5h9.5a3 3 0 0 1 3 3V32a2.5 2.5 0 0 0-2.5-2.5H8z"/><path d="M20.5 11.5a3 3 0 0 1 3-3H32v12"/><circle cx="28" cy="27" r="4.5"/><path d="M31.3 30.3l3.2 3.2"/></svg></div>
+  <p class="kicker">새 기능</p>
+  <h1>참고문헌을 고르면<br>그 책과 논문을 찾습니다</h1>
+  <p class="lead">참고문헌이나 각주에서 저자와 제목 부분을 끌어 고르고, 막대의 ‘관련 논문 찾기’를 누르십시오. 그 문헌부터 찾아 맨 위에 보여 줍니다.</p>
+  <div class="features">
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 5.5h6a2 2 0 0 1 2 2V19a1.5 1.5 0 0 0-1.5-1.5H5z"/><path d="M13 7.5a2 2 0 0 1 2-2h4v12h-4.5A1.5 1.5 0 0 0 13 19"/></svg></span><div><b>저자와 제목만 있어도</b><span>표기가 짧아도 찾습니다. 번역서는 역자·출판사·연도까지 맞춰 그 판본을 고르고, 책인지 논문인지 함께 알려 줍니다.</span></div></div>
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5"/><path d="M4.5 15.5l4-4 3.5 3.5 2.5-2.5 5 5"/><circle cx="15" cy="9" r="1.5"/></svg></span><div><b>표지와 첫 쪽을 보며</b><span>책은 표지 그림을, 무료 원문이 있는 논문은 첫 쪽을 작게 보여 줍니다.</span></div></div>
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14l-1.5 9.5a2 2 0 0 1-2 1.5h-7a2 2 0 0 1-2-1.5z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg></span><div><b>받을 곳, 살 곳으로 바로</b><span>무료 원문 PDF가 있으면 그 주소를, 책이면 교보문고·알라딘의 그 책 쪽으로 이어 줍니다.</span></div></div>
+    <div class="f"><span class="ic"><svg viewBox="0 0 24 24"><path d="M7 6.5h10M7 11h10M7 15.5h5"/><path d="M15.5 15l3 3-3 3"/></svg></span><div><b>인용과 각주 사이를 오가며</b><span>본문의 (저자, 연도)나 각주 번호를 누르면 참고문헌 항목과 각주로 갑니다.</span></div></div>
+  </div>
+  <p class="fine">국립중앙도서관·OpenAlex·Crossref·Open Library 목록과 교보문고·알라딘 검색에서 맞는 것만 ‘찾았습니다’로 보여 줍니다. AI를 연결해 두면 바로 맞는 기록이 없을 때 AI가 서지를 정리해 한 번 더 찾습니다.</p>
+</main>
+<footer>
+  <button class="go" id="go" type="button">좋습니다</button>
+</footer>
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const next = new URLSearchParams(location.search).get("next") || "";
+  async function call(name, args = {}) {
+    let r;
+    if (window.webkit?.messageHandlers?.folaneAI) r = await window.webkit.messageHandlers.folaneAI.postMessage({ name, args });
+    else if (window.folaneAI?.call) r = await window.folaneAI.call(name, args);
+    else throw new Error("no bridge");
+    return typeof r === "string" ? JSON.parse(r) : r;
+  }
+  // 이어서 열 화면은 같은 폴더의 상대 주소만
+  const safeNext = /^[a-z-]+\.html(\?[^#]*)?$/i.test(next) ? next : "";
+  const goNext = () => { if (safeNext) location.replace(safeNext); else call("finish").catch(() => window.close()); };
+  $("go").addEventListener("click", goNext);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") goNext(); });
+  $("go").focus();
+})();
+</script>
+</body>
+</html>

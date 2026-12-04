@@ -1,0 +1,165 @@
+// 인용 노트 창(1.36.3, 사용자 지인 요청: “하이라이트해 둔 걸 노션에 복붙 정리하는데, 편집 가능한 문서로 자동으로 만들 수 없나”).
+// 이 PDF의 형광펜·밑줄 글을 ‘서지 한 줄 + (쪽) 인용문’으로 모아 보여 주고, 복사(노션·워드·한글에 붙여 넣기)·파일 저장·노션으로 보내기를 한다.
+// 글은 lib/citenote.js가 만들고(맥도 같은 파일), 노션 토큰·요청은 메인 프로세스(notion.js)에만 있다.
+import { el } from "./lib/util.js";
+import "./lib/citenote.js";
+import { metaOf, docIdOf } from "./obsidian-ui.js";
+
+const CN = () => globalThis.FolaneCiteNote;
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } return null; };
+
+/** 클립보드에 HTML과 글을 함께(노션은 제목·문단을 살리고, 메모장 같은 곳은 글만) */
+async function copyNote(built) {
+  const y = window.yeobaek;
+  if (y?.cite?.copy) return y.cite.copy({ text: built.markdown, html: built.html });
+  if (window.ClipboardItem && navigator.clipboard?.write) {
+    await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([built.html], { type: "text/html" }), "text/plain": new Blob([built.markdown], { type: "text/plain" }) })]);
+    return true;
+  }
+  await navigator.clipboard.writeText(built.markdown);
+  return true;
+}
+
+export async function openCiteNote(reader) {
+  if (document.querySelector(".cn-overlay")) return;
+  const y = window.yeobaek;
+  const meta = await metaOf(reader);
+  const docId = await docIdOf(reader).catch(() => meta.docId);
+  const labels = await reader.pageLabels().catch(() => []);
+  const key = `folane.citeLine.${docId}`;
+  let looked = meta;
+  let memos = store("folane.citeMemos") !== "0";
+  let edited = false;
+
+  const line = el("textarea.cn-cite", { rows: 2, spellcheck: false, "aria-label": "서지 줄" });
+  line.value = store(key) || CN().apaCitation(meta);
+  const lookupBtn = el("button.btn", { type: "button", text: meta.doi ? "DOI로 서지 채우기" : "DOI 없음", disabled: !meta.doi || !y?.cite?.lookup });
+  const memoBox = el("input", { type: "checkbox", checked: memos });
+  const preview = el("div.cn-preview", { tabindex: "0", "aria-label": "미리 보기" });
+  const status = el("p.cn-status", { role: "status" });
+  const built = () => CN().build(looked, reader.marks, { labels, memos, citation: line.value });
+
+  function draw() {
+    const b = built();
+    preview.replaceChildren(el("h2", { text: b.citation }),
+      ...(b.items.length ? b.items.flatMap((it) => [
+        el("p", {}, el("span.cn-page", { text: `(${it.page})` }), ` ${it.text || `메모: ${it.memo}`}`),
+        ...(it.text && it.memo ? [el("blockquote", { text: `메모: ${it.memo}` })] : []),
+      ]) : [el("p.cn-empty", { text: "아직 형광펜·밑줄이 없습니다. 문서에서 문장을 칠한 뒤 다시 열면 여기에 모입니다." })]));
+    status.textContent = b.items.length ? `인용 ${b.items.length}개 · 쪽 번호는 문서에 인쇄된 번호를 따릅니다` : "";
+    for (const btn of [copy, save, toNotion]) if (btn) btn.disabled = !b.items.length;
+  }
+
+  async function lookup(quiet) {
+    if (!meta.doi || !y?.cite?.lookup) return;
+    lookupBtn.disabled = true; lookupBtn.textContent = "서지 받는 중…";
+    const r = await y.cite.lookup(meta.doi);
+    lookupBtn.disabled = false; lookupBtn.textContent = "DOI로 서지 채우기";
+    if (!r?.ok) { if (!quiet) status.textContent = r?.error || "서지 정보를 받지 못했습니다."; return; }
+    // 자동 조회가 늦게 오는 동안 사용자가 서지 줄을 고쳤으면 덮지 않는다(Codex 검토)
+    if (quiet && edited) return;
+    looked = CN().fromCrossref(r.value, meta);
+    line.value = CN().apaCitation(looked);
+    store(key, null);
+    draw();
+    const roman = (looked.authors || []).some((a) => /[A-Za-z]/.test(a.family || a.name || "")) && /[가-힣]/.test(looked.title || "");
+    status.textContent = roman ? "Crossref에는 저자 이름이 영문으로만 있습니다. 한글 이름이 필요하면 위 칸에서 고치십시오(이 문서에 기억합니다)." : "DOI로 서지를 채웠습니다. 틀린 곳은 위 칸에서 고칠 수 있습니다.";
+  }
+
+  line.addEventListener("input", () => { edited = true; store(key, line.value.trim() ? line.value : null); draw(); });
+  lookupBtn.addEventListener("click", () => lookup(false));
+  memoBox.addEventListener("change", () => { memos = memoBox.checked; store("folane.citeMemos", memos ? "1" : "0"); draw(); });
+
+  const copy = el("button.btn.primary", { type: "button", text: "복사" });
+  // 지원하지 않는 기기(안드로이드)에는 단추를 만들지 않는다(.btn의 display가 hidden을 덮는다, Codex 검토)
+  const save = y?.cite?.save ? el("button.btn", { type: "button", text: "파일로 저장…" }) : null;
+  const toNotion = y?.notion ? el("button.btn", { type: "button", text: "노션으로 보내기" }) : null;
+  copy.addEventListener("click", async () => {
+    try { await copyNote(built()); status.textContent = "복사했습니다. 노션·워드·한글에 붙여 넣으면 제목과 문단이 그대로 들어갑니다."; }
+    catch { status.textContent = "복사하지 못했습니다."; }
+  });
+  save?.addEventListener("click", async () => {
+    const b = built();
+    const r = await y.cite.save({ name: looked.title || meta.name, markdown: b.markdown, text: b.text, html: b.html });
+    if (r?.ok && r.value) status.textContent = `저장했습니다: ${r.value}`;
+    else if (!r?.ok) status.textContent = r?.error || "저장하지 못했습니다.";
+  });
+
+  // 노션(토큰은 화면에 돌려받지 않는다)
+  const notionBox = el("section.cn-notion", { hidden: true });
+  async function drawNotion() {
+    const st = await y.notion.state();
+    const tokenIn = el("input.cn-input", { type: "password", placeholder: "ntn_로 시작하는 토큰", autocomplete: "off", spellcheck: false });
+    const pageIn = el("input.cn-input", { type: "url", placeholder: "https://www.notion.so/…", spellcheck: false });
+    const note = el("p.cn-note");
+    const run = async (btn, fn) => {
+      btn.disabled = true; note.textContent = "확인하는 중…";
+      const r = await fn();
+      btn.disabled = false;
+      if (!r?.ok) { note.textContent = r?.error || "하지 못했습니다."; return; }
+      note.textContent = "";
+      drawNotion();
+    };
+    if (!st.connected) {
+      const ok = el("button.btn.primary", { type: "button", text: "토큰 확인" });
+      ok.addEventListener("click", () => run(ok, () => y.notion.setToken(tokenIn.value)));
+      notionBox.replaceChildren(el("h3", { text: "노션 연결 (처음 한 번)" }),
+        el("ol.cn-steps", {},
+          el("li", {}, "노션 연결 페이지를 엽니다. ", el("button.btn.small", { type: "button", text: "연결 페이지 열기", onclick: () => y.notion.open("tokens") })),
+          el("li", { text: "‘새 연결’(내부 연결)을 만들고, 이름은 Folane처럼 아무렇게나 적습니다." }),
+          el("li", { text: "만든 연결의 ‘내부 연결 토큰’을 복사해 아래 칸에 붙여 넣습니다." })),
+        el("div.cn-row", {}, tokenIn, ok), note,
+        el("p.cn-note", { text: "토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다." }));
+      return;
+    }
+    if (!st.parent) {
+      const ok = el("button.btn.primary", { type: "button", text: "이 페이지로" });
+      ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
+      notionBox.replaceChildren(el("h3", { text: "인용 노트를 모을 노션 페이지" }),
+        el("ol.cn-steps", {},
+          el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
+          el("li", { text: "오른쪽 위 ⋯ → ‘연결’에서 방금 만든 연결을 더합니다. 개인 토큰이면 이 단계는 건너뜁니다." }),
+          el("li", { text: "⋯ → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
+        el("div.cn-row", {}, pageIn, ok), note,
+        el("button.btn.small", { type: "button", text: "노션 연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } }));
+      return;
+    }
+    const send = el("button.btn.primary", { type: "button", text: "보내기" });
+    send.addEventListener("click", async () => {
+      send.disabled = true; note.textContent = "노션에 보내는 중…";
+      const b = built();
+      const r = await y.notion.send({ citation: b.citation, items: b.items });
+      send.disabled = false;
+      if (!r?.ok) { note.textContent = r?.error || "보내지 못했습니다."; return; }
+      note.replaceChildren(`노션에 새 페이지를 만들고 인용 ${r.value.count}개를 넣었습니다. `,
+        ...(r.value.url ? [el("button.btn.small", { type: "button", text: "노션에서 열기", onclick: () => y.notion.openUrl(r.value.url) })] : []));
+    });
+    notionBox.replaceChildren(el("h3", { text: "노션으로 보내기" }),
+      el("p.cn-note", {}, `보낼 곳: ${st.parent.kind === "database" ? "데이터베이스" : "페이지"} ‘${st.parent.title}’ 아래에 논문마다 새 페이지가 생깁니다.`),
+      el("div.cn-row", {}, send,
+        el("button.btn.small", { type: "button", text: "보낼 곳 바꾸기", onclick: async () => { await y.notion.clearParent(); drawNotion(); } }),
+        el("button.btn.small", { type: "button", text: "연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } })),
+      note);
+  }
+  toNotion?.addEventListener("click", async () => {
+    notionBox.hidden = !notionBox.hidden;
+    if (!notionBox.hidden) await drawNotion();
+  });
+
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  document.addEventListener("keydown", onKey, true);
+  const overlay = el("div.sig-overlay.cn-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
+    el("div.sig-dialog.tr-dialog.flyout.cn-dialog", { role: "dialog", "aria-label": "인용 노트" },
+      el("h3", { text: "인용 노트" }),
+      el("p.sig-lead", { text: "이 PDF에 칠한 문장을 ‘(쪽) 인용문’으로 모읍니다. 노션·워드·한글에 그대로 붙여 넣거나, 노션 페이지로 바로 보낼 수 있습니다." }),
+      el("div.cn-field", {}, el("div.cn-label", {}, el("span", { text: "맨 위 서지 줄 (APA)" }), lookupBtn), line),
+      el("label.cn-check", {}, memoBox, el("span", { text: "칠한 곳에 단 메모도 넣기" })),
+      preview, status, notionBox,
+      el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), save, toNotion, copy)));
+  reader.root.append(overlay);
+  draw();
+  copy.focus();
+  // 서지 줄을 고친 적이 없고 DOI가 있으면 바로 채운다
+  if (!store(key) && meta.doi) lookup(true);
+}

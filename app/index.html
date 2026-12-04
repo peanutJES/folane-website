@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <title>Folane</title>
+  <style>html,body{margin:0;height:100%;background:#F5F5F7}</style>
+  <script>
+    // 켤 때 보는 화면(시작 화면 또는 내 라이브러리)으로
+    var m = "welcome"; try { m = (JSON.parse(localStorage.getItem("fw.startPref") || "{}").mode) || "welcome"; } catch (e) {}
+    location.replace(m === "library" ? "src/library.html?start=1" : "src/index.html");
+  </script>
+</head>
+<body></body>
+</html>

@@ -1,0 +1,171 @@
+/* Folane 안드로이드판: 윈도우판 화면(app.css) 위에 얹는 손가락·작은 화면 맞춤 */
+html.platform-android, html.platform-android body { background: var(--bg); overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+html.platform-android body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+html.platform-android.drive-notice body {
+  padding-inline: max(clamp(20px, 5vw, 48px), env(safe-area-inset-left)) max(clamp(20px, 5vw, 48px), env(safe-area-inset-right));
+}
+
+
+/* 손가락으로 누르기 쉽게 */
+html.platform-android .icon-btn { min-width: 40px; min-height: 40px; }
+html.platform-android .toolbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+html.platform-android .toolbar::-webkit-scrollbar { display: none; }
+
+/* ---------- 아래에서 올라오는 메뉴·결과 칸(web/ui.js) ---------- */
+.fa-scrim { position: fixed; inset: 0; z-index: 10000; background: rgba(0, 0, 0, .28); display: flex; align-items: flex-end; justify-content: center; animation: fa-fade .12s ease-out; }
+.fa-sheet { width: min(560px, 100%); max-height: 78vh; overflow: auto; background: var(--surface, #fff); color: var(--text, #1f1f1f);
+  border-radius: 14px 14px 0 0; box-shadow: 0 -6px 24px rgba(0, 0, 0, .18); padding: 6px 0 calc(10px + env(safe-area-inset-bottom)); animation: fa-up .16s ease-out; }
+.fa-sheet-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px 8px; font-weight: 600; font-size: 15px; }
+.fa-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; font-size: 15px; padding: 13px 20px; }
+.fa-item:active { background: var(--subtle, rgba(0, 0, 0, .06)); }
+.fa-item:disabled { opacity: .4; }
+.fa-item.fa-has-sub::after { content: "›"; float: right; opacity: .5; }
+.fa-sep { height: 1px; margin: 4px 0; background: var(--stroke, rgba(0, 0, 0, .08)); }
+.fa-close { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 14px; padding: 4px 6px; }
+.fa-papers-body { padding: 0 18px 8px; }
+.fa-busy { padding: 18px 0; opacity: .7; font-size: 14px; }
+.fa-paper { padding: 12px 0; border-top: 1px solid var(--stroke, rgba(0, 0, 0, .08)); }
+.fa-ptitle { color: var(--accent); text-decoration: none; font-size: 15px; line-height: 1.4; }
+.fa-pmeta, .fa-pq { font-size: 12.5px; opacity: .7; margin-top: 4px; }
+.fa-toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translate(-50%, 20px); z-index: 10001; max-width: min(92vw, 520px);
+  background: rgba(32, 32, 32, .94); color: #fff; font-size: 14px; line-height: 1.45; padding: 10px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; }
+.fa-toast.on { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-color-scheme: dark) {
+  .fa-sheet { background: var(--surface, #2b2b2b); color: var(--text, #f0f0f0); }
+}
+@keyframes fa-up { from { transform: translateY(24px); opacity: .6; } to { transform: none; opacity: 1; } }
+@keyframes fa-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---------- 좁은 화면(휴대폰·세로 태블릿): 사이드바·메모 칸·AI 칸은 본문 위에 겹쳐 뜬다 ---------- */
+@media (max-width: 760px) {
+  html.platform-android .body { position: relative; }
+  html.platform-android .stage { min-width: 0; }
+  html.platform-android .sidebar,
+  html.platform-android .rail,
+  html.platform-android .ai-panel { position: absolute; top: 0; bottom: 0; z-index: 30; width: min(88vw, 360px) !important; box-shadow: 0 0 24px rgba(0, 0, 0, .22); }
+  html.platform-android .sidebar { left: 0; background: var(--bg); }
+  html.platform-android .rail, html.platform-android .ai-panel { right: 0; }
+  html.platform-android .pane-grip { display: none; }
+  /* 단추가 한 줄에 다 안 들어가서 두 줄로 놓는다. 확대·축소는 두 손가락으로, 찾기는 사이드바의 돋보기로 */
+  html.platform-android .toolbar { flex-wrap: wrap; height: auto; row-gap: 2px; padding-top: 4px; padding-bottom: 4px; overflow: visible; }
+  /* 축소·확대·두 쪽·자·글자 인식·찾기·폴더 연결은 처음 배치에서 숨겨 두고(toolbarlayout.js PHONE_HIDDEN), 툴바 꾸미기로 다시 꺼낼 수 있다 */
+  html.platform-android .toolbar .title,
+  html.platform-android .toolbar .spacer { display: none; }
+  html.platform-android.drive-view .toolbar .title { display: flex; }
+  /* 펜 막대(1.14.2): 화면 밖으로 넘치던 것. 화면 폭에 맞추고 남는 단추는 옆으로 밀어 본다 */
+  html.platform-android .penbar { left: 8px; right: 8px; transform: none; max-width: none; overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }
+  html.platform-android .penbar::-webkit-scrollbar { display: none; }
+  html.platform-android .penbar > * { flex: none; }
+  html.platform-android .penbar .width-label { display: none; }
+  /* 1.26.10: 접은 막대는 색 점만큼만(양옆 늘이기를 풀고 가운데) */
+  html.platform-android .penbar.folded { right: auto; left: 50%; transform: translateX(-50%); }
+  /* 글을 고르면 뜨는 막대도 화면 폭 안에서 옆으로 밀어 본다(폭은 reader.positionBar가 맞춘다) */
+  html.platform-android .selbar { overflow-x: auto; scrollbar-width: none; }
+  html.platform-android .selbar::-webkit-scrollbar { display: none; }
+  html.platform-android .selbar > * { flex: none; }
+  /* 위쪽 안내 띠: 글을 한 줄 다 쓰고 단추는 아래로 */
+  html.platform-android .banner { left: 8px !important; right: 8px !important; transform: none !important; max-width: none; flex-wrap: wrap; }
+  html.platform-android .banner > div { flex: 1 1 calc(100% - 48px); min-width: 0; }
+}
+
+/* 내 라이브러리(휴대폰): 분류 나무를 위, 문서 목록을 아래로 */
+html.platform-android .lib-place { min-height: 36px; }
+@media (max-width: 760px) {
+  html.platform-android .lib-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  html.platform-android .lib-sidebar { max-height: 42vh; border-right: none; border-bottom: 1px solid var(--stroke); }
+  html.platform-android .lib-head { flex-wrap: wrap; }
+  html.platform-android .lib-head > :first-child { flex: 1 0 100%; min-width: 0; }
+  html.platform-android .lib-head input { flex: 1; min-width: 0; }
+  html.platform-android .lib-head .btn { flex: none; white-space: nowrap; }
+}
+
+/* 툴바를 화면 아래로(1.16, 툴바 꾸미기에서 고른다) */
+html.platform-android #app.reader.toolbar-bottom { flex-direction: column-reverse; }
+html.platform-android .reader.toolbar-bottom .toolbar { border-top: 1px solid var(--stroke); border-bottom: none; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
+/* 휴대폰: 그리기 도구가 떠 있는 막대로 빠지면 남은 단추를 한 줄에 두고 옆으로 밀어 본다 */
+@media (max-width: 600px) {
+  html.platform-android .toolbar { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  html.platform-android .toolbar::-webkit-scrollbar { display: none; }
+  html.platform-android .toolbar .icon-btn { flex: none; width: 42px; height: 42px; }
+}
+
+/* 1.17 휴대폰: 메모 칸·AI 칸을 옮기고 크기를 바꾸는 손잡이(panels.js). 칸 바로 위에 붙어 다닌다 */
+.fp-grip { position: absolute; z-index: 32; height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; box-sizing: border-box;
+  background: var(--surface, #fff); border-radius: 14px 14px 0 0; box-shadow: 0 -6px 18px rgba(0, 0, 0, .14); touch-action: none; user-select: none; }
+.fp-grip[hidden], .fp-size[hidden] { display: none; }
+.fp-bar { flex: 1; height: 100%; display: flex; align-items: center; justify-content: center; }
+.fp-bar::before { content: ""; width: 44px; height: 5px; border-radius: 3px; background: var(--text-3, #999); }
+.fp-grip button { flex: none; height: 22px; padding: 0 9px; border-radius: 11px; border: 1px solid var(--stroke, #ddd); background: transparent; color: var(--text-2, #555); font: inherit; font-size: 12px; }
+.fp-grip button.on { background: var(--accent, #2563eb); border-color: transparent; color: #fff; }
+.fp-size { position: absolute; z-index: 33; width: 34px; height: 34px; touch-action: none;
+  background: linear-gradient(135deg, transparent 0 55%, var(--text-3, #999) 55% 60%, transparent 60% 70%, var(--text-3, #999) 70% 75%, transparent 75%); }
+@media (max-width: 760px) {
+  html.platform-android .rail, html.platform-android .ai-panel { border-radius: 0; }
+}
+
+/* AI 추천 참고문헌(1.20) */
+.fa-refs { margin-top: 14px; padding-top: 10px; border-top: 2px solid var(--stroke, rgba(0, 0, 0, .12)); }
+.fa-refs-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.fa-refs-label { font-size: 12.5px; font-weight: 600; opacity: .75; margin-top: 10px; }
+.fa-pwhy { font-size: 13px; line-height: 1.5; margin-top: 4px; }
+.fa-refs-btn { margin: 10px 0 4px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--stroke, rgba(0, 0, 0, .15)); background: var(--surface, #fff); color: var(--accent); font-size: 14px; }
+.fa-pabs { font-size: 13px; line-height: 1.55; opacity: .85; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.fa-pabs.open { display: block; -webkit-line-clamp: unset; }
+.fa-pabs.none { font-style: italic; opacity: .6; }
+.fa-small { font-size: 13px; display: inline-block; margin-top: 4px; }
+
+/* 펜 막대: 아이패드처럼 넓은 화면에서도 넘치면 옆으로 밀어 본다(2026-11-03) */
+html.platform-android .penbar { max-width: calc(100% - 16px); overflow-x: auto; scrollbar-width: none; }
+html.platform-android .penbar::-webkit-scrollbar { display: none; }
+
+/* 툴바의 문서 이름 칸을 좁힌다(2026-11-03, 사용자 요청 “제목이 길게 안 나와도 되니 칸을 줄이고 그 자리에 인쇄·공유 단추”) */
+html.platform-android .toolbar .title { max-width: 110px; }
+
+/* 툴바·도구 막대·메뉴는 길게 눌러도 글자가 골라지거나 복사 메뉴가 뜨지 않게(2026-11-03 사용자 신고 “도구바 글자가 왜 체크되지”).
+   본문 글(.textLayer)·메모 칸·입력 칸은 그대로 고를 수 있다 */
+html.platform-android .toolbar, html.platform-android .tool-float, html.platform-android .penbar, html.platform-android .selbar,
+html.platform-android .sidebar-tabs, html.platform-android .menu-pop, html.platform-android .icon-btn, html.platform-android .btn,
+html.platform-android .welcome, html.platform-android .tb-row {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+
+/* iOS: 문서 위 입력 층·쪽 바탕은 WebKit 길게 누르기(글 고르기·확대경·메뉴)를 받지 않는다(2026-11-03 “길게 누르면 전체 선택”) */
+html.platform-android .capture, html.platform-android #viewerContainer, html.platform-android .pdfViewer .page { -webkit-touch-callout: none; }
+html.platform-android .capture { -webkit-user-select: none; user-select: none; }
+/* 논문 찾기 진행(2026-11-03): 검색어 칩·새로 들어온 논문 */
+.fa-queries { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 4px; font-size: 13px; }
+.fa-queries .chip { padding: 3px 10px; border-radius: 99px; background: var(--accent-soft); }
+.fa-papers-body .pg { margin: 10px 0; }
+.fa-paper.fresh { animation: ai-in .3s ease-out both; }
+@media (prefers-reduced-motion: reduce) { .fa-paper.fresh { animation: none; } }
+
+/* 고른 참고문헌 표기가 가리키는 문헌(1.32.7) */
+.fa-cite { padding: 0 18px; }
+.fa-cite:empty { display: none; }
+.fa-cite-raw { font-size: 13px; line-height: 1.5; opacity: .8; padding: 8px 10px; border-radius: 8px; background: rgba(127,127,127,.1); margin-top: 6px; }
+.fa-cite .fa-refs-title { margin-top: 14px; }
+
+/* 관련 논문·고른 문헌 칸 — 애플식(1.33, 윈도우판 papers-apple.css와 같은 토큰): 회색 바탕 위 흰 둥근 묶음, 파랑 하나 */
+.fa-sheet.fa-papers { --p-bg: #f5f5f7; --p-card: #fff; --p-ink: #1d1d1f; --p-ink-2: #6e6e73; --p-ink-3: #86868b; --p-line: rgba(0,0,0,.08); --p-accent: #0071e3;
+  background: var(--p-bg); color: var(--p-ink); font-family: -apple-system, "SF Pro Text", "Apple SD Gothic Neo", Roboto, "Noto Sans KR", system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) {
+  .fa-sheet.fa-papers { --p-bg: #000; --p-card: #1c1c1e; --p-ink: #f5f5f7; --p-ink-2: #a1a1a6; --p-line: rgba(255,255,255,.1); --p-accent: #2997ff; background: var(--p-bg); }
+}
+.fa-papers .fa-sheet-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.fa-papers .fa-papers-body, .fa-papers .fa-cite { padding: 0 16px 10px; }
+.fa-papers .fa-cite-raw { background: var(--p-card); border-radius: 12px; padding: 12px 14px; color: var(--p-ink-2); opacity: 1; }
+.fa-papers .fa-paper { background: var(--p-card); border-top: 0; border-radius: 12px; padding: 14px; margin: 8px 0; }
+.fa-papers .fa-ptitle { color: var(--p-ink); font-weight: 600; }
+.fa-papers .fa-ptitle.fa-small { color: var(--p-accent); font-weight: 400; font-size: 13px; }
+.fa-papers .fa-pmeta, .fa-papers .fa-pq { color: var(--p-ink-2); opacity: 1; }
+.fa-papers .fa-refs-title { font-size: 13px; font-weight: 600; color: var(--p-ink-2); margin: 16px 0 6px 4px; }
+.fa-papers .fa-refs-label { color: var(--p-ink-2); opacity: 1; }
+.fa-papers .fa-refs { border-top: 0; padding-top: 0; }
+.fa-papers .fa-refs-btn { border: 0; border-radius: 980px; background: var(--p-accent); color: #fff; padding: 10px 18px; font-weight: 500; }
+.fa-papers .queries .chip { background: none; padding: 0; color: var(--p-ink-2); }
+.fa-papers .fa-pkind { font-size: 12px; font-weight: 600; color: var(--p-ink-3, #86868b); margin-bottom: 2px; }
+/* 책 표지·논문 첫 쪽(1.33.5) */
+.fa-papers .fa-paper.has-thumb { position: relative; padding-left: 86px; min-height: 104px; }
+.fa-papers .fa-thumb { position: absolute; left: 14px; top: 14px; width: 60px; height: 84px; border-radius: 6px; background: rgba(127,127,127,.12); overflow: hidden; }
+.fa-papers .fa-thumb.on { height: auto; background: none; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.fa-papers .fa-thumb img { display: block; width: 60px; height: auto; }

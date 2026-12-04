@@ -1,0 +1,4355 @@
+// 문서 창 하나: PDF 보기, 표시(하이라이트·밑줄·취소선·펜·메모), 떠 있는 막대, 자, 메모 카드, 사이드바, 자동 저장.
+// 표시의 좌표는 PDF 좌표(왼쪽 아래 원점, pt)로 들고 있고, 그릴 때만 화면 좌표로 바꾼다.
+import { pdfjsLib, PDF_RESOURCES } from "./pdfjs-setup.js";
+import { watchToolbar } from "./glass.js";
+import { PDFViewer, EventBus, PDFLinkService, PDFFindController } from "../node_modules/pdfjs-dist/web/pdf_viewer.mjs";
+import { el, iconEl, iconButton, viewportRect, debounce, uuid, cleanText, termText, findTerm, store, save as saveSetting, save, PAGED, PICTURE } from "./lib/util.js";
+import { preparePicture, initialSize, openInsertMenu } from "./picture.js";
+import { COLORS, PEN, colorByKey, colorFor, css, nearest } from "./lib/colors.js";
+import { PenBar, EraserBar, widthButtons, widthControl } from "./penbar.js";
+import { caretNear } from "./lib/caret.js";
+import { citationIn, findInText, findReference, footnoteNumber, findFootnote } from "./lib/intext.js";
+import { resolve, resolveTitle, isLookupTerm } from "./lib/lookup.js";
+import { icon } from "./icons.js";
+import { Rail, popMenu } from "./rail.js";
+import { Sidebar } from "./sidebar.js";
+import { Ruler } from "./ruler.js";
+import { runOCR } from "./ocr.js";
+import { FolderLinkButton } from "./folderlink.js";
+import { AIPanel } from "./aipanel.js";
+import { startAI } from "./lib/ai.js";
+import * as voice from "./lib/voice.js";
+import { openObsidianSheet, copyMarkForObsidian, watchSaves, OBSIDIAN_ICON } from "./obsidian-ui.js";
+import { openCiteNote } from "./citenote-ui.js";
+import { LiveCaption } from "./lib/livecaption.js";
+import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
+import { Ribbon, ribbonMode, aiStar } from "./ribbon.js";
+import { Guide } from "./guide.js";
+import { readableText } from "./lib/readable.js";
+import { brandIcon, brandIcons } from "./lib/ai.js";
+import { installTouchInput, wantsTouchMode } from "./lib/touchinput.js";
+import { DocTranslator, linesFromItems } from "./translate.js";
+import { loadTrMap, parseTrMap, sourceFor, markedRuns, sourceQuote, assignLines, alignPrompt, verifySubstring } from "./lib/trmap.js";
+import { outline, outlinePath, recognize } from "./lib/inkshape.js";
+import { textToolClick, beginEditTextBox, beginBodyEdit, beginTextBoxDrag, drawTextBox, positionTextEdit } from "./textedit.js";
+
+// 사양 낮은 기기: 메모리 4GB 이하(안드로이드 크롬이 알려 준다) 또는 코어 4개 이하
+const weakDevice = () => (navigator.deviceMemory ?? 8) <= 4 || (navigator.hardwareConcurrency ?? 8) <= 4;
+const letterCount = (text) => (String(text || "").match(/\p{L}/gu) || []).length;
+
+export const TOOLS = [
+  { key: "select", title: "선택", icon: "select", short: "V", help: "선택 (V) · 글을 드래그하면 바로 쓸 수 있는 막대가 뜹니다" },
+  { key: "highlight", title: "하이라이트", icon: "highlight", short: "H", help: "하이라이트 (H) · 드래그한 글에 바로 칠합니다" },
+  { key: "underline", title: "밑줄", icon: "underline", short: "U", help: "밑줄 (U)" },
+  { key: "strike", title: "취소선", icon: "strike", short: "X", help: "취소선 (X)" },
+  { key: "pen", title: "펜", icon: "pen", short: "P", help: "펜 (P) · 긋다가 꾹 누르면 직선이, 원·사각형·삼각형을 그리고 꾹 누르면 반듯한 도형이 됩니다" },
+  { key: "note", title: "메모", icon: "note", short: "N", help: "메모 (N) · 원하는 곳을 누르면 메모가 붙습니다" },
+  { key: "eraser", title: "지우개", icon: "eraser", short: "E", help: "지우개 (E) · 표시·메모·서명이나 문서에 그려 넣어진 밑줄·하이라이트를 눌러 지웁니다. 끌면 지나간 것을 모두 지웁니다" },
+  { key: "text", title: "글자", icon: "textTool", short: "T", help: "글자 (T) · 빈 곳을 누르면 글상자를 넣고, 본문 글자를 누르면 그 줄을 고칩니다" },
+];
+
+const KIND_LABEL = { highlight: "하이라이트", underline: "밑줄", strike: "취소선", ink: "펜", note: "메모", image: "이미지", signature: "서명", textbox: "글상자" };
+const KIND_ICON = { highlight: "highlight", underline: "underline", strike: "strike", ink: "pen", note: "memo", image: "image", signature: "signature", textbox: "textTool" };
+const HOLD_MS = 500;
+
+// 표시 숨기기 종류(맥판 HideKind와 같은 이름). 그림은 이미지·서명을 함께 다룬다.
+// 다른 앱이 남긴 표시는 PDF 그림에 함께 그려져서 윈도우판에서는 숨길 수 없다.
+const HIDE_KINDS = [["highlight", "하이라이트"], ["underline", "밑줄"], ["strike", "취소선"], ["ink", "펜"], ["note", "메모"], ["cards", "찾아본 내용·AI 답"], ["picture", "이미지·서명"], ["textbox", "글상자"]];
+const hideKey = (kind) => (kind === "image" || kind === "signature" ? "picture" : kind);
+
+/**
+ * 문서마다 마지막으로 보던 쪽(1.26.9, 사용자 “다시 문서 열면 그전에 열어놨던 페이지로”).
+ * 파일 경로를 열쇠로 이 기기에만 남긴다. ‘최근에 연 문서 보이기’를 끄면 남기지 않고 지운다.
+ */
+const LAST_PAGES = "lastPages";
+let recentOn = true;
+window.yeobaek?.recentEnabled?.()?.then?.((v) => { recentOn = v !== false; if (!recentOn) save(LAST_PAGES, {}); }).catch?.(() => {});
+function lastPageOf(path) {
+  if (!path || !recentOn) return 0;
+  const v = store(LAST_PAGES, {})?.[path]?.p;
+  return Number.isInteger(v) && v > 0 ? v : 0;
+}
+const rememberLastPage = debounce((path, page) => {
+  if (!path || !recentOn) return;
+  const all = store(LAST_PAGES, {}) || {};
+  all[path] = { p: page, t: Date.now() };
+  const keys = Object.keys(all);
+  if (keys.length > 300) keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 300).forEach((k) => delete all[k]);
+  save(LAST_PAGES, all);
+}, 600);
+
+const TEXT_TOOLS_UP = new Set(["select", "highlight", "underline", "strike"]);
+
+export class Reader {
+  constructor(root, doc, info) {
+    this.root = root;
+    this.doc = doc;
+    this.info = info;
+    this.marks = (doc.marks || []).map(normalizeMark);
+    this.lookups = new Map();
+    /** 진행 중인 AI 설명: 표시 id → { text, question?, error?, code?, job } */
+    this.aiJobs = new Map();
+    this.tool = "select";
+    this.colorKey = store("color", "yellow");
+    this.penWidth = PEN.clamp(store("penWidth", PEN.standard));
+    // S펜 옆 단추를 누르고 있는 동안(안드로이드가 알린다): 삼성 노트처럼 그동안만 지우개
+    window.yeobaek.on?.("pen:button", (down) => { this.penButtonDown = !!down; if (!down && !this.erasing) this.hideEraserCursor?.(); });
+    this.eraserMode = store("eraserMode", "area") === "stroke" ? "stroke" : "area";
+    this.eraserScale = Math.max(0.5, Math.min(3, Number(store("eraserScale", 1)) || 1));
+    // 휴대폰(1.16): 메모 칸이 문서를 다 덮어서 처음에는 접어 두고, 툴바의 메모 칸 단추로 연다
+    const phone = document.documentElement.classList.contains("platform-android") && Math.min(window.innerWidth, window.innerHeight) <= 600;
+    this.showMargin = phone ? false : store("margin", true);
+    this.showSidebar = store("sidebar", true);
+    this.twoPages = store("twoPages", false);
+    this.undoStack = [];
+    this.redoStack = [];
+    this.memoSession = null;
+    this.activeId = null;
+    this.selectedId = null;
+    this.bar = null;
+    this.scanned = [];
+    this.ocrState = "none";
+    this.textCache = new Map();
+    /** 글자 층이 깨진 문서인지(1.19.2, 맥판 brokenLayer와 같다). null = 아직 모름 */
+    this.brokenLayer = null;
+    /** 글자 층이 깨진 문서에서 글자 인식한 쪽 본문(문맥용) */
+    this.ocrText = new Map();
+    /** 마지막으로 다시 읽은 고른 글(물어보기 칸의 ‘고른 부분’이 바로 쓴다) */
+    this.screenCache = null;
+    this.status = "";
+    this.save = debounce(() => this.saveNow(), 800);
+    this.relayout = this.relayout.bind(this);
+    this.pendingFrame = 0;
+  }
+
+  // ---------- 화면 틀 ----------
+
+  async init() {
+    watchSaves(this);
+    this.buildUI();
+    this.setupViewer();
+    await this.loadPdf(this.doc.bytes);
+    this.aiPanel?.refreshObsidian?.(); // 문서를 읽은 뒤에야 이 문서가 옵시디언에 이어져 있는지 안다(1.28)
+    this.bindKeys();
+    this.bindMenu();
+    this.updateTitle();
+    if (this.doc.encrypted) this.toast("암호화된 PDF라 표시를 이 파일에 저장할 수 없습니다");
+    if (this.doc.source) this.renderBanner();
+    this.voiceBusy = new Map();
+    voice.onSpeech((s) => { this.renderSpeaking(s); this.followSpeaking(s); });
+    voice.onSpeechProgress?.((f) => this.followProgress(f));
+    window.addEventListener("folane:page-ref", (e) => this.goToCited(e.detail.label, e.detail.quote));
+    voice.onSpeechNotice((m) => this.toast(m));
+    window.yeobaek.on("ai:transcribe-progress", (p) => {
+      for (const [id, job] of this.voiceBusy ?? []) {
+        if (job?.requestId !== p.requestId) continue;
+        // 받아 적기 시작한 때부터 속도를 잰다(올리기·기다리기 시간은 빼고)
+        if (p.step === "받아 적는 중" && !job.writing) job.writing = { at: Date.now(), from: p.done ?? 0 };
+        Object.assign(job, { done: p.done ?? job.done, step: p.step ?? job.step });
+        this.rail.refreshVoice?.(id);
+      }
+    });
+    window.yeobaek.on("speech:progress", ({ k, n }) => { if (n > 1 && k < n) this.toast(`AI 목소리로 만드는 중… ${k + 1}/${n}`, 4000); });
+    // 터치 기기(안드로이드): 펜·손가락 입력을 직접 나눈다(lib/touchinput.js)
+    this.touchMode = wantsTouchMode();
+    installTouchInput(this);
+    this.refreshChrome();
+    // 새 기능 따라 하기(1.15): 새 판을 처음 열면 한 번 묻는다(자동 점검 중에는 묻지 않는다)
+    this.guide = new Guide(this);
+    this.refreshAIBadge();
+    window.yeobaek.translate?.settings?.().then((t) => { this.langs = t.langs; this.selTarget = t.selTarget ?? "ko"; }).catch(() => {});
+    if (!this.info?.selftest) setTimeout(() => this.guide.offer(), 1500);
+  }
+
+  emitGuide(name) { this.guide?.emit(name); }
+
+  /** 툴바 AI 단추에 지금 쓰는 AI 회사 아이콘을 보이고, 툴팁에 이름·모델을 적는다(1.16) */
+  async refreshAIBadge() {
+    const st = await window.yeobaek.ai.status().catch(() => null);
+    const b = this.aiButton;
+    const merged = st?.team?.merge && st.team.members.length > 1;
+    const now = !st?.ready ? "AI가 아직 연결되지 않았습니다" : merged ? `${st.team.members.map((id) => st.providers[id].short).join("·")} 함께` : st.label;
+    if (this.ribbon) b.replaceChildren(aiStar(), el("span.ai-pill-text", { text: "AI에게 묻기" }));
+    else b.replaceChildren(st?.ready ? (merged ? brandIcons(st.team.members) : brandIcon(st.provider)) : iconEl("chatSparkle"));
+    b.classList.toggle("ai-many", Boolean(!this.ribbon && st?.ready && merged));
+    fitToolbar(this);
+    b.title = `인공지능에 물어보기 (Ctrl+Shift+A) · 지금 쓰는 AI: ${now}`;
+    b.setAttribute("aria-label", b.title);
+  }
+
+  openToolbarCustomize() { return openCustomize(this); }
+
+  /** 따라 하기의 ‘대신 고르기’: 지금 보는 쪽의 첫 글줄을 골라 막대를 띄운다 */
+  selectFirstLine() {
+    const page = this.viewer?.getPageView?.((this.viewer.currentPageNumber ?? 1) - 1)?.div ?? this.viewerDiv;
+    const span = [...page.querySelectorAll(".textLayer span")].find((x) => x.textContent.trim().length > 3);
+    if (!span) { this.toast("이 쪽에는 고를 글이 없습니다. 글이 있는 쪽으로 넘기십시오."); return; }
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const b = span.getBoundingClientRect();
+    this.downPoint = [b.left, b.top];
+    this.container.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: b.right, clientY: b.bottom, button: 0 }));
+  }
+
+  buildUI() {
+    this.root.innerHTML = "";
+    this.root.className = "reader";
+    const toolButtons = TOOLS.map((t) => {
+      const b = iconButton(t.icon, t.help, () => this.setTool(t.key));
+      b.dataset.tool = t.key;
+      return b;
+    });
+    this.toolItems = TOOLS.map((t, k) => ({ id: t.key, label: t.title, icon: t.icon, node: toolButtons[k] }));
+    this.toolGroup = el("div.tool-group", {}, toolButtons);
+    this.colorDot = el("span.dot");
+    this.insertButton = iconButton("imageAdd", "이미지·서명 넣기 · 그림 파일을 문서 위로 끌어 놓거나 Ctrl+V로 붙여 넣어도 됩니다", () => openInsertMenu(this, this.insertButton));
+    this.colorButton = el("button.icon-btn.color-btn", { type: "button", title: "색과 펜 굵기", "aria-label": "색과 펜 굵기", onclick: () => this.togglePalette() }, this.colorDot);
+    this.rulerButton = iconButton("ruler", "자 꺼내기 (R) · 자 가장자리에 대고 펜으로 그으면 곧게 그어집니다", () => this.ruler.toggle());
+    this.marginButton = iconButton("margin", "메모 칸 보기·숨기기", () => this.setMargin(!this.showMargin));
+    this.sidebarButton = iconButton("sidebar", "사이드바 보기·숨기기", () => this.setSidebar(!this.showSidebar));
+    this.ocrButton = iconButton("scan", "글자 인식 (OCR) · 스캔한 쪽의 글자를 읽어 찾기·밑줄·찾아보기를 쓸 수 있게 합니다", () => this.ocrButtonPressed());
+    this.translator = new DocTranslator(this);
+    this.translateButton = iconButton("translate", "문서 번역 (Ctrl+Shift+T) · 번역한 글을 원문 자리에 넣은 PDF를 새로 만듭니다. 디자인은 그대로입니다", () => this.translator.openDialog());
+    // 표시 숨기기(1.10): 화면에서만 감춘다. 파일에 저장하는 표시 목록은 그대로다.
+    this.hidden = new Set();
+    this.hideButton = iconButton("eyeOff", "표시 숨기기 (Ctrl+Shift+H) · 원본만 보거나 종류를 골라 숨깁니다", (e) => this.openHideMenu(e));
+    this.spreadButton = iconButton("book", "두 쪽씩 보기 (Ctrl+Shift+2) · 다시 누르면 한 쪽씩", () => this.setTwoPages(!this.twoPages));
+    this.searchInput = el("input", { type: "search", placeholder: "문서에서 찾기", "aria-label": "문서에서 찾기",
+      onkeydown: (e) => { if (e.key === "Enter") this.runSearch(this.searchInput.value); if (e.key === "Escape") { this.searchInput.value = ""; this.clearSearch(); } },
+      oninput: () => { if (!this.searchInput.value) this.clearSearch(); } });
+    this.folderLink = new FolderLinkButton(this);
+    this.aiPanel = new AIPanel(this);
+    this.aiButton = iconButton("chatSparkle", "인공지능에 물어보기 칸 펼치기·접기 (Ctrl+Shift+A) · 글을 고르면 막대의 ✦로 그 말을 물어봅니다", () => this.aiPanel.toggle(), { class: "icon-btn ai-btn" });
+    // 1.18: 누르면 읽을 곳을 고른다(이 쪽·여기부터 끝까지·쪽 범위). 읽는 중에 누르면 멈춘다
+    this.speakButton = iconButton("speaker", "소리로 읽기 · 이 쪽, 여기부터 끝까지, 쪽 범위를 골라 읽습니다 · 읽는 중에 누르면 멈춥니다", (e) => (voice.speechState().label ? voice.stopSpeaking() : this.speakMenu(e)));
+    this.recordButton = iconButton("mic", "음성 메모 녹음 · 지금 보는 쪽에 메모를 붙이고 바로 녹음합니다. 녹음 중에 누르면 멈춥니다", () => (voice.recording() ? this.stopRecording() : this.voiceNoteHere(false)));
+    this.dictateButton = iconButton("dictate", "말로 메모 쓰기 · 녹음하고 멈추면 글로 받아 씁니다(Gemini·ChatGPT 키 필요, 맥은 맥 받아쓰기)", () => (voice.recording() ? this.stopRecording() : this.voiceNoteHere(true)));
+    this.titleName = el("div.name", { text: this.doc.name });
+    this.titleSub = el("div.sub");
+    // 툴바(1.15): 사용자가 단추를 숨기고 자리를 옮긴다(toolbarlayout.js). 사이드바·문서 이름·⋯은 늘 같은 자리
+    const sep = () => el("div.sep");
+    this.moreButton = iconButton("more", "더 보기 (녹음·도구·보기·툴바 꾸미기·열기·사용 방법)", () => window.yeobaek.moreMenu());
+    // 빈 칸(spacer)은 이제 찾기 칸 뒤에 둔다(applyLayout). 문서 이름 뒤에 두면 도구가 모두 오른쪽 구석으로 몰렸다(1.21.2)
+    this.toolbarLead = [this.sidebarButton, el("div.title", {}, this.titleName, this.titleSub)];
+    this.toolbarSpacer = el("div.spacer");
+    this.searchBox = el("label.search-box", {}, iconEl("search"), this.searchInput);
+    this.toolbarItems = [
+      // 1.21.1(사용자 요청 “안드로이드에서 다른 PDF 열기”): ⋯ 메뉴 안쪽에만 있던 열기를 툴바 맨 앞에. 윈도우는 Ctrl+O·새 탭이 있어 처음엔 숨김
+      // 뒤로·앞으로(1.21.20): 목차·링크·쪽 그림·찾기로 건너뛰기 전 자리로
+      { id: "back", label: "뒤로", icon: "back", node: (this.backButton = iconButton("back", "뒤로 · 건너뛰기 전 자리로 (Alt+←)", () => this.goBack())) },
+      { id: "forward", label: "앞으로", icon: "forward", node: (this.forwardButton = iconButton("forward", "앞으로 (Alt+→)", () => this.goForward())) },
+      { id: "open", label: "다른 PDF 열기", icon: "open", node: iconButton("open", "다른 PDF 열기 (Ctrl+O)", () => window.yeobaek.openDialog()) },
+      { id: "tools", label: "그리기 도구 묶음", icon: "pen", node: this.toolGroup },
+      { id: "color", label: "색과 펜 굵기", icon: "highlight", node: this.colorButton },
+      { id: "insert", label: "이미지·서명 넣기", icon: "imageAdd", node: this.insertButton },
+      { id: "sep-a", label: "구분선", sep: true, node: sep() },
+      { id: "ruler", label: "자", icon: "ruler", node: this.rulerButton },
+      { id: "ocr", label: "글자 인식", icon: "scan", node: this.ocrButton },
+      { id: "translate", label: "문서 번역", icon: "translate", node: this.translateButton },
+      // 인쇄·공유(2026-11-03, 사용자 요청 “⋯ 안의 인쇄·공유를 도구창에서도”). 공유는 보내기 창이 있는 휴대폰·태블릿만. 윈도우는 처음엔 인쇄를 숨긴다
+      { id: "print", label: "인쇄", icon: "print", node: iconButton("print", "인쇄 (Ctrl+P)", () => this.printDocument()) },
+      ...(window.yeobaek.shareDoc ? [{ id: "share", label: "공유(보내기)", icon: "send", node: iconButton("send", "공유 · 이 PDF를 다른 앱으로 보내기", () => window.yeobaek.shareDoc()) }] : []),
+      { id: "sep-b", label: "구분선", sep: true, node: sep() },
+      { id: "zoomOut", label: "축소", icon: "zoomOut", node: iconButton("zoomOut", "축소 (Ctrl -)", () => this.zoom(1 / 1.15)) },
+      { id: "zoomIn", label: "확대", icon: "zoomIn", node: iconButton("zoomIn", "확대 (Ctrl +)", () => this.zoom(1.15)) },
+      { id: "fit", label: "폭에 맞추기", icon: "fit", node: iconButton("fit", "폭에 맞추기 (Ctrl 0)", () => this.fitWidth()) },
+      { id: "spread", label: "두 쪽씩 보기", icon: "book", node: this.spreadButton },
+      { id: "hide", label: "표시 숨기기", icon: "eyeOff", node: this.hideButton },
+      { id: "margin", label: "메모 칸", icon: "margin", node: this.marginButton },
+      { id: "search", label: "문서에서 찾기", icon: "search", node: this.searchBox },
+      // 소리로 읽기·녹음·받아쓰기(1.16, 사용자 요청 “AI 녹음·읽어 주기를 도구 모음에 넣어야 바로 쓴다”)
+      { id: "speak", label: "이 쪽 소리로 읽기", icon: "speaker", node: this.speakButton },
+      { id: "record", label: "음성 메모 녹음", icon: "mic", node: this.recordButton },
+      { id: "dictate", label: "말로 메모 쓰기 (받아쓰기)", icon: "dictate", node: this.dictateButton },
+      { id: "ai", label: "인공지능에 물어보기", icon: "chatSparkle", node: this.aiButton },
+      // 옵시디언으로 보내기(1.26.1, 사용자 요청 “도구 창에도 있어야”): 맥·윈도우만(휴대폰은 볼트에 못 쓴다)
+      ...(window.yeobaek.obsidian ? [{ id: "obsidian", label: "옵시디언으로 보내기", icon: "obsidian", node: iconButton("obsidian", "옵시디언으로 보내기 · 표시·메모를 연구 노트로 모으기 (Ctrl+Shift+O)", () => openObsidianSheet(this)) }] : []),
+      // 인용 노트(1.36.3): 칠한 문장을 ‘(쪽) 인용문’으로 모아 복사·저장·노션으로
+      { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 (쪽) 인용문으로 모아 노션·워드·한글로", () => openCiteNote(this)) },
+      { id: "folder", label: "라이브러리 폴더 연결", icon: "folder", node: this.folderLink.button },
+    ];
+    const toolbar = el("header.toolbar", { oncontextmenu: (e) => { if (e.target.closest("input")) return; e.preventDefault(); openCustomize(this); } });
+    this.toolbarEl = toolbar;
+    // 1.36: 데스크톱(윈도우)은 분류 탭 툴바(ribbon.js), 휴대폰·태블릿은 예전 한 줄 툴바와 유리 캡슐
+    if (ribbonMode()) this.ribbon = new Ribbon(this);
+    applyLayout(this);
+    this.uiBuilt = true;
+    if (!this.ribbon) watchToolbar(toolbar);
+    this.viewerDiv = el("div.pdfViewer", { id: "viewer" });
+    this.container = el("div", { id: "viewerContainer", tabindex: "0" }, this.viewerDiv);
+    this.capture = el("div.capture");
+    this.floatLayer = el("div.float-layer");
+    this.hideBanner = el("div.hide-banner.hidden", { role: "status" });
+    this.stage = el("main.stage", {}, this.container, this.capture, this.floatLayer, this.hideBanner);
+    this.sidebarEl = el("aside.sidebar");
+    this.railEl = el("aside.rail");
+    this.bodyEl = el("div.body", {}, this.sidebarEl, this.stage, this.railEl, this.aiPanel.node);
+    this.root.append(toolbar, this.bodyEl);
+    this.rail = new Rail(this, this.railEl);
+    this.sidebar = new Sidebar(this, this.sidebarEl);
+    this.ruler = new Ruler(this, this.floatLayer);
+    this.penBar = new PenBar(this, this.stage);
+    this.eraserBar = new EraserBar(this, this.stage);
+    // 메모 칸·문서에 묻기 칸: 왼쪽 가장자리를 끌어 너비를 바꾼다(기기마다 기억)
+    // 끝까지 밀면 사이드바처럼 접힌다
+    attachResizer(this.railEl, "railWidth", 304, () => { this.rail.render(); this.scheduleRelayout(); }, () => this.setMargin(false));
+    attachResizer(this.aiPanel.node, "aiWidth", 380, () => this.scheduleRelayout(), () => this.aiPanel.toggle(false));
+    this.railEl.append(el("button.pane-fold", { type: "button", title: "메모 칸 접기 (Ctrl+Alt+M)", "aria-label": "메모 칸 접기", onclick: () => this.setMargin(false) }, iconEl("margin")));
+    this.refreshChrome();
+    this.bindCapture();
+    this.bindPictureDrops();
+    window.addEventListener("resize", () => this.scheduleRelayout());
+    // 접는 폰을 펼치거나 접을 때(갤럭시 폴드·접는 아이폰), 화면을 돌릴 때, 창 크기를 바꿀 때
+    // 폭에 맞춰 보던 중이면 새 폭에 다시 맞춘다. 키보드가 올라와 높이만 줄 때는 그대로 둔다(2026-11-09)
+    new ResizeObserver(() => this.refitToBox()).observe(this.container);
+    new ResizeObserver(() => fitToolbar(this)).observe(this.toolbarEl);
+  }
+
+  refreshChrome() {
+    for (const { node: b } of this.toolItems) b.classList.toggle("on", b.dataset.tool === this.tool);
+    this.colorDot.style.background = css(colorByKey(this.colorKey).base);
+    this.rulerButton.classList.toggle("on", this.ruler?.visible ?? false);
+    this.marginButton.classList.toggle("on", this.showMargin);
+    this.sidebarButton.classList.toggle("on", this.showSidebar);
+    this.spreadButton.classList.toggle("on", this.twoPages);
+    this.spreadButton.title = this.twoPages ? "두 쪽씩 보는 중 · 누르면 한 쪽씩 (Ctrl+Shift+2)" : "두 쪽씩 보기 (Ctrl+Shift+2) · 다시 누르면 한 쪽씩";
+    // 화면 읽기 프로그램에도 켜짐·꺼짐을 알린다
+    for (const b of [...this.toolItems.map((t) => t.node), this.rulerButton, this.marginButton, this.sidebarButton, this.spreadButton]) {
+      b.setAttribute("aria-pressed", String(b.classList.contains("on")));
+    }
+    this.railEl.classList.toggle("hidden", !this.showMargin);
+    this.sidebarEl.classList.toggle("hidden", !this.showSidebar);
+    this.capture.classList.toggle("active", this.touchMode || this.tool === "pen" || this.tool === "note" || this.tool === "eraser" || this.tool === "text");
+    this.capture.classList.toggle("eraser", this.tool === "eraser");
+    this.capture.classList.toggle("text-tool", this.tool === "text");
+    this.penBar?.render();
+    this.eraserBar?.render();
+    this.ribbon?.renderContext();
+    this.backButton?.toggleAttribute("disabled", !this.history?.back.length);
+    this.forwardButton?.toggleAttribute("disabled", !this.history?.forward.length);
+  }
+
+  /** 지우는 방식: area(지나간 자리만) · stroke(닿은 획 통째로) */
+  setEraserMode(mode) { this.eraserMode = mode === "stroke" ? "stroke" : "area"; saveSetting("eraserMode", this.eraserMode); this.eraserBar?.render(); }
+
+  /** 지우개 크기(0.5~3배) */
+  setEraserScale(v, { quiet = false } = {}) {
+    this.eraserScale = Math.max(0.5, Math.min(3, Number(v) || 1));
+    saveSetting("eraserScale", this.eraserScale);
+    if (!quiet) this.eraserBar?.render();
+  }
+
+  /** 지금 보는 쪽의 펜 필기를 모두 지운다(되돌리기 한 번으로 살린다) */
+  clearPageInk() {
+    const page = (this.viewer?.currentPageNumber ?? 1) - 1;
+    const ink = this.marksOnPage(page).filter((m) => m.kind === "ink" && this.isShown(m));
+    if (!ink.length) { this.toast("이 쪽에는 지울 펜 필기가 없습니다"); return; }
+    this.undoStack.push(this.snapshot());
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    this.redoStack = [];
+    const gone = new Set(ink.map((m) => m.id));
+    this.marks = this.marks.filter((m) => !gone.has(m.id));
+    this.changed();
+    this.drawAll();
+    this.toast(`${page + 1}쪽의 펜 필기 ${ink.length}개를 지웠습니다. 되돌리려면 Ctrl+Z`);
+  }
+
+  // ---------- 뒤로·앞으로(1.21.20, 사용자 요청 “뒤로가기 앞으로가기 키도 있어야”) ----------
+  // 목차·링크·쪽 그림·찾기 결과·표시로 건너뛸 때 그 전 자리를 기억해 두고, 뒤로 단추(Alt+←)로 돌아간다
+
+  viewSpot() { return { top: this.container.scrollTop, left: this.container.scrollLeft, scale: this.viewer?.currentScale }; }
+
+  /** 건너뛰기 직전에 부른다 */
+  rememberSpot() {
+    if (!this.history) this.history = { back: [], forward: [] };
+    const spot = this.viewSpot(), last = this.history.back[this.history.back.length - 1];
+    if (last && Math.abs(last.top - spot.top) < 40 && last.scale === spot.scale) return;
+    this.history.back.push(spot);
+    if (this.history.back.length > 50) this.history.back.shift();
+    this.history.forward = [];
+    this.refreshChrome();
+  }
+
+  goSpot(spot) {
+    if (spot.scale && this.viewer && Math.abs(this.viewer.currentScale - spot.scale) > 1e-3) this.viewer.currentScale = spot.scale;
+    requestAnimationFrame(() => { this.container.scrollTop = spot.top; this.container.scrollLeft = spot.left; });
+  }
+
+  goBack() {
+    const h = this.history;
+    if (!h?.back.length) return;
+    h.forward.push(this.viewSpot());
+    this.goSpot(h.back.pop());
+    this.refreshChrome();
+  }
+
+  goForward() {
+    const h = this.history;
+    if (!h?.forward.length) return;
+    h.back.push(this.viewSpot());
+    this.goSpot(h.forward.pop());
+    this.refreshChrome();
+  }
+
+  /** 펜 색 고르기(펜 막대) */
+  setColorKey(key) {
+    this.colorKey = key;
+    saveSetting("color", key);
+    this.refreshChrome();
+    if (this.paletteEl) { this.togglePalette(); this.togglePalette(); }
+  }
+
+  /** 펜 굵기. quiet면 막대를 끄는 중이라 막대·단추를 다시 그리지 않는다. */
+  setPenWidth(w, { quiet = false } = {}) {
+    this.penWidth = PEN.clamp(w);
+    saveSetting("penWidth", this.penWidth);
+    if (quiet) return;
+    this.penBar?.render();
+    if (this.paletteEl) { this.togglePalette(); this.togglePalette(); }
+  }
+
+  /** 이미 그은 펜 선의 굵기를 바꾼다(실행 취소 가능) */
+  setWidth(id, w) {
+    const m = this.mark(id);
+    if (!m || m.kind !== "ink") return;
+    const width = PEN.clamp(w);
+    this.change(() => { m.width = width; });
+    this.setPenWidth(width);
+    if (this.bar?.type === "mark") this.positionBar(true);
+  }
+
+  setTool(key) {
+    const was = this.tool;
+    this.tool = key;
+    if (key !== was) this.ribbon?.onTool(key);
+    if (key !== "select") this.hideBar();
+    if (key === "pen" || key === "note" || key === "eraser" || key === "text") window.getSelection()?.removeAllRanges();
+    if (key !== "eraser" && was === "eraser") { this.eraserHover = null; this.erasing = null; this.hideEraserCursor?.(); this.drawAll(); }
+    this.refreshChrome();
+  }
+
+  setMargin(on) { this.showMargin = on; saveSetting("margin", on); this.refreshChrome(); this.scheduleRelayout(); }
+  setSidebar(on) { this.showSidebar = on; saveSetting("sidebar", on); this.refreshChrome(); this.scheduleRelayout(); }
+
+  /** 두 쪽씩 보기 ↔ 한 쪽씩 보기. 보던 쪽을 그대로 두고 폭에 다시 맞춘다. */
+  setTwoPages(on) {
+    this.twoPages = on;
+    saveSetting("twoPages", on);
+    const page = this.viewer.currentPageNumber;
+    this.viewer.spreadMode = on ? 1 : 0;
+    this.viewer.currentScaleValue = "page-width";
+    if (page) this.viewer.currentPageNumber = page;
+    this.refreshChrome();
+    this.scheduleRelayout();
+  }
+
+  updateTitle() {
+    const page = this.viewer?.currentPageNumber ?? 1;
+    const count = this.pdf?.numPages ?? 0;
+    this.titleSub.textContent = count ? `${page} / ${count}쪽${this.status ? " · " + this.status : ""}` : "";
+    window.yeobaek.setTitle(`${this.doc.name} — Folane`);
+  }
+
+  toast(text, ms = 3200) {
+    const t = el("div.toast.flyout", { text });
+    this.stage.append(t);
+    setTimeout(() => t.remove(), ms);
+  }
+
+  // ---------- PDF 보기 ----------
+
+  setupViewer() {
+    this.eventBus = new EventBus();
+    this.linkService = new PDFLinkService({ eventBus: this.eventBus });
+    this.findController = new PDFFindController({ eventBus: this.eventBus, linkService: this.linkService });
+    this.viewer = new PDFViewer({
+      container: this.container,
+      viewer: this.viewerDiv,
+      eventBus: this.eventBus,
+      linkService: this.linkService,
+      findController: this.findController,
+      textLayerMode: 1,
+      // 휴대폰·태블릿(안드로이드·iOS)은 쪽 그림 크기 상한을 낮춘다: 큰 그림은 메모리를 많이 써서 느린 기기가 넘길 때마다 멈췄다(2026-11-03)
+      // 메모리 4GB 이하·코어 4개 이하인 기기(구형 갤럭시 탭·저가 안드로이드·옛 아이패드)는 절반으로 더 낮춘다(2026-11-08 “사양 낮은 기기에서 버벅임”)
+      ...(document.documentElement.classList.contains("platform-android") ? { maxCanvasPixels: weakDevice() ? 2 ** 22 : 2 ** 23 } : {}),
+      annotationMode: pdfjsLib.AnnotationMode.DISABLE,
+      annotationEditorMode: pdfjsLib.AnnotationEditorType.DISABLE,
+      removePageBorders: false,
+    });
+    // 두 쪽씩: 1·2쪽, 3·4쪽처럼 나란히(SpreadMode.ODD)
+    this.viewer.spreadMode = this.twoPages ? 1 : 0;
+    this.linkService.setViewer(this.viewer);
+    // 문서 안 링크·목차로 건너뛸 때도 뒤로 단추로 돌아올 수 있게
+    const goDest = this.linkService.goToDestination.bind(this.linkService);
+    this.linkService.goToDestination = (dest) => { this.rememberSpot(); return goDest(dest); };
+    this.eventBus.on("pagesinit", () => {
+      if (this.restore) {
+        this.viewer.currentScaleValue = this.restore.scale;
+        this.container.scrollTop = this.restore.top;
+        this.restore = null;
+      } else {
+        this.viewer.currentScaleValue = "page-width";
+        // 1.26.9: 다시 열면 지난번에 보던 쪽으로(사용자 요청). 처음 한 번만
+        if (!this.resumed) {
+          this.resumed = true;
+          const last = lastPageOf(this.doc.path);
+          if (last > 0 && this.pdf && last < this.pdf.numPages && !this.doc.jump) setTimeout(() => { this.viewer.currentPageNumber = last + 1; }, 0);
+        }
+      }
+    });
+    this.eventBus.on("pagerendered", ({ pageNumber }) => {
+      this.drawPage(pageNumber - 1);
+      this.drawLinks(pageNumber - 1);
+      this.scheduleRelayout();
+    });
+    this.eventBus.on("pagechanging", (e) => { if (e?.pageNumber && this.resumed) rememberLastPage(this.doc.path, e.pageNumber - 1); this.updateTitle(); this.sidebar.currentChanged(); if (e?.pageNumber) (this.visitedPages ??= new Set()).add(e.pageNumber - 1); });
+    this.eventBus.on("scalechanging", () => { this.boxWidth = this.container.clientWidth; this.ruler.render(); this.scheduleRelayout(); });
+    this.container.addEventListener("scroll", () => this.scheduleRelayout(true), { passive: true });
+    this.container.addEventListener("mousedown", (e) => { this.downPoint = [e.clientX, e.clientY]; });
+    this.container.addEventListener("mouseup", (e) => this.onMouseUp(e));
+    this.container.addEventListener("mousedown", () => this.hideBar());
+    // S펜 옆 단추는 오른쪽 클릭으로도 와서 메뉴(막대)가 떴다: 펜을 막 쓴 뒤의 오른쪽 클릭은 무시한다(지우개로 쓴다)
+    this.container.addEventListener("contextmenu", (e) => {
+      if (this.touchMode && performance.now() - (this.lastPenAt || 0) < 1500) { e.preventDefault(); return; }
+      this.onContextMenu(e);
+    });
+    document.addEventListener("selectionchange", () => {
+      const info = this.selectionInfo();
+      if (info) this.lastPicked = { text: info.text, page: info.parts[0].page };
+    });
+    this.container.addEventListener("mousedown", () => { this.lastPicked = null; });
+    // 메모 쪽지(와 그림)는 눌러 끌면 옮겨진다. 글자 선택보다 먼저 받는다.
+    this.container.addEventListener("mousedown", (e) => {
+      if (e.button === 0 && this.tool !== "pen" && this.beginMarkDrag(e)) e.stopImmediatePropagation();
+    }, true);
+  }
+
+  /** 메모 쪽지를 끌어 옮긴다(놓을 때 실행 취소 한 번). 잡히지 않으면 false. */
+  beginMarkDrag(e) {
+    const hit = this.hitTest(e.clientX, e.clientY);
+    if (hit?.kind === "textbox" && this.tool !== "note") return beginTextBoxDrag(this, e, hit);
+    if (hit && PICTURE.has(hit.kind) && this.tool !== "note") return this.beginPictureDrag(e, hit);
+    if (!hit || hit.kind !== "note" || !hit.point) return false;
+    e.preventDefault();
+    // 잡은 자리와 쪽지 가운데의 거리(화면 점)를 지켜 끈다. 다른 쪽 위로 끌면 그 쪽으로 옮긴다
+    // (1.21.28, 사용자 “2쪽 메모를 1쪽으로 옮기면 아이콘이 안 보인다”: 전에는 원래 쪽 밖 좌표가 되어 가려졌다)
+    const c0 = this.pdfToClient(hit.page, hit.point[0], hit.point[1]);
+    const grab = c0 ? [c0[0] - e.clientX, c0[1] - e.clientY] : [0, 0];
+    const before = this.snapshot();
+    let moved = false;
+    const move = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
+      if (!moved) { moved = true; this.hideBar(); }
+      const tx = ev.clientX + grab[0], ty = ev.clientY + grab[1];
+      const page = this.pageAt(tx, ty, true);
+      if (page < 0) return;
+      const [px, py] = this.clientToPdf(page, tx, ty);
+      // 쪽 안에 머물게 한다(아이콘 반 너비만큼 안쪽)
+      const view = this.pageView(page)?.pdfPage?.view ?? [0, 0, 612, 792];
+      const pt = [Math.min(Math.max(px, Math.min(view[0], view[2]) + 11), Math.max(view[0], view[2]) - 11),
+        Math.min(Math.max(py, Math.min(view[1], view[3]) + 11), Math.max(view[1], view[3]) - 11)];
+      const old = hit.page;
+      hit.page = page;
+      hit.point = pt;
+      if (old !== page) this.drawPage(old);
+      this.drawPage(page);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      if (moved) {
+        this.undoStack.push(before);
+        this.redoStack = [];
+        this.changed();
+      }
+      if (this.tool === "note") this.setTool("select");
+      this.selectMark(hit.id);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return true;
+  }
+
+  /** 그림: 끌면 옮기고, 이미 고른 그림의 모서리를 끌면 가로세로 비율을 지켜 크기를 바꾼다 */
+  beginPictureDrag(e, hit) {
+    e.preventDefault();
+    const page = hit.page;
+    const start = this.clientToPdf(page, e.clientX, e.clientY);
+    const [x1, y1, x2, y2] = hit.rect;
+    const orig = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+    let anchor = null;
+    if (this.selectedId === hit.id) {
+      // 모서리를 잡는 넓이: 손가락은 마우스보다 넓게(2026-11-03 사용자 신고 “그림 크기가 안 줄고 안 커짐”)
+      const tol = (this.touchMode ? 28 : 10) / (this.viewer.currentScale || 1);
+      const corners = [[orig[0], orig[1], orig[2], orig[3]], [orig[2], orig[1], orig[0], orig[3]], [orig[0], orig[3], orig[2], orig[1]], [orig[2], orig[3], orig[0], orig[1]]];
+      const c = corners.find(([cx, cy]) => Math.hypot(cx - start[0], cy - start[1]) < tol);
+      if (c) anchor = [c[2], c[3]];
+    }
+    const before = this.snapshot();
+    const aspect = (orig[3] - orig[1]) / Math.max(orig[2] - orig[0], 1);
+    let moved = false;
+    this.selectedId = hit.id;
+    const move = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
+      if (!moved) { moved = true; this.hideBar(); }
+      const p = this.clientToPdf(page, ev.clientX, ev.clientY);
+      if (anchor) {
+        const w = Math.max(16, Math.abs(p[0] - anchor[0]), Math.abs(p[1] - anchor[1]) / Math.max(aspect, 0.01));
+        const h = w * aspect;
+        const nx = p[0] < anchor[0] ? anchor[0] - w : anchor[0];
+        const ny = p[1] < anchor[1] ? anchor[1] - h : anchor[1];
+        hit.rect = [nx, ny, nx + w, ny + h];
+      } else {
+        const dx = p[0] - start[0], dy = p[1] - start[1];
+        hit.rect = [orig[0] + dx, orig[1] + dy, orig[2] + dx, orig[3] + dy];
+      }
+      this.drawPage(page);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      if (moved) {
+        this.undoStack.push(before);
+        this.redoStack = [];
+        this.changed();
+      }
+      this.selectMark(hit.id);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return true;
+  }
+
+  /** 그림을 지금 보는 쪽 가운데(또는 놓은 자리)에 넣고 고른다 */
+  async insertPicture(src, { signature = false, page = null, at = null } = {}) {
+    let pic;
+    try { pic = await preparePicture(src, { forcePNG: signature }); } catch (err) { this.toast(err.message); return null; }
+    const index = page ?? (this.viewer.currentPageNumber ?? 1) - 1;
+    const vp = this.baseViewport(index);
+    if (!vp) return null;
+    const [px1, py1, px2, py2] = this.pageView(index).pdfPage.view;
+    const size = initialSize(pic, signature, px2 - px1, py2 - py1);
+    let center = at;
+    if (!center) {
+      // 화면에 보이는 쪽 부분의 가운데
+      const pr = this.pageView(index).div.getBoundingClientRect(), cr = this.container.getBoundingClientRect();
+      const vx = (Math.max(pr.left, cr.left) + Math.min(pr.right, cr.right)) / 2;
+      const vy = (Math.max(pr.top, cr.top) + Math.min(pr.bottom, cr.bottom)) / 2;
+      center = this.clientToPdf(index, vx, vy);
+    }
+    const m = this.addMark({
+      id: uuid(), kind: signature ? "signature" : "image", color: [0, 0, 0], text: null, memo: "", lookup: null, ai: null,
+      parts: [], paths: [], width: 2, page: index, point: null, image: pic.dataURL,
+      rect: [center[0] - size.w / 2, center[1] - size.h / 2, center[0] + size.w / 2, center[1] + size.h / 2],
+    });
+    if (this.tool === "pen" || this.tool === "note") this.setTool("select");
+    this.selectMark(m.id);
+    return m;
+  }
+
+  async chooseImage() {
+    const url = await window.yeobaek.pictures.choose();
+    if (url) await this.insertPicture(url);
+  }
+
+  insertSignature(dataURL) {
+    return this.insertPicture(dataURL, { signature: true });
+  }
+
+  bindPictureDrops() {
+    const stage = this.container;
+    const imageFile = (dt) => [...(dt?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    stage.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.items ?? [])].some((i) => i.type.startsWith("image/"))) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } });
+    stage.addEventListener("drop", async (e) => {
+      const file = imageFile(e.dataTransfer);
+      if (!file) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const page = this.pageAt(e.clientX, e.clientY, true);
+      const url = await readAsDataURL(file);
+      await this.insertPicture(url, { page, at: page >= 0 ? this.clientToPdf(page, e.clientX, e.clientY) : null });
+    });
+    document.addEventListener("paste", async (e) => {
+      const t = e.target;
+      if (t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement || t?.isContentEditable) return;
+      const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith("image/"));
+      const file = item?.getAsFile();
+      if (!file) return;
+      e.preventDefault();
+      await this.insertPicture(await readAsDataURL(file));
+    });
+  }
+
+  /** 지금 고른 글: 문서에서 드래그한 글(입력 칸으로 옮겨 가도 기억), 없으면 고른 표시의 글 */
+  pickedText() {
+    const info = this.selectionInfo();
+    if (info) {
+      const c = this.screenCache;
+      const text = c && c.layer === info.text && c.page === info.parts[0].page ? c.text : info.text;
+      return { text, page: info.parts[0].page };
+    }
+    if (this.lastPicked) return this.lastPicked;
+    const m = this.selectedId ? this.mark(this.selectedId) : null;
+    if (m?.text) return { text: m.text, page: PAGED.has(m.kind) ? m.page : m.parts[0]?.page ?? 0 };
+    return null;
+  }
+
+  async loadPdf(bytes, keepPosition = false) {
+    if (keepPosition) this.restore = { scale: this.viewer.currentScaleValue, top: this.container.scrollTop };
+    // fontExtraProperties: 글꼴 실제 이름(번역에서 다른 프로그램의 글자 인식 층을 알아보는 데 쓴다, 1.21.21)
+    const task = pdfjsLib.getDocument({ data: bytes.slice(0), ...PDF_RESOURCES, fontExtraProperties: true });
+    const pdf = await task.promise;
+    const old = this.pdf;
+    this.pdf = pdf;
+    this.textCache.clear();
+    this.readCache?.clear();
+    this.erasableCache?.clear();
+    this.viewer.setDocument(pdf);
+    this.linkService.setDocument(pdf, null);
+    if (old) old.loadingTask.destroy();
+    await this.sidebar.documentChanged();
+    this.rail.render();
+    // 새 노트(2026-11-03): Folane 노트면 마지막 쪽 아래에 ‘쪽 더하기’ 단추. 노트는 글자 없는 종이라 스캔 PDF로 보지 않는다
+    const md = await pdf.getMetadata().catch(() => null);
+    // 1.22: Folane 번역본이면 원문·번역 문단 짝(고른 글 막대의 ‘원문 보기’)
+    this.closeSourceCard?.();
+    this.sourceCardPlace = null;
+    this.trMap = await loadTrMap(pdf);
+    // 1.22.1: 옛 번역본(짝 첨부 없음). 전에 원서로 다시 만든 짝은 정보 칸 YBTrMap에 있고, 없으면 원서 이름(YBTranslatedFrom)으로 나중에 만든다
+    this.trOld = null;
+    if (!this.trMap) {
+      const c = md?.info?.Custom;
+      const get = (k) => (c instanceof Map ? c.get(k) : c?.[k]);
+      const saved = get("YBTrMap");
+      if (typeof saved === "string") this.trMap = parseTrMap(saved);
+      if (!this.trMap && get("YBTranslatedFrom")) this.trOld = { name: String(get("YBTranslatedFrom")), to: String(get("YBTranslatedTo") || "ko"), pages: get("YBTranslatedPages") || null };
+    }
+    const note = /^Folane 노트: /.test(md?.info?.Subject || "");
+    this.setNoteMode(note);
+    if (note) { this.scanned = []; this.ocrState = "none"; this.renderBanner(); } else this.detectScanned();
+  }
+
+  setNoteMode(on) {
+    this.isNote = on;
+    if (!on) { this.noteAddRow?.remove(); return; }
+    if (!this.noteAddRow) {
+      this.noteAddRow = el("div.note-add-row", {},
+        el("button.btn", { type: "button", onclick: () => this.addNotePage() }, iconEl("add"), "쪽 더하기"));
+    }
+    this.container.append(this.noteAddRow);
+  }
+
+  /** 노트(또는 PDF) 끝에 같은 종이 한 쪽을 더한다. 되돌리기는 지우개처럼 원본 맞바꾸기 */
+  async addNotePage() {
+    if (!this.pdf || !window.yeobaek.appendPages || this.addingPage) return;
+    this.addingPage = true;
+    try {
+      const r = await window.yeobaek.appendPages(1);
+      if (!r?.ok) { this.toast(r?.error || "쪽을 더하지 못했습니다"); return; }
+      this.undoStack.push({ base: r.token });
+      this.redoStack = [];
+      await this.loadPdf(r.bytes, true);
+      this.changed();
+      setTimeout(() => this.goToPage(this.pdf.numPages - 1), 250);
+    } finally {
+      this.addingPage = false;
+    }
+  }
+
+  pageView(index) {
+    return this.viewer.getPageView(index);
+  }
+
+  /** 화면 1배율·회전 반영 뷰포트 (SVG viewBox와 같은 단위) */
+  baseViewport(index) {
+    const pv = this.pageView(index);
+    if (!pv?.pdfPage) return null;
+    return pv.pdfPage.getViewport({ scale: 1, rotation: pv.viewport.rotation });
+  }
+
+  /** 화면 좌표(client)가 어느 쪽 위인지. 없으면 -1. nearest면 가장 가까운 쪽 */
+  pageAt(x, y, nearest = false) {
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < (this.pdf?.numPages ?? 0); i++) {
+      const div = this.pageView(i)?.div;
+      if (!div) continue;
+      const r = div.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i;
+      if (nearest) {
+        const d = Math.max(r.top - y, 0, y - r.bottom) + Math.max(r.left - x, 0, x - r.right);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+    }
+    return best;
+  }
+
+  clientToPdf(index, x, y) {
+    const pv = this.pageView(index);
+    const vp = this.baseViewport(index);
+    const r = pv.div.getBoundingClientRect();
+    const sx = vp.width / r.width, sy = vp.height / r.height;
+    return vp.convertToPdfPoint((x - r.left) * sx, (y - r.top) * sy);
+  }
+
+  pdfToClient(index, x, y) {
+    const pv = this.pageView(index);
+    const vp = this.baseViewport(index);
+    if (!pv?.div || !vp) return null;
+    const r = pv.div.getBoundingClientRect();
+    const [vx, vy] = vp.convertToViewportPoint(x, y);
+    return [r.left + vx * (r.width / vp.width), r.top + vy * (r.height / vp.height)];
+  }
+
+  /** PDF 사각형 → 화면(client) 사각형 */
+  pdfRectToClient(index, rect) {
+    const a = this.pdfToClient(index, rect[0], rect[1]);
+    const b = this.pdfToClient(index, rect[2], rect[3]);
+    if (!a || !b) return null;
+    return { left: Math.min(a[0], b[0]), top: Math.min(a[1], b[1]), right: Math.max(a[0], b[0]), bottom: Math.max(a[1], b[1]) };
+  }
+
+  clientRectToPdf(index, r) {
+    const a = this.clientToPdf(index, r.left, r.top);
+    const b = this.clientToPdf(index, r.right, r.bottom);
+    return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  }
+
+  zoom(factor) {
+    this.viewer.currentScale = Math.max(0.25, Math.min(6, this.viewer.currentScale * factor));
+  }
+
+  // Ctrl(맥 키보드면 ⌘)+휠로 확대·축소(1.21.2). 트랙패드 오므리기도 크롬에서는 Ctrl 휠로 온다.
+  // 휠 한 번에 여러 번 오니 한 그림마다 모아서 한 번만 바꾸고, 커서 아래 글자가 그 자리에 남게 한다.
+  bindWheelZoom() {
+    let pending = 1, at = null, frame = 0;
+    this.stage.addEventListener("wheel", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || !this.viewer.pdfDocument) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      pending *= Math.exp(-Math.max(-100, Math.min(100, dy)) * 0.001); // 휠 한 칸(100) ≈ 10%, 맥과 같게
+      at = [e.clientX, e.clientY];
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const c = this.container, r = c.getBoundingClientRect();
+        const midX = at[0] - r.left, midY = at[1] - r.top;
+        const x = c.scrollLeft + midX, y = c.scrollTop + midY;
+        const before = this.viewer.currentScale;
+        this.zoom(pending);
+        pending = 1;
+        const real = this.viewer.currentScale / before;
+        if (real !== 1) { c.scrollLeft = x * real - midX; c.scrollTop = y * real - midY; }
+      });
+    }, { capture: true, passive: false });
+  }
+
+  refitToBox() {
+    clearTimeout(this.refitTimer);
+    this.refitTimer = setTimeout(() => {
+      const w = this.container.clientWidth;
+      if (!w || !this.viewer || !this.pdf) return;
+      // 배율을 마지막으로 정할 때의 폭(scalechanging에서 적어 둔다)과 비교한다
+      if (!this.boxWidth || Math.abs(w - this.boxWidth) < 2) return;
+      this.boxWidth = w;
+      const s = this.viewer.currentScaleValue;
+      // pdf.js가 보던 자리(쪽 안 위치까지)를 지켜 다시 그린다
+      if (s === "page-width" || s === "page-fit" || s === "auto") this.viewer.currentScaleValue = s;
+      this.scheduleRelayout();
+    }, 120);
+  }
+
+  fitWidth() {
+    this.viewer.currentScaleValue = "page-width";
+  }
+
+  /**
+   * scrollOnly: 넘기기만 했을 때는 메모 카드를 다시 만들지 않고 자리만 옮긴다(보이는 카드가 바뀔 때만 다시 만든다).
+   * 넘길 때마다 모든 카드의 아이콘·글·AI 답을 다시 그려, 구형 갤럭시 탭·느린 아이패드에서 넘기기가 버벅였다(2026-11-08)
+   */
+  scheduleRelayout(scrollOnly = false) {
+    if (!scrollOnly) this.pendingFull = true;
+    if (this.pendingFrame) return;
+    this.pendingFrame = requestAnimationFrame(() => {
+      this.pendingFrame = 0;
+      const full = this.pendingFull;
+      this.pendingFull = false;
+      this.relayout(!full);
+    });
+  }
+
+  relayout(scrollOnly = false) {
+    if (scrollOnly) this.rail.scrolled(); else this.rail.render();
+    this.positionBar();
+    positionTextEdit(this);
+    this.updateTitle();
+  }
+
+  visiblePages() {
+    const out = [];
+    const cr = this.container.getBoundingClientRect();
+    // 지금 쪽에서 위아래로 화면을 벗어날 때까지만 잰다(쪽이 수백 개인 책에서 넘길 때마다 모든 쪽 자리를 재지 않게, 2026-11-08)
+    const n = this.pdf?.numPages ?? 0;
+    const cur = Math.min(Math.max(0, (this.viewer?.currentPageNumber ?? 1) - 1), Math.max(0, n - 1));
+    const seen = (i) => {
+      const div = this.pageView(i)?.div;
+      if (!div) return null;
+      const r = div.getBoundingClientRect();
+      return { above: r.bottom <= cr.top - 200, below: r.top >= cr.bottom + 200 };
+    };
+    // 두 쪽씩 볼 때 옆 쪽이 같은 줄에 있으니 두 쪽 더 넘겨 본 뒤 멈춘다
+    for (let i = cur, miss = 0; i >= 0 && miss < 3; i--) { const v = seen(i); if (!v) continue; if (v.above) miss++; else if (!v.below) { out.push(i); miss = 0; } }
+    for (let i = cur + 1, miss = 0; i < n && miss < 3; i++) { const v = seen(i); if (!v) continue; if (v.below) miss++; else if (!v.above) { out.push(i); miss = 0; } }
+    return out.sort((a, b) => a - b);
+  }
+
+  // ---------- 표시 그리기 ----------
+
+  marksOnPage(index) {
+    return this.marks.filter((m) => PAGED.has(m.kind) ? m.page === index : m.parts.some((p) => p.page === index));
+  }
+
+  drawPage(index) {
+    const pv = this.pageView(index);
+    const vp = this.baseViewport(index);
+    if (!pv?.div || !vp) return;
+    let overlay = pv.div.querySelector(":scope > .yb-overlay");
+    if (!overlay) {
+      overlay = el("div.yb-overlay");
+      pv.div.append(overlay);
+    }
+    overlay.replaceChildren(this.buildOverlay(index, vp));
+  }
+
+  /** 한 쪽의 표시를 SVG로 그린다. print면 고른 표시 테두리·그리는 중인 선은 빼고 그림 크기를 정해 둔다(인쇄용). */
+  buildOverlay(index, vp, print = false) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${vp.width} ${vp.height}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+    if (print) {
+      svg.setAttribute("xmlns", ns);
+      svg.setAttribute("width", String(vp.width));
+      svg.setAttribute("height", String(vp.height));
+    }
+    const add = (tag, attrs) => {
+      const node = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      svg.append(node);
+      return node;
+    };
+    const rectOf = (r) => {
+      const [x1, y1, x2, y2] = viewportRect(vp, r);
+      return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+    };
+    for (const m of this.marksOnPage(index).filter((x) => this.isShown(x))) {
+      const color = css(m.color);
+      if (PICTURE.has(m.kind)) {
+        if (m.image && m.rect) {
+          const b = rectOf(m.rect);
+          add("image", { href: m.image, x: b.x, y: b.y, width: b.w, height: b.h, preserveAspectRatio: "none" });
+          if (m.id === this.selectedId && !print) {
+            add("rect", { x: b.x, y: b.y, width: b.w, height: b.h, class: "pic-frame" });
+            for (const [cx, cy] of [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]) {
+              add("rect", { x: cx - 4.5, y: cy - 4.5, width: 9, height: 9, rx: 2, class: "pic-handle" });
+            }
+          }
+        }
+        continue;
+      }
+      if (m.kind === "textbox") {
+        // 글상자(1.11): 쪽 위 글. 고치는 동안은 편집 칸이 그 자리에 있으니 감춘다
+        if (m.rect && m.id !== this.textEdit?.id) drawTextBox(add, m, rectOf(m.rect));
+      } else if (m.kind === "ink") {
+        for (const pts of m.paths) inkPath(add, vp, pts, m.width || 2, color);
+      } else if (m.kind === "note" && m.point) {
+        const [x, y] = vp.convertToViewportPoint(m.point[0], m.point[1]);
+        const g = add("g", { transform: `translate(${x - 11} ${y - 11})`, class: "yb-note-icon" });
+        const bubble = document.createElementNS(ns, "path");
+        bubble.setAttribute("d", "M3 2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z");
+        bubble.setAttribute("fill", color);
+        bubble.setAttribute("stroke", "rgba(0,0,0,0.35)");
+        bubble.setAttribute("stroke-width", "0.8");
+        g.append(bubble);
+        for (const ly of [6.5, 10]) {
+          const line = document.createElementNS(ns, "path");
+          line.setAttribute("d", `M5 ${ly}h12`);
+          line.setAttribute("stroke", "rgba(255,255,255,0.85)");
+          line.setAttribute("stroke-width", "1.4");
+          line.setAttribute("stroke-linecap", "round");
+          g.append(line);
+        }
+      } else {
+        for (const part of m.parts.filter((p) => p.page === index)) {
+          for (const r of part.rects) {
+            const b = rectOf(r);
+            if (m.kind === "highlight") add("rect", { x: b.x, y: b.y, width: b.w, height: b.h, fill: color, class: "hl", rx: 1 });
+            else if (m.kind === "underline") add("rect", { x: b.x, y: b.y + b.h - Math.max(1, b.h * 0.07), width: b.w, height: Math.max(1, b.h * 0.07), fill: color });
+            else add("rect", { x: b.x, y: b.y + b.h * 0.48, width: b.w, height: Math.max(1, b.h * 0.07), fill: color });
+          }
+        }
+      }
+      if (m.id === this.selectedId && !print) {
+        const box = this.markBox(m, index);
+        if (box) {
+          const b = rectOf(box);
+          add("rect", { x: b.x - 3, y: b.y - 3, width: b.w + 6, height: b.h + 6, rx: 4, class: "sel-mark" });
+        }
+      }
+    }
+    // 지우개: 지울 것을 빨간 테두리로(끄는 동안 모은 것은 진하게)
+    if (!print && this.tool === "eraser") {
+      const outline = (t, pending) => {
+        let box = null;
+        if (t.type === "mark") { const m = this.mark(t.id); box = m ? this.markBox(m, index) : null; }
+        else if (t.page === index) box = t.rect;
+        if (!box) return;
+        const b = rectOf(box);
+        add("rect", { x: b.x - 2, y: b.y - 2, width: Math.max(b.w, 4) + 4, height: Math.max(b.h, 4) + 4, class: pending ? "eraser-pending" : "eraser-hover" });
+      };
+      for (const t of this.erasing?.targets ?? []) outline(t, true);
+      if (this.eraserHover && !(this.erasing?.targets ?? []).some((o) => this.sameTarget(o, this.eraserHover))) outline(this.eraserHover, false);
+    }
+    if (this.preview && this.preview.page === index && !print && !this.preview.live) {
+      const pts = this.preview.points;
+      const d = pts.map((p, i) => {
+        const [x, y] = vp.convertToViewportPoint(p[0], p[1]);
+        return `${i ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`;
+      }).join(" ");
+      if (this.preview.glow) add("path", { d, fill: "none", stroke: css(this.penColor(), 0.25), "stroke-width": this.penWidth + 6, "stroke-linecap": "round" });
+      inkPath(add, vp, pts, this.penWidth, css(this.penColor()));
+    }
+    return svg;
+  }
+
+  // ---------- 인쇄 ----------
+
+  /** 쪽마다 PDF를 그리고 그 위에 표시·메모 쪽지·그림을 얹은 그림을 만들어 윈도우 인쇄 창으로 보낸다 */
+  async printDocument() {
+    if (!this.pdf || this.printing) return;
+    if (window.yeobaek.printPdf) {
+      this.printing = true;
+      try { await window.yeobaek.printPdf(this.marks.map((m) => ({ ...m })), this.doc.name); } finally { this.printing = false; }
+      return;
+    }
+    this.printing = true;
+    const status = el("div.toast.flyout", { text: "인쇄할 쪽을 준비하는 중…" });
+    this.stage.append(status);
+    try {
+      const pages = [];
+      for (let i = 0; i < this.pdf.numPages; i++) {
+        status.textContent = `인쇄할 쪽을 준비하는 중… ${i + 1}/${this.pdf.numPages}`;
+        const page = await this.pdf.getPage(i + 1);
+        const vp1 = page.getViewport({ scale: 1 });
+        const vp = page.getViewport({ scale: 2 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(vp.width);
+        canvas.height = Math.ceil(vp.height);
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+        if (this.marksOnPage(i).length) {
+          const svg = new XMLSerializer().serializeToString(this.buildOverlay(i, vp1, true));
+          const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+          try {
+            const img = await new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = reject; im.src = url; });
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+        pages.push({ data: canvas.toDataURL("image/jpeg", 0.92), w: vp1.width, h: vp1.height });
+      }
+      status.textContent = "인쇄 창을 여는 중…";
+      const r = await window.yeobaek.printPages(pages, this.doc.name);
+      if (r && r.ok === false && r.error && r.error !== "cancelled") this.toast(`인쇄하지 못했습니다: ${r.error}`);
+      return r;
+    } catch (err) {
+      this.toast(`인쇄하지 못했습니다: ${err.message ?? err}`);
+      return { ok: false, error: String(err) };
+    } finally {
+      status.remove();
+      this.printing = false;
+    }
+  }
+
+  drawAll() {
+    for (let i = 0; i < (this.pdf?.numPages ?? 0); i++) {
+      if (this.pageView(i)?.div?.querySelector(".canvasWrapper")) this.drawPage(i);
+    }
+  }
+
+  async drawLinks(index) {
+    const pv = this.pageView(index);
+    const vp = this.baseViewport(index);
+    if (!pv?.div || !vp || pv.div.querySelector(":scope > .yb-links")) return;
+    const layer = el("div.yb-links");
+    pv.div.append(layer);
+    let annotations = [];
+    try { annotations = await pv.pdfPage.getAnnotations({ intent: "display" }); } catch { return; }
+    for (const a of annotations) {
+      if (a.subtype !== "Link" || (!a.url && !a.dest)) continue;
+      const [x1, y1, x2, y2] = viewportRect(vp, a.rect);
+      const left = Math.min(x1, x2) / vp.width * 100, top = Math.min(y1, y2) / vp.height * 100;
+      const link = el("a", {
+        title: a.url || "문서 안 이동",
+        style: { left: `${left}%`, top: `${top}%`, width: `${Math.abs(x2 - x1) / vp.width * 100}%`, height: `${Math.abs(y2 - y1) / vp.height * 100}%` },
+        onclick: (e) => {
+          e.preventDefault();
+          if (a.url) window.yeobaek.openExternal(a.url);
+          else this.linkService.goToDestination(a.dest);
+        },
+      });
+      layer.append(link);
+    }
+  }
+
+  markBox(m, index) {
+    if (m.kind === "ink") {
+      const all = m.paths.flat();
+      if (!all.length) return null;
+      const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+      const pad = (m.width || 2) + 1;
+      return [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+    }
+    if (m.kind === "note") return m.point ? [m.point[0] - 11, m.point[1] - 11, m.point[0] + 11, m.point[1] + 11] : null;
+    if (PICTURE.has(m.kind) || m.kind === "textbox") return m.rect ?? null;
+    const rects = m.parts.filter((p) => index === undefined || p.page === index).flatMap((p) => p.rects);
+    if (!rects.length) return null;
+    return [Math.min(...rects.map((r) => r[0])), Math.min(...rects.map((r) => r[1])), Math.max(...rects.map((r) => r[2])), Math.max(...rects.map((r) => r[3]))];
+  }
+
+  /** 카드·막대 위치에 쓰는 표시의 화면 사각형 */
+  markClientRect(m) {
+    const page = PAGED.has(m.kind) ? m.page : m.parts[0]?.page;
+    if (page === undefined) return null;
+    const box = this.markBox(m, page);
+    return box ? this.pdfRectToClient(page, box) : null;
+  }
+
+  // ---------- 바꾸기 (모두 실행 취소 가능) ----------
+
+  snapshot() {
+    return JSON.stringify(this.marks);
+  }
+
+  change(fn, page = null) {
+    this.undoStack.push(this.snapshot());
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    this.redoStack = [];
+    fn();
+    if (page == null) { this.changed(); return; }
+    // 펜 한 획(1.21.21, 사용자 “갤럭시 탭에서 글씨 쓸 때 버벅임”): 그 쪽만 바로 다시 그리고, 메모 칸·사이드바·저장은
+    // 손을 멈춘 뒤(0.7초) 한 번에. 전에는 획마다 모든 쪽·메모 칸·쪽 그림을 다시 만들어 다음 획이 늦게 시작됐다
+    this.drawPage(page);
+    this.status = "편집됨";
+    clearTimeout(this.lightTimer);
+    this.lightTimer = setTimeout(() => { this.lightTimer = 0; this.rail.render(); this.sidebar.marksChanged(); this.updateTitle(); this.save(); }, 700);
+  }
+
+  changed() {
+    this.drawAll();
+    this.rail.render();
+    this.sidebar.marksChanged();
+    this.status = "편집됨";
+    this.updateTitle();
+    this.save();
+  }
+
+  undo() {
+    if (!this.undoStack.length) return;
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (typeof top === "object" && top?.base != null) {
+      this.undoStack.pop();
+      this.redoStack.push(top);
+      return this.swapBase(top.base);
+    }
+    this.redoStack.push(this.snapshot());
+    this.marks = JSON.parse(this.undoStack.pop());
+    this.memoSession = null;
+    this.changed();
+  }
+
+  redo() {
+    if (!this.redoStack.length) return;
+    const top = this.redoStack[this.redoStack.length - 1];
+    if (typeof top === "object" && top?.base != null) {
+      this.redoStack.pop();
+      this.undoStack.push(top);
+      return this.swapBase(top.base);
+    }
+    this.undoStack.push(this.snapshot());
+    this.marks = JSON.parse(this.redoStack.pop());
+    this.changed();
+  }
+
+  mark(id) {
+    return this.marks.find((m) => m.id === id);
+  }
+
+  addMark(mark, { light = false } = {}) {
+    // 숨긴 종류를 새로 그으면 그 종류는 다시 보인다(그리자마자 사라지지 않게)
+    const key = hideKey(mark.kind);
+    if (this.hidden.has(key)) { this.hidden.delete(key); this.applyHidden(false); light = false; }
+    this.change(() => this.marks.push(mark), light ? mark.page : null);
+    return mark;
+  }
+
+  applyMarkup(kind, sel, colorKey) {
+    const c = colorByKey(colorKey ?? this.colorKey);
+    return this.addMark({
+      id: uuid(), kind, color: colorFor(kind, c), text: termText(sel.text), memo: "", lookup: null,
+      parts: sel.parts, paths: [], width: 2, page: sel.parts[0].page, point: null,
+    });
+  }
+
+  remove(id) {
+    this.removeMarks([id]);
+  }
+
+  /** 여러 표시를 지운다(넣기 메뉴의 ‘서명 모두 지우기’ 등). 되돌리기 한 번에 모두 돌아온다. */
+  removeMarks(ids) {
+    const gone = new Set(ids.filter((id) => this.mark(id)));
+    if (!gone.size) return;
+    this.change(() => { this.marks = this.marks.filter((m) => !gone.has(m.id)); });
+    if (gone.has(this.selectedId)) this.selectedId = null;
+    if (gone.has(this.activeId)) this.activeId = null;
+    for (const id of gone) this.lookups.delete(id);
+    this.hideBar();
+  }
+
+  setColor(id, key) {
+    const m = this.mark(id);
+    if (!m) return;
+    const c = colorByKey(key);
+    this.colorKey = key;
+    saveSetting("color", key);
+    this.change(() => { m.color = colorFor(m.kind, c); });
+    this.refreshChrome();
+  }
+
+  addNote(index, point) {
+    const m = this.addMark({
+      id: uuid(), kind: "note", color: colorByKey(this.colorKey).base, text: null, memo: "", lookup: null,
+      parts: [], paths: [], width: 2, page: index, point,
+    });
+    this.setMargin(true);
+    this.activeId = m.id;
+    this.rail.render();
+    this.rail.focus(m.id);
+    this.setTool("select");
+  }
+
+  beginMemo(id) {
+    this.setMargin(true);
+    this.activeId = id;
+    this.rail.render();
+    this.rail.focus(id);
+  }
+
+  memoStarted(id) {
+    if (this.memoSession === id) return;
+    this.memoSession = id;
+    this.undoStack.push(this.snapshot());
+    this.redoStack = [];
+    this.activeId = id;
+  }
+
+  memoChanged(id, value) {
+    const m = this.mark(id);
+    if (!m) return;
+    m.memo = value;
+    this.status = "편집됨";
+    this.updateTitle();
+    this.save();
+    this.sidebar.marksChanged();
+  }
+
+  memoEnded(id) {
+    if (this.memoSession === id) this.memoSession = null;
+    if (this.activeId === id) this.activeId = null;
+    const m = this.mark(id);
+    // 녹음만 있는 메모(1.14)나 녹음·받아쓰는 중인 메모는 글이 비어도 지우지 않는다(코덱스 검수)
+    if (m && m.kind === "note" && !m.memo.trim() && !m.voice && !this.voiceBusy?.has(id)) this.remove(id);
+    else this.rail.render();
+  }
+
+  // ---------- AI 설명 ----------
+
+  /** 고른 말 둘레의 본문(앞뒤 radius자). AI에게 문맥으로 준다. */
+  contextAround(m, radius = 900) {
+    const page = PAGED.has(m.kind) ? m.page : m.parts[0]?.page;
+    const flat = cleanText(this.pageTextNow(page));
+    if (!flat || !m.text) return flat.slice(0, radius * 2);
+    const hit = findTerm(flat, m.text) ?? findTerm(flat, m.text.split(" ")[0]);
+    if (!hit) return flat.slice(0, radius * 2);
+    return flat.slice(Math.max(0, hit.at - radius), hit.at + hit.length + radius);
+  }
+
+  /**
+   * 고른 말을 AI에게 처음 묻는다(이미 대화가 있으면 새로 시작).
+   * 뜻은 위키백과 첫머리를 근거로 함께 보낸다. 작은 모델이 문맥 속 일화를 뜻으로 착각하거나 뜻을 지어내는 일을 막는다.
+   */
+  /**
+   * 고른 말을 AI에게 처음 묻는다(이미 대화가 있으면 새로 시작).
+   * 1.21.27(사용자 “밑줄 쳐서 나오는 도구 창에서 AI에게 물어보기를 고르면 메모에 남겨지는데”): 답은 넓은 AI 창에 나오고,
+   * 메모는 접어 두며 대화는 메모에도 남긴다.
+   * 뜻은 위키백과 첫머리를 근거로 함께 보낸다. 작은 모델이 문맥 속 일화를 뜻으로 착각하거나 뜻을 지어내는 일을 막는다.
+   */
+  async aiExplain(id) {
+    const m = this.mark(id);
+    if (!m?.text) return;
+    const page = PAGED.has(m.kind) ? m.page : m.parts[0]?.page ?? m.page;
+    const term = termText(m.text);
+    // 한 문장 넘게 고른 대목은 낱말 풀이가 아니라 대목 풀이(요지·이 글에서·막히는 곳)로 묻는다
+    const kind = isLookupTerm(term) ? "explain" : "passage";
+    this.aiJobs.get(id)?.job?.cancel();
+    this.aiJobs.delete(id);
+    const job = await this.aiPanel.beginMark(id, markQuestion(kind, term), `${(page ?? 0) + 1}쪽에서 고른 글과 앞뒤 문맥`);
+    await this.contextPage(page);
+    if (kind === "passage") {
+      this.aiPanel.runMark(job, { kind: "passage", term, context: this.contextAround(m, 900), title: this.doc.name, messages: [] });
+      return;
+    }
+    const thread = { kind: "explain", term, context: this.contextAround(m), title: this.doc.name, messages: [] };
+    let found = m.lookup;
+    if (!found?.summary) {
+      job.stage = "위키백과에서 뜻을 먼저 찾는 중";
+      const timeout = new Promise((r) => setTimeout(() => r(null), 8000));
+      found = await Promise.race([resolve(term, this.sentenceAround(m)).catch(() => null), timeout]);
+      if (found?.summary && !found.approximate) this.storeLookup(id, found);
+    }
+    const ref = referenceText(found);
+    if (ref) thread.reference = ref;
+    this.aiPanel.runMark(job, thread);
+  }
+
+  aiFollowUp(id, question) {
+    const m = this.mark(id);
+    const q = (question || "").trim();
+    if (!m?.ai || !q || this.aiJobs.get(id)?.job) return;
+    const thread = { ...m.ai, messages: [...m.ai.messages, { role: "user", text: q }] };
+    this.runAI(id, thread, q);
+  }
+
+  /** 메모의 AI 대화를 AI 창으로 옮겨 이어 한다(1.21.26). 메모는 접고, 창에서 이어 물은 답은 메모에도 남긴다 */
+  async aiToPanel(id) {
+    const m = this.mark(id);
+    if (!m?.ai) return;
+    this.aiJobs.get(id)?.job?.cancel();
+    this.aiJobs.delete(id);
+    const question = markQuestion(m.ai.kind, m.ai.term ?? m.text);
+    const page = (PAGED.has(m.kind) ? m.page : m.parts?.[0]?.page) ?? 0;
+    this.rail.toggleCard(id, true);
+    await this.aiPanel.toggle(true);
+    this.aiPanel.openMarkThread({ ...m.ai, question, scope: `${page + 1}쪽에서 고른 글과 앞뒤 문맥 (메모에서 이어 옴)`, markId: id });
+  }
+
+  /** AI 창에서 이어 물은 대화를 그 메모에 다시 적는다(첨부 내용·걸린 시간은 빼고) */
+  syncMarkAI(id, thread) {
+    const m = this.mark(id);
+    if (!m) return;
+    const { question, markId, scope, attachedFiles, attachedText, attachedImages, ...rest } = thread;
+    m.ai = { ...rest, at: new Date().toISOString(), messages: thread.messages.map((x) => ({ role: x.role, text: x.text })) };
+    this.status = "편집됨";
+    this.updateTitle();
+    this.save();
+    this.rail.render();
+    this.sidebar.marksChanged();
+  }
+
+  runAI(id, thread, question) {
+    this.aiJobs.get(id)?.job?.cancel();
+    // 접어 둔 메모에 새로 물으면 답이 보이게 편다
+    this.rail.toggleCard(id, false);
+    const entry = { text: "", question, job: null, kind: thread.kind };
+    this.aiJobs.set(id, entry);
+    this.setMargin(true);
+    this.rail.render();
+    entry.job = startAI(thread, (piece) => {
+      entry.text += piece;
+      this.rail.refreshAI(id);
+    });
+    entry.job.done.then((r) => {
+      if (this.aiJobs.get(id) !== entry) return;
+      if (!r.ok) {
+        Object.assign(entry, { job: null, error: r.error, code: r.code });
+        this.rail.render();
+        return;
+      }
+      this.aiJobs.delete(id);
+      const m = this.mark(id);
+      if (!m) return;
+      const { kind, term, context, reference, title } = thread;
+      m.ai = {
+        kind, term, context, ...(reference ? { reference } : {}), ...(r.value.suggestion ? { suggestion: r.value.suggestion } : {}), title, provider: r.value.provider, model: r.value.model, at: r.value.at,
+        messages: [...thread.messages, { role: "assistant", text: r.value.text }],
+      };
+      this.rail.render();
+      this.sidebar.marksChanged();
+      this.status = "편집됨";
+      this.updateTitle();
+      this.save();
+    });
+  }
+
+  /** 실패한 요청을 다시: 이어 묻던 중이었으면 그 질문으로, 아니면 처음부터 */
+  aiRetry(id) {
+    const entry = this.aiJobs.get(id);
+    const m = this.mark(id);
+    this.aiJobs.delete(id);
+    if (m?.ai && entry?.question) this.aiFollowUp(id, entry.question);
+    else this.aiExplain(id);
+  }
+
+  aiStop(id) {
+    const entry = this.aiJobs.get(id);
+    entry?.job?.cancel();
+    this.aiJobs.delete(id);
+    this.rail.render();
+  }
+
+  aiRemove(id) {
+    const m = this.mark(id);
+    if (!m) return;
+    this.aiStop(id);
+    this.change(() => { m.ai = null; });
+  }
+
+  // ---------- 위키백과 찾아보기 ----------
+
+  sentenceAround(m) {
+    const page = PAGED.has(m.kind) ? m.page : m.parts[0]?.page;
+    const text = this.pageTextNow(page);
+    if (!text || !m.text) return "";
+    const flat = cleanText(text);
+    const hit = findTerm(flat, m.text) ?? findTerm(flat, m.text.split(" ")[0]);
+    if (!hit) return "";
+    const at = hit.at;
+    const start = Math.max(flat.lastIndexOf(".", at) + 1, 0);
+    let end = flat.indexOf(".", at + hit.length);
+    end = end < 0 ? flat.length : end + 1;
+    return flat.slice(start, end).trim().slice(0, 320);
+  }
+
+  async lookup(id, term) {
+    const m = this.mark(id);
+    if (!m) return;
+    const t = term ?? m.text;
+    if (!t) return;
+    // 깨진 문서면 쪽 글자 인식을 시작만 한다(찾아보기는 기다리지 않는다)
+    await this.contextPage(PAGED.has(m.kind) ? m.page : m.parts[0]?.page ?? m.page, false);
+    this.lookups.set(id, { loading: true, term: t });
+    this.setMargin(true);
+    this.rail.render();
+    const result = await resolve(t, this.sentenceAround(m)).catch(() => ({ term: t, candidates: [], approximate: false, canImproveWithTranslation: false, failed: true }));
+    this.storeLookup(id, result);
+  }
+
+  async chooseCandidate(id, title, term) {
+    this.lookups.set(id, { loading: true, term: title });
+    this.rail.render();
+    this.storeLookup(id, await resolveTitle(title, term));
+  }
+
+  storeLookup(id, result) {
+    this.lookups.delete(id);
+    const m = this.mark(id);
+    if (!m) return;
+    m.lookup = result;
+    this.rail.render();
+    this.sidebar.marksChanged();
+    this.status = "편집됨";
+    this.updateTitle();
+    this.save();
+  }
+
+  removeLookup(id) {
+    const m = this.mark(id);
+    if (!m) return;
+    this.change(() => { m.lookup = null; });
+  }
+
+  openLink(url) {
+    window.yeobaek.openWeb(url);
+  }
+
+  // ---------- 글 선택 ----------
+
+  selectionInfo() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const text = cleanText(sel.toString());
+    if (!text) return null;
+    const range = sel.getRangeAt(0);
+    if (!this.container.contains(range.commonAncestorContainer)) return null;
+    const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 2);
+    const byPage = new Map();
+    for (const r of rects) {
+      const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
+      if (page < 0) continue;
+      if (!byPage.has(page)) byPage.set(page, []);
+      byPage.get(page).push(this.clientRectToPdf(page, r));
+    }
+    const parts = [...byPage.entries()].sort((a, b) => a[0] - b[0]).map(([page, list]) => ({ page, rects: mergeLines(list) }));
+    if (!parts.length) return null;
+    return { text, parts };
+  }
+
+  /**
+   * 끌어 고른 글의 처음·끝 글자 챙기기(2026-11-03 사용자 신고 “드래그할 때 앞글자가 인식이 제대로 안 됨”, 모든 기기).
+   * 브라우저는 누른 자리에서 가까운 글자 사이부터 고른다. 그래서 첫 글자의 오른쪽 절반을 누르고 끌면 그 글자가 빠졌다.
+   * 누른 곳·뗀 곳 바로 아래 글자가 고른 범위 바로 바깥에 붙어 있으면 범위에 넣는다(맥판 ReaderPDFView.snapEnds와 같은 규칙)
+   */
+  snapSelection(points) {
+    const sel = window.getSelection();
+    if (!sel?.rangeCount || sel.isCollapsed) return;
+    const range = sel.getRangeAt(0).cloneRange();
+    if (!this.container.contains(range.commonAncestorContainer)) return;
+    // 입력 층이 글자 위를 덮고 있어 ‘이 자리의 글자’를 묻지 못한다. 범위 바로 앞·뒤 글자의 자리를 직접 견준다
+    const walker = (from, back) => {
+      const w = document.createTreeWalker(this.container, NodeFilter.SHOW_TEXT);
+      w.currentNode = from;
+      return back ? w.previousNode() : w.nextNode();
+    };
+    const before = () => {
+      let n = range.startContainer, o = range.startOffset;
+      if (n.nodeType !== Node.TEXT_NODE || o === 0) { n = n.nodeType === Node.TEXT_NODE ? walker(n, true) : walker(n.childNodes[o] ?? n, true); o = n ? n.length : 0; }
+      return n && o > 0 ? { node: n, o: o - 1 } : null;
+    };
+    const hit = (c) => {
+      if (!c || /\s/.test(c.node.data[c.o])) return false;
+      const r = document.createRange();
+      r.setStart(c.node, c.o);
+      r.setEnd(c.node, c.o + 1);
+      const b = r.getBoundingClientRect();
+      return points.some(([x, y]) => x >= b.left - 1 && x <= b.right + 1 && y >= b.top - 1 && y <= b.bottom + 1);
+    };
+    let changed = false;
+    const head = before();
+    if (hit(head)) { range.setStart(head.node, head.o); changed = true; }
+    // 낱말 가운데에서 시작하거나 끝나면 그 낱말을 끝까지 고른다(1.21.22, 사용자 “앞뒤 맥락을 읽어 집어 줘야 하는데 한 칸씩만 붙는다”).
+    // pdf.js는 한 낱말을 조각 여럿으로 나눠 그리기도 해서, 같은 줄의 이웃 조각까지 이어 본다(띄어쓰기·문장 부호에서 멈춘다)
+    const WORD = /[\p{L}\p{N}]/u;
+    const inner = (c) => c === "'" || c === "’" || c === "-" || c === "·";
+    // a가 b 바로 앞(같은 줄, 사이가 거의 붙은) 조각인지: 띄어 쓴 다른 낱말 조각은 잇지 않는다
+    const sameLine = (a, b) => {
+      const ra = a.parentElement?.getBoundingClientRect(), rb = b.parentElement?.getBoundingClientRect();
+      if (!ra || !rb) return false;
+      const h = Math.min(ra.height, rb.height);
+      const [l, r] = ra.left <= rb.left ? [ra, rb] : [rb, ra];
+      return Math.abs(ra.top - rb.top) < Math.max(4, 0.5 * h) && r.left - l.right < 0.25 * h;
+    };
+    const charAt = (n, o) => (n && o >= 0 && o < n.length ? n.data[o] : "");
+    // 앞으로: 시작 글자와 그 앞 글자가 모두 낱말 글자면 낱말 처음까지
+    let n = range.startContainer, o = range.startOffset;
+    if (n.nodeType === Node.TEXT_NODE && WORD.test(charAt(n, o))) {
+      for (let steps = 0; steps < 40; steps++) {
+        if (o > 0) {
+          const c = charAt(n, o - 1);
+          if (WORD.test(c) || (inner(c) && WORD.test(charAt(n, o - 2)))) { o--; continue; }
+          break;
+        }
+        const prev = walker(n, true);
+        if (!prev || !prev.length || !sameLine(prev, n) || !WORD.test(prev.data[prev.length - 1])) break;
+        n = prev; o = prev.length;
+      }
+      if (n !== range.startContainer || o !== range.startOffset) { range.setStart(n, o); changed = true; }
+    }
+    // 끝은 손을 뗀 자리 그대로 둔다(2026-11-08 사용자 “앞글자 보정은 좋은데 뒷글자 보정은 싫음”)
+    if (changed) { sel.removeAllRanges(); sel.addRange(range); }
+  }
+
+  onMouseUp(event) {
+    if (this.tool === "pen" || this.tool === "note") return;
+    setTimeout(() => {
+      // 1.26.12(사용자 “드래그한 만큼만 안 되고 그 뒤까지”, “여백을 눌러도 안 풀림”):
+      // 끝 자리를 짚은 높이의 줄에서 다시 정하고(lib/caret.js), 끌지 않고 쪽 빈 곳을 누르면 고른 글을 푼다
+      if (TEXT_TOOLS_UP.has(this.tool) && this.downPoint && event.button === 0) {
+        const moved = Math.hypot(event.clientX - this.downPoint[0], event.clientY - this.downPoint[1]) > 3;
+        const sel = window.getSelection();
+        if (moved) {
+          const end = caretNear(event.clientX, event.clientY, this.container, this.capture ?? null);
+          const inside = sel?.rangeCount && this.container.contains(sel.anchorNode);
+          const start = inside ? null : caretNear(this.downPoint[0], this.downPoint[1], this.container, null, true);
+          if (end && (inside || start)) {
+            try {
+              if (inside) sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, end.startContainer, end.startOffset);
+              else sel.setBaseAndExtent(start.startContainer, start.startOffset, end.startContainer, end.startOffset);
+            } catch { /* 문서가 바뀌는 중 */ }
+          }
+        } else if (event.detail < 2 && !event.shiftKey && event.target?.closest?.(".page") && sel && !sel.isCollapsed && !this.hitTest(event.clientX, event.clientY)) {
+          sel.removeAllRanges();
+        }
+      }
+      const dragged = !!this.downPoint && Math.hypot(event.clientX - this.downPoint[0], event.clientY - this.downPoint[1]) > 3;
+      if (dragged) this.snapSelection([this.downPoint, [event.clientX, event.clientY]]);
+      const info = this.selectionInfo();
+      if (info) {
+        // 글자 층이 깨진 PDF면 표시의 글을 화면 글자로 고친다(1.19.2)
+        if (this.tool === "highlight") { const m = this.applyMarkup("highlight", info); this.clearSelection(); this.fixMarkText(m.id, info); }
+        else if (this.tool === "underline") { const m = this.applyMarkup("underline", info); this.clearSelection(); this.fixMarkText(m.id, info); }
+        else if (this.tool === "strike") { const m = this.applyMarkup("strike", info); this.clearSelection(); this.fixMarkText(m.id, info); }
+        else {
+          this.showBar({ type: "text", ...info });
+          // 깨졌는지 아직 모르는 문서면 미리 견줘 둔다
+          if (this.brokenLayer === null) this.screenText(info);
+        }
+        return;
+      }
+      // 글을 고르려고 끌었는데 그 쪽에 고를 글자가 없으면(본문이 그림·선인 PDF) 글자 인식을 권한다
+      const moved = this.downPoint && Math.hypot(event.clientX - this.downPoint[0], event.clientY - this.downPoint[1]) > 3;
+      // 1.33: 본문 인용을 한 번 누르면 그 인용을 골라 막대(참고문헌으로 가기)를 띄운다
+      if (!moved && this.tool === "select" && event.button === 0 && event.detail === 1 && !this.hitTest(event.clientX, event.clientY)) {
+        const range = this.citationAt(event.clientX, event.clientY);
+        if (range) {
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          const picked = this.selectionInfo();
+          if (picked) { this.showBar({ type: "text", ...picked }); return; }
+        }
+      }
+      if (moved) this.suggestOCR(this.pageAt(event.clientX, event.clientY, true));
+      const hit = this.hitTest(event.clientX, event.clientY);
+      if (hit) this.selectMark(hit.id);
+      else if (this.selectedId) { this.selectedId = null; this.drawAll(); }
+    }, 0);
+  }
+
+  async suggestOCR(index) {
+    if (index < 0 || this.ocrState === "running" || this.ocrState === "finished") return;
+    if (letterCount(await this.pageText(index)) >= 200) return;
+    await this.detectScanned();
+    if (this.scanned.length) { this.ocrState = "needed"; this.renderBanner(); }
+  }
+
+  clearSelection() {
+    window.getSelection()?.removeAllRanges();
+  }
+
+  hitTest(x, y) {
+    const page = this.pageAt(x, y);
+    if (page < 0) return null;
+    const [px, py] = this.clientToPdf(page, x, y);
+    const marks = this.marksOnPage(page).filter((x) => this.isShown(x)).reverse();
+    for (const m of marks) {
+      if (m.kind === "textbox" && m.rect) {
+        const pad = 3 / (this.viewer.currentScale || 1);
+        const [x1, y1, x2, y2] = m.rect;
+        if (px >= Math.min(x1, x2) - pad && px <= Math.max(x1, x2) + pad && py >= Math.min(y1, y2) - pad && py <= Math.max(y1, y2) + pad) return m;
+        continue;
+      }
+      if (PICTURE.has(m.kind) && m.rect) {
+        // 손가락은 고른 그림의 모서리를 조금 밖에서 잡기 쉬워서 터치 기기는 넓게 본다(2026-11-03)
+        const pad = (this.touchMode && m.id === this.selectedId ? 26 : 6) / (this.viewer.currentScale || 1);
+        const [x1, y1, x2, y2] = m.rect;
+        if (px >= Math.min(x1, x2) - pad && px <= Math.max(x1, x2) + pad && py >= Math.min(y1, y2) - pad && py <= Math.max(y1, y2) + pad) return m;
+        continue;
+      }
+      if (m.kind === "note" && m.point && Math.hypot(m.point[0] - px, m.point[1] - py) < 14) return m;
+      if (m.kind === "ink") {
+        const tol = (m.width || 2) + 4;
+        for (const pts of m.paths) {
+          for (let i = 1; i < pts.length; i++) if (distToSegment([px, py], pts[i - 1], pts[i]) < tol) return m;
+          if (pts.length === 1 && Math.hypot(pts[0][0] - px, pts[0][1] - py) < tol) return m;
+        }
+      }
+      if (m.parts) {
+        for (const part of m.parts.filter((p) => p.page === page)) {
+          for (const r of part.rects) if (px >= r[0] - 1 && px <= r[2] + 1 && py >= r[1] - 2 && py <= r[3] + 2) return m;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** 칠한 표시의 종류 바꾸기(같은 id·색·메모·찾아본 내용 그대로, 되돌리기 한 번) */
+  setKind(id, kind) {
+    const m = this.mark(id);
+    if (!m || m.kind === kind || !["highlight", "underline", "strike"].includes(m.kind)) return;
+    this.change(() => { m.kind = kind; });
+    this.selectMark(id);
+  }
+
+  selectMark(id) {
+    this.selectedId = id;
+    this.drawAll();
+    this.showBar({ type: "mark", id });
+  }
+
+  // ---------- 떠 있는 막대 ----------
+
+  showBar(target) {
+    this.bar = target;
+    this.positionBar(true);
+    this.emitGuide("bar:shown");
+  }
+
+  hideBar() {
+    this.bar = null;
+    this.barEl?.remove();
+    this.barEl = null;
+  }
+
+  barRect() {
+    if (!this.bar) return null;
+    if (this.bar.type === "mark") {
+      const m = this.mark(this.bar.id);
+      return m ? this.markClientRect(m) : null;
+    }
+    let out = null;
+    for (const part of this.bar.parts) {
+      for (const r of part.rects) {
+        const c = this.pdfRectToClient(part.page, r);
+        if (!c) continue;
+        out = out ? { left: Math.min(out.left, c.left), top: Math.min(out.top, c.top), right: Math.max(out.right, c.right), bottom: Math.max(out.bottom, c.bottom) } : c;
+      }
+    }
+    return out;
+  }
+
+  positionBar(rebuild = false) {
+    if (!this.bar) return;
+    const rect = this.barRect();
+    const stage = this.stage.getBoundingClientRect();
+    if (!rect || rect.bottom < stage.top || rect.top > stage.bottom) {
+      if (this.barEl) this.barEl.style.display = "none";
+      return;
+    }
+    if (rebuild || !this.barEl) {
+      this.barEl?.remove();
+      this.barEl = this.buildBar();
+      // 떠 있는 도구 막대(z 35)보다 위에 놓는다. 표시 층(z 10) 안에 두면 휴대폰에서 가운데 줄이 도구 막대 뒤에 가려졌다(1.35.5)
+      this.stage.append(this.barEl);
+    }
+    this.barEl.style.display = "";
+    const midX = (rect.left + rect.right) / 2 - stage.left;
+    // 막대가 화면보다 넓으면(휴대폰) 화면 폭에 맞춰 옆으로 밀어 보게 하고, 양 끝이 잘리지 않게 놓는다(1.14.2)
+    if (rebuild || !this.barEl.dataset.fit) this.barEl.style.maxWidth = `${Math.max(120, stage.width - 16)}px`;
+    // 줄이 바뀌었으면 줄마다 단추 수가 고르게 되도록 폭을 좁힌다(1.34, 이름표를 달면 막대가 길다)
+    if (rebuild || !this.barEl.dataset.fit) {
+      this.barEl.dataset.fit = "1";
+      const edges = () => {
+        // 줄 맨 앞·맨 끝에 걸린 구분선은 숨긴다
+        const seps = [...this.barEl.querySelectorAll(".sep")];
+        for (const s of seps) s.classList.remove("row-edge");
+        for (const s of seps) {
+          const items = [...this.barEl.querySelectorAll("button, .sep")].filter((n) => n.offsetParent && !n.classList.contains("row-edge"));
+          const k = items.indexOf(s), prev = items[k - 1], next = items[k + 1];
+          if (!prev || !next || Math.abs(prev.offsetTop - s.offsetTop) > 8 || Math.abs(next.offsetTop - s.offsetTop) > 8) s.classList.add("row-edge");
+        }
+      };
+      const h0 = this.barEl.offsetHeight;
+      let w = this.barEl.offsetWidth;
+      if (h0 > 70) {
+        while (w > 160) {
+          this.barEl.style.maxWidth = `${w - 20}px`;
+          if (this.barEl.offsetHeight > h0) { this.barEl.style.maxWidth = `${w}px`; break; }
+          w -= 20;
+        }
+      }
+      edges();
+    }
+    const half = Math.min(this.barEl.offsetWidth || 400, stage.width - 16) / 2;
+    const x = Math.min(Math.max(midX, half + 8), Math.max(half + 8, stage.width - half - 8));
+    // 고른 글을 가리지 않게: 위에 막대 높이만큼 자리가 있으면 위, 없으면 아래(1.34)
+    const h = this.barEl.offsetHeight || 44;
+    const above = rect.top - stage.top > h + 16;
+    const y = above ? rect.top - stage.top - 8 : Math.min(rect.bottom - stage.top + 8 + h, stage.height - 8);
+    this.barEl.style.left = `${x}px`;
+    this.barEl.style.top = `${y}px`;
+  }
+
+  /** 막대를 만들고, 설정이 켜져 있으면 단추마다 짧은 이름을 단다(1.34, 사용자 “각 기능들의 이름이 나오게… 기본 값으로, 선택으로 안 나오게”) */
+  buildBar() {
+    const bar = this.buildBarTools();
+    if (store("selbarLabels", true)) {
+      bar.classList.add("labeled");
+      for (const b of bar.querySelectorAll("button.icon-btn")) {
+        const name = barLabel(b.getAttribute("aria-label") || b.title || "");
+        if (name && !b.querySelector(".lbl")) b.append(el("span.lbl", { text: name }));
+      }
+    }
+    return bar;
+  }
+
+  buildBarTools() {
+    const isMark = this.bar.type === "mark";
+    const m = isMark ? this.mark(this.bar.id) : null;
+    if (m?.kind === "textbox") {
+      // 글상자: 고치기·지우기만(맥판 SelectionBar와 같다)
+      const id = m.id;
+      return el("div.selbar.flyout", { onmousedown: (e) => e.preventDefault() },
+        iconButton("edit", "글상자 고치기 (두 번 누르기)", () => beginEditTextBox(this, id)),
+        iconButton("trash", "지우기 (Delete)", () => this.remove(id)));
+    }
+    if (m && PICTURE.has(m.kind)) {
+      // 막대를 그린 때의 그림을 지운다(누르는 사이 막대 대상이 비어도 지워지게)
+      const id = m.id;
+      return el("div.selbar.flyout", { onmousedown: (e) => e.preventDefault() },
+        iconButton("memo", "메모 남기기", () => this.barMemo()),
+        iconButton("trash", "지우기 (Delete)", () => this.remove(id)));
+    }
+    const current = m ? nearest(m.color).key : null;
+    const bar = el("div.selbar.flyout", { onmousedown: (e) => e.preventDefault() });
+    const hasText = !isMark || !!m?.text;
+    // 도구마다 만드는 법. 표시를 눌렀을 때 맞지 않는 도구는 null(빠진다)
+    const make = {
+      colors: () => {
+        const box = el("span.swatches");
+        for (const c of COLORS) {
+          const title = isMark ? `${c.name} 색으로 바꾸기` : `${c.name} 하이라이트`;
+          box.append(el("button.swatch-btn", { type: "button", title, "aria-label": title, onclick: () => this.barColor(c.key) },
+            el(`span.swatch${current === c.key ? ".on" : ""}`, { style: { background: css(c.base) } })));
+        }
+        if (m?.kind === "ink") box.append(el("span.sep"), widthButtons(m.width || PEN.standard, m.color, (w) => this.setWidth(m.id, w)));
+        // 칠한 표시는 하이라이트·밑줄·취소선 가운데 다른 것으로 바꾼다(1.32.1, 사용자 “이 창에서 하이라이트로 바꿀지 밑줄로 바꿀지 선택”)
+        if (m && ["highlight", "underline", "strike"].includes(m.kind)) {
+          box.append(el("span.sep"));
+          for (const [k, icon, name, to] of [["highlight", "highlight", "하이라이트", "하이라이트로"], ["underline", "underline", "밑줄", "밑줄로"], ["strike", "strike", "취소선", "취소선으로"]]) {
+            const btn = iconButton(icon, m.kind === k ? `${name} (지금)` : `${to} 바꾸기`, () => this.setKind(m.id, k));
+            if (m.kind === k) btn.classList.add("on");
+            box.append(btn);
+          }
+        }
+        return [box, el("span.sep")];
+      },
+      // 1.32.2(사용자 “처음에 밑줄 그었을 때 하이라이트 선택하는 건 없네”): 색 동그라미 말고도 하이라이트 단추. 꾸민 툴바에도 나오게 밑줄과 한 칸에
+      underline: () => isMark ? null : [iconButton("highlight", "하이라이트 (지금 색)", () => this.barMarkup("highlight")), iconButton("underline", "밑줄", () => this.barMarkup("underline"))],
+      strike: () => isMark ? null : iconButton("strike", "취소선", () => this.barMarkup("strike")),
+      memo: () => iconButton("memo", "메모 남기기", () => this.barMemo()),
+      // 1.33: 고른 글이 본문 인용이면 문서 뒤 참고문헌 항목으로
+      refjump: () => {
+        const t = isMark ? m?.text : this.bar.text;
+        if (!hasText) return null;
+        if (footnoteNumber(t) != null) return iconButton("moveTo", "각주로 가기", () => this.barRefJump());
+        return citationIn(t) ? iconButton("moveTo", "참고문헌 항목으로 가기", () => this.barRefJump()) : null;
+      },
+      lookup: () => hasText ? iconButton("lookup", "위키백과에서 찾아보기", () => this.barLookup()) : null,
+      papers: () => hasText ? iconButton("docSearch", "관련 논문 찾기 (참고문헌·각주 표기를 고르면 그 문헌을 찾습니다)", () => this.barPapers()) : null,
+      ai: () => hasText ? iconButton("sparkle", "인공지능에 물어보기 (이 문서 문맥으로 설명)", () => this.barAI()) : null,
+      translate: () => hasText ? iconButton("translate", "AI로 번역 (문서 표현을 그대로, 맥락을 읽어)", () => this.barTranslate()) : null,
+      source: () => hasText && (this.trMap || this.trOld) ? iconButton("book", "원문 보기 (번역하기 전 문장)", () => this.barSource()) : null,
+      speak: () => hasText ? iconButton("speaker", "소리로 읽기", () => this.barSpeak()) : null,
+      voice: () => iconButton("mic", "음성 메모 녹음 (여기에 목소리 남기기)", () => this.barVoice()),
+      edit: () => isMark ? null : iconButton("textEdit", "본문 글자 고치기", () => this.barEditText()),
+      // 칠한 표시의 막대에도 복사(1.32: 끌면 바로 칠해지므로)
+      copy: () => isMark ? (hasText ? iconButton("copy", "복사", () => { const t = this.mark(this.bar.id)?.text ?? ""; this.hideBar(); navigator.clipboard.writeText(t); }) : null) : iconButton("copy", "복사", () => {
+        // 글자 층이 깨진 PDF면 화면에 보이는 글을 복사한다(1.19.2)
+        const sel = this.bar;
+        this.hideBar();
+        this.clearSelection();
+        if (this.brokenLayer === false) { navigator.clipboard.writeText(sel.text); return; }
+        this.screenText(sel).then((t) => navigator.clipboard.writeText(t)).catch(() => navigator.clipboard.writeText(sel.text));
+      }),
+    };
+    // 툴바 꾸미기의 ‘고른 글 막대’ 순서대로, 끈 도구는 빼고(1.21)
+    const layout = this.layout?.selbar ?? { order: Object.keys(make), hidden: [] };
+    for (const id of layout.order) {
+      if (layout.hidden.includes(id) || !make[id]) continue;
+      const node = make[id]();
+      if (Array.isArray(node)) bar.append(...node); else if (node) bar.append(node);
+    }
+    if (bar.lastElementChild?.classList.contains("sep")) bar.lastElementChild.remove();
+    if (isMark && window.yeobaek.obsidian) {
+      const b = iconButton("copy", "옵시디언 인용 복사 (Folane으로 돌아오는 링크 포함)", () => { const id = this.bar.id; this.hideBar(); copyMarkForObsidian(this, id); });
+      const ic = b.querySelector("svg"); if (ic) ic.replaceWith(el("img.ob-gem", { src: OBSIDIAN_ICON, alt: "", width: 20, height: 20, draggable: "false" }));
+      bar.append(b);
+    }
+    if (isMark) bar.append(iconButton("trash", "지우기", () => this.remove(this.bar.id)));
+    // 막대 끝의 꾸미기 단추: 이 막대 도구의 자리·보이기를 바로 고친다
+    bar.append(iconButton("settings", "막대 꾸미기 (도구 자리 바꾸기·숨기기)", () => { this.hideBar(); openCustomize(this); }));
+    return bar;
+  }
+
+  barColor(key) {
+    if (!this.bar) return;
+    if (this.bar.type === "mark") { this.setColor(this.bar.id, key); this.positionBar(true); return; }
+    this.colorKey = key;
+    saveSetting("color", key);
+    this.applyMarkup("highlight", this.bar, key);
+    this.refreshChrome();
+    this.hideBar();
+    this.clearSelection();
+  }
+
+  /** 고른 글이 걸친 줄을 본문에서 고친다(글자 도구, 1.11) */
+  barEditText() {
+    if (this.bar?.type !== "text") return;
+    const info = { text: this.bar.text, parts: this.bar.parts };
+    this.hideBar();
+    this.clearSelection();
+    beginBodyEdit(this, info);
+  }
+
+  /** 본문 인용 → 문서 뒤 참고문헌 항목으로 가서 그 줄을 짚는다(1.33, 사용자 “본문 인용 누르면 참고문헌 항목으로 가게”) */
+  async barRefJump() {
+    if (!this.bar) return;
+    const text = this.bar.type === "text" ? this.bar.text : this.mark(this.bar.id)?.text;
+    const mk = this.bar.type === "mark" ? this.mark(this.bar.id) : null;
+    const at = this.bar.type === "text" ? this.bar.parts?.[0]?.page : (mk ? (PAGED.has(mk.kind) ? mk.page : mk.parts[0]?.page) : undefined);
+    this.hideBar();
+    this.clearSelection();
+    const pages = [];
+    const n = footnoteNumber(text);
+    const c = n == null ? citationIn(text) : null;
+    if (n == null && !c) return;
+    for (let i = 0; i < this.pdf.numPages; i++) pages.push(await this.pageText(i));
+    // 1.33.1: 각주 번호 → 그 쪽 아래(또는 다음 쪽·문서 뒤 ‘주’)의 각주
+    if (n != null) {
+      const hit = findFootnote(pages, at ?? (this.viewer.currentPageNumber - 1), n);
+      if (!hit) { this.toast?.(`이 쪽 아래와 문서 뒤 ‘주’에서 각주 ${n}을 찾지 못했습니다.`); return; }
+      this.goToPage(hit.page);
+      const q = [...hit.line].slice(0, 48).join("").trim();
+      setTimeout(() => this.eventBus.dispatch("find", { source: this, type: "", query: q, caseSensitive: false, entireWord: false, highlightAll: false, findPrevious: false, matchDiacritics: true }), 250);
+      this.toast?.(`각주 ${n}으로 왔습니다. ‘뒤로’를 누르면 읽던 곳으로 돌아갑니다.`);
+      return;
+    }
+    for (const item of c.items) {
+      const hit = findReference(pages, item);
+      if (!hit) continue;
+      this.goToPage(hit.page);
+      // 그 줄을 찾기 강조로 짚는다(지금 쪽부터 찾으니 그 항목에 멈춘다)
+      const q = [...hit.line].slice(0, 48).join("").trim();
+      setTimeout(() => this.eventBus.dispatch("find", { source: this, type: "", query: q, caseSensitive: false, entireWord: false, highlightAll: false, findPrevious: false, matchDiacritics: true }), 250);
+      this.toast?.(`참고문헌 ${hit.page + 1}쪽으로 왔습니다. ‘뒤로’를 누르면 읽던 곳으로 돌아갑니다.`);
+      return;
+    }
+    const who = c.items[0].num != null ? `[${c.items[0].num}]` : `${c.items[0].name} ${c.items[0].year ?? ""}`.trim();
+    this.toast?.(`이 문서의 참고문헌에서 ‘${who}’ 항목을 찾지 못했습니다. ‘관련 논문 찾기’로 바깥에서 찾아볼 수 있습니다.`);
+  }
+
+  /** 누른 자리의 본문 인용을 골라 준다(끌지 않고 한 번 눌렀을 때) → 고른 Range 또는 null.
+   *  pdf.js는 낱말마다 조각(span)을 나누므로, 누른 줄의 조각을 이어 붙여 인용을 찾고 다시 조각 자리로 되돌린다 */
+  citationAt(x, y) {
+    const r = document.caretRangeFromPoint?.(x, y);
+    const node = r?.startContainer;
+    const layer = node?.nodeType === 3 ? node.parentElement?.closest(".textLayer") : null;
+    if (!layer) return null;
+    const own = node.parentElement.getBoundingClientRect();
+    const mid = (own.top + own.bottom) / 2;
+    const parts = [];
+    let text = "", clickAt = -1, prevRight = null;
+    const walk = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const b = n.parentElement.getBoundingClientRect();
+      // 누른 줄과 그 앞뒤 줄(인용이 줄 끝에서 꺾이기도 한다): 조각 가운데 높이가 글자 높이의 1.6배 안
+      if (!b.height || Math.abs((b.top + b.bottom) / 2 - mid) > own.height * 1.6) continue;
+      const newLine = prevRight !== null && b.left < prevRight - 2;
+      if (text && !/\s$/.test(text) && !/^\s/.test(n.data) && prevRight !== null && (newLine || b.left - prevRight > 1)) text += " ";
+      if (n === node) clickAt = text.length + r.startOffset;
+      parts.push({ n, start: text.length });
+      text += n.data;
+      prevRight = b.right;
+    }
+    const hit = findInText(text).find((h) => clickAt >= h.start && clickAt <= h.end) ?? this.superscriptAt(node, r.startOffset, own, parts);
+    if (!hit) return null;
+    const startPart = parts.find((p) => hit.start < p.start + p.n.length && hit.start >= p.start) ?? parts.find((p) => p.start >= hit.start);
+    const endPart = [...parts].reverse().find((p) => hit.end > p.start && hit.end <= p.start + p.n.length) ?? [...parts].reverse().find((p) => p.start + p.n.length <= hit.end);
+    if (!startPart || !endPart) return null;
+    const range = document.createRange();
+    range.setStart(startPart.n, Math.max(0, hit.start - startPart.start));
+    range.setEnd(endPart.n, Math.min(endPart.n.length, hit.end - endPart.start));
+    return range;
+  }
+
+  /** 누른 글자가 각주 번호면 그 숫자 덩어리 → { start, end }(이어 붙인 글 기준) 또는 null (1.33.1, 맥판 superscript와 같은 규칙).
+   *  ① ¹²³ 같은 위첨자 글자이거나, 같은 줄 다른 조각보다 글자 높이가 0.8배 아래이거나, 낱말·닫는 문장부호 바로 뒤에 붙은 1~3자리 숫자이고
+   *  ② 그 쪽 글을 이미 읽어 두었으면 그 번호의 각주가 그 쪽 아래·다음 쪽·문서 뒤 ‘주’에 있고 누른 자리가 그 각주 줄이 아닐 때 */
+  superscriptAt(node, offset, own, parts) {
+    const data = node.data;
+    const isDigit = (c) => /[0-9⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(c ?? "");
+    let a = offset, b = offset;
+    if (!isDigit(data[a]) && isDigit(data[a - 1])) a--, b--;
+    if (!isDigit(data[a])) return null;
+    while (a > 0 && isDigit(data[a - 1])) a--;
+    while (b < data.length && isDigit(data[b])) b++;
+    if (b - a > 3) return null;
+    const part = parts.find((p) => p.n === node);
+    if (!part) return null;
+    const text = parts.reduce((t, p) => t.padEnd(p.start, " ") + p.n.data, "");
+    const start = part.start + a, end = part.start + b;
+    const unicode = /[⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(data.slice(a, b));
+    let ok = unicode;
+    if (!ok) {
+      const heights = parts.map((p) => p.n.parentElement.getBoundingClientRect()).filter((x) => x.height && x.bottom > own.top - own.height && x.top < own.bottom + own.height).map((x) => x.height).sort((x, y) => x - y);
+      const median = heights[Math.floor(heights.length / 2)] ?? own.height;
+      ok = own.height < median * 0.8;
+      // pdf.js 조각의 글자 크기(--font-height)로도 본다: 앞뒤 조각보다 0.85배 아래면 위첨자
+      const fh = (el) => parseFloat(el?.style?.getPropertyValue("--font-height")) || 0;
+      const mine = fh(node.parentElement);
+      const others = parts.filter((p) => p.n !== node).map((p) => fh(p.n.parentElement)).filter(Boolean).sort((x, y) => x - y);
+      if (!ok && mine && others.length) ok = mine < others[Math.floor(others.length / 2)] * 0.85;
+    }
+    if (!ok) {
+      // 낱말·닫는 문장부호 바로 뒤(빈칸 없이)에 붙은 숫자: ‘modernity1’, ‘history.2’ (‘p. 12’, ‘chapter 3’은 아님)
+      const prev = text[start - 1];
+      ok = !!prev && /[\p{L}.,;:)」』"”’]/u.test(prev) && !/[0-9]/.test(text[end] ?? "");
+    }
+    if (!ok) return null;
+    // 그 쪽 글을 읽어 두었으면 각주가 실제로 있는지 본다(아직이면 읽어 두고 통과)
+    const pageIndex = Number(node.parentElement.closest(".page")?.dataset.pageNumber ?? 0) - 1;
+    const cached = (i) => this.textCache.get(i)?.text;
+    if (pageIndex >= 0 && cached(pageIndex) != null) {
+      const pages = Array.from({ length: this.pdf.numPages }, (_, i) => cached(i) ?? "");
+      const n = Number(data.slice(a, b).replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, (c) => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(c)));
+      const note = findFootnote(pages, pageIndex, n);
+      if (!note) return null;
+    } else if (pageIndex >= 0) this.pageText(pageIndex);
+    return { start, end };
+  }
+
+  /** 고른 글(또는 밑줄 친 표시의 글)과 관련된 논문을 찾는다(AI 없이, 1.11) */
+  async barPapers() {
+    if (!this.bar) return;
+    const bar = this.bar;
+    let text = bar.type === "text" ? bar.text : this.mark(bar.id)?.text;
+    this.hideBar();
+    this.clearSelection();
+    if (!text) return;
+    // 1.19.1: 글자 정보가 깨진 PDF면 고른 자리를 글자 인식으로 다시 읽는다(맥판 barPapers와 같다)
+    if (bar.type === "text" && bar.parts?.[0] && this.pdf && this.brokenLayer !== false) {
+      this.toast?.("고른 글을 확인하는 중…");
+      text = await this.screenText(bar);
+    }
+    // AI 참고문헌 추천이 쓸 앞뒤 본문(1.20)
+    const page = bar.type === "text" ? bar.parts?.[0]?.page : (() => { const m = this.mark(bar.id); return m ? (PAGED.has(m.kind) ? m.page : m.parts[0]?.page) : undefined; })();
+    let body = null;
+    if (page !== undefined) {
+      await this.pageText(page);
+      const flat = cleanText(this.pageTextNow(page));
+      const hit = findTerm(flat, text);
+      body = hit ? flat.slice(Math.max(0, hit.at - 1200), hit.at + hit.length + 1200) : flat.slice(0, 2400);
+    }
+    window.yeobaek.papers.term(text, { body, title: this.doc.name.replace(/\.pdf$/i, "") });
+  }
+
+  /** 지금 보는 쪽의 본문으로 관련 논문을 찾는다(AI가 검색어를 고른다, 1.11) */
+  async findPapersForPage() {
+    const index = (this.viewer?.currentPageNumber ?? 1) - 1;
+    const text = await this.pageText(index);
+    window.yeobaek.papers.page(text, this.doc.name.replace(/\.pdf$/i, ""));
+  }
+
+  barMarkup(kind) {
+    if (this.bar?.type !== "text") return;
+    const sel = this.bar;
+    const m = this.applyMarkup(kind, sel);
+    this.hideBar();
+    this.clearSelection();
+    // 밑줄 바로 찾아보기는 없앴다(2026-11-03 사용자 요청): 찾아보기·메모는 막대·카드에서 직접 누를 때만
+    this.fixMarkText(m.id, sel);
+  }
+
+  async barAI() {
+    if (!this.bar) return;
+    const sel = this.bar;
+    let id = sel.id;
+    if (sel.type === "text") id = this.applyMarkup("underline", sel).id;
+    this.hideBar();
+    this.clearSelection();
+    if (sel.type === "text") await this.fixMarkText(id, sel);
+    this.aiExplain(id);
+  }
+
+  /** 고른 글을 AI로 번역해 메모 카드에 둔다(문서 표현을 그대로, 맥락을 읽어) */
+  async aiTranslate(id) {
+    const m = this.mark(id);
+    if (!m?.text) return;
+    await this.contextPage(PAGED.has(m.kind) ? m.page : m.parts[0]?.page ?? m.page);
+    // AI 설정 창에서 바꿨을 수 있어 번역할 때마다 다시 읽는다
+    const t = await window.yeobaek.translate?.settings?.().catch(() => null);
+    if (t) { this.langs = t.langs; this.selTarget = t.selTarget ?? "ko"; }
+    this.runAI(id, { kind: "translate", term: cleanText(m.text), context: this.contextAround(m, 400), title: this.doc.name, target: this.selTarget ?? "ko", messages: [] }, null);
+  }
+
+  /** 고른 글 번역 언어(1.16): 저장하고, 카드에서 바꿨으면 그 카드를 다시 번역한다 */
+  async setSelTarget(code, id = null) {
+    this.selTarget = code;
+    await window.yeobaek.translate.saveSettings({ selTarget: code });
+    if (id) this.aiTranslate(id);
+  }
+
+  // ---------- 음성(1.14): 녹음·받아쓰기·소리로 읽기 ----------
+
+  async startRecording(id, dictate) {
+    this.voiceBusy ??= new Map();
+    if (!this.showMargin) this.setMargin(true);
+    this.voiceBusy.set(id, "녹음 중");
+    this.rail.render();
+    const err = await voice.startRecording(id, dictate, () => this.stopRecording());
+    if (err) this.voiceBusy.set(id, err);
+    else await this.beginCaptions(id, voice.recording()?.stream, { dictate });
+    this.markRecording();
+    this.rail.render();
+  }
+
+  /**
+   * 녹음 중 실시간 자막(1.18, 사용자 요청 “녹음 중 실시간 글자 번역”).
+   * 말이 끊길 때마다 토막을 AI에 보내 받아 적고 옮긴 글을 카드에 띄운다. 녹음을 마치면 ‘■ 실시간 자막’으로 메모에 쌓는다.
+   * stream: 녹음하는 마이크 소리(시험은 만든 소리)
+   */
+  async beginCaptions(id, stream, { dictate = false, force = false } = {}) {
+    this.captions?.live?.stop();
+    this.captions = null;
+    if (!stream) return;
+    const [settings, status] = await Promise.all([window.yeobaek.ai.captionSettings(), window.yeobaek.ai.status()]);
+    const ready = ["gemini", "openai"].some((p) => status.readyIds?.includes(p));
+    const cap = { id, dictate, on: settings.on && ready, ready, target: settings.target, lines: [], chain: Promise.resolve(), prev: "", error: null, stream };
+    this.captions = cap;
+    if (cap.on || force) this.startCaptionStream(cap);
+  }
+
+  startCaptionStream(cap) {
+    cap.on = true;
+    cap.live = new LiveCaption(cap.stream, {
+      onSegment: (seg) => {
+        const line = { at: seg.start, text: "", tr: "", pending: true };
+        cap.lines.push(line);
+        this.rail.refreshCaptions?.(cap.id);
+        cap.chain = cap.chain.then(async () => {
+          if (this.captions !== cap && !cap.closing) return;
+          const r = await window.yeobaek.ai.caption(seg.data, { target: cap.target || null, prev: cap.prev });
+          line.pending = false;
+          if (r.ok) { Object.assign(line, { text: r.value.text, tr: r.value.tr }); if (r.value.text) cap.prev = r.value.text; }
+          else {
+            line.error = r.error;
+            // 키·설정 문제면 더 보내지 않는다
+            if (["setup", "key"].includes(r.code)) { cap.error = r.error; this.toggleCaptions(false); }
+          }
+          this.rail.refreshCaptions?.(cap.id);
+        });
+      },
+    });
+  }
+
+  /** 녹음 중 자막 켜고 끄기(카드의 단추) */
+  async toggleCaptions(on) {
+    const cap = this.captions;
+    if (!cap) return;
+    if (on && !cap.live) { cap.error = null; this.startCaptionStream(cap); }
+    if (!on && cap.live) { cap.live.stop(); cap.live = null; cap.on = false; }
+    window.yeobaek.ai.saveCaptions({ on: !!on });
+    this.rail.refreshCaptions?.(cap.id, true);
+  }
+
+  async setCaptionTarget(code) {
+    if (!this.captions) return;
+    this.captions.target = code;
+    await window.yeobaek.ai.saveCaptions({ target: code });
+  }
+
+  /** 녹음을 마칠 때: 남은 토막까지 받은 뒤 메모에 ‘■ 실시간 자막’으로 붙인다(말로 메모 쓰기는 녹음 전체를 다시 받아 적으므로 붙이지 않는다) */
+  async endCaptions() {
+    const cap = this.captions;
+    if (!cap) return;
+    cap.closing = true;
+    cap.live?.stop();
+    cap.live = null;
+    await Promise.race([cap.chain, new Promise((r) => setTimeout(r, 20000))]);
+    if (this.captions === cap) this.captions = null;
+    const lines = cap.lines.filter((l) => l.text);
+    if (cap.dictate || !lines.length) { this.rail.render(); return; }
+    const body = lines.map((l) => `[${voice.clock(l.at)}] ${l.text}${l.tr ? `\n→ ${l.tr}` : ""}`).join("\n");
+    const m = this.mark(cap.id);
+    if (m) this.putMemo(cap.id, `${m.memo ? `${m.memo}\n\n` : ""}■ 실시간 자막\n${body}`);
+    this.rail.render();
+  }
+
+  /** 툴바의 녹음·받아쓰기 단추에 녹음 중임을 보인다(1.16) */
+  markRecording() {
+    const r = voice.recording();
+    this.recordButton?.classList.toggle("on", !!r && !r.dictate);
+    this.dictateButton?.classList.toggle("on", !!r?.dictate);
+  }
+
+  async stopRecording() {
+    const ending = this.endCaptions();
+    const r = await voice.stopRecording();
+    this.markRecording();
+    for (const [k, v] of this.voiceBusy ?? []) if (v === "녹음 중") this.voiceBusy.delete(k);
+    if (!r) { this.rail.render(); return; }
+    this.setVoice(r.id, r.clip);
+    if (r.dictate) this.transcribe(r.id);
+    await ending;
+  }
+
+  setVoice(id, clip) {
+    const m = this.mark(id);
+    if (!m) return;
+    m.voice = clip;
+    this.status = "편집됨";
+    this.updateTitle();
+    this.save();
+    this.rail.render();
+  }
+
+  /**
+   * 녹음을 글로 받아 메모에 붙인다. 받는 동안 카드에 진행·지난 시간·남은 시간을 보인다(1.17, 사용자 요청 “얼마나 걸리는지 보여야 해”).
+   * voiceBusy 값: 글(멈춘 까닭) 또는 { job: "transcribe", started, seconds, done, step, requestId }
+   */
+  async transcribe(id) {
+    const clip = this.mark(id)?.voice;
+    if (!clip || this.voiceBusy?.get(id)?.job) return;
+    this.voiceBusy ??= new Map();
+    const job = { job: "transcribe", started: Date.now(), seconds: clip.seconds || 0, done: 0, step: "녹음을 보내는 중", requestId: `tr-${id}-${Date.now()}` };
+    this.voiceBusy.set(id, job);
+    this.rail.render();
+    const r = await window.yeobaek.ai.transcribe(clip.data, clip.mime, { seconds: job.seconds, requestId: job.requestId });
+    if (this.voiceBusy.get(id) !== job) return; // 멈춤
+    const m = this.mark(id);
+    if (!r.ok) { this.voiceBusy.set(id, r.code === "cancelled" ? "받아쓰기를 멈췄습니다" : r.error); this.rail.render(); return; }
+    this.voiceBusy.delete(id);
+    const took = Math.round((Date.now() - job.started) / 1000);
+    if (m) this.putMemo(id, m.memo ? `${m.memo}\n\n${r.value.text}` : r.value.text);
+    this.toast(`녹음을 글로 받았습니다 · ${took >= 60 ? `${Math.floor(took / 60)}분 ${took % 60}초` : `${took}초`} 걸렸습니다`);
+    this.rail.render();
+  }
+
+  /** 메모(받아 적은 글)를 AI에게 요약시킨다. 답은 카드의 AI 칸에 나오고 ‘메모에 넣기’로 메모 맨 위에 넣는다(1.17) */
+  summarizeVoice(id) {
+    const m = this.mark(id);
+    const text = (m?.memo ?? "").replace(/^■ 요약[\s\S]*?\n■ 받아 적은 글\n/, "").trim();
+    if (!text) { this.toast("요약할 글이 없습니다. 먼저 ‘글로 받아쓰기’를 하십시오."); return; }
+    this.runAI(id, { kind: "voice-summary", term: "녹음 요약", context: text, title: this.doc.name, messages: [] }, null);
+  }
+
+  /** 카드의 마지막 AI 답을 메모에 넣는다. 녹음 요약은 메모 맨 위 ‘■ 요약’ 자리에(있으면 바꿔), 다른 답은 메모 끝에(1.17) */
+  answerToMemo(id) {
+    const m = this.mark(id);
+    const last = [...(m?.ai?.messages ?? [])].reverse().find((x) => x.role === "assistant");
+    if (!last) return;
+    const answer = last.text.trim();
+    const memo = m.memo ?? "";
+    let next;
+    if (m.ai.kind === "voice-summary") {
+      const body = memo.replace(/^■ 요약[\s\S]*?\n■ 받아 적은 글\n/, "");
+      next = `■ 요약\n${answer}\n\n■ 받아 적은 글\n${body}`.trim();
+    } else {
+      next = memo ? `${memo}\n\n${answer}` : answer;
+    }
+    this.putMemo(id, next);
+    this.rail.render();
+    this.toast(m.ai.kind === "voice-summary" ? "요약을 메모 맨 위에 넣었습니다" : "답을 메모에 넣었습니다");
+  }
+
+  /** 받아쓰기·요약처럼 밖에서 메모를 바꾼다. 메모 칸에 글쇠가 있어도 바뀐 글이 보이게 칸에도 넣는다 */
+  putMemo(id, value) {
+    this.memoChanged(id, value);
+    const area = this.rail.cards.get(id)?.textarea;
+    if (area) area.value = value;
+  }
+
+  stopTranscribe(id) {
+    const job = this.voiceBusy?.get(id);
+    if (!job?.job) return;
+    window.yeobaek.ai.cancel(job.requestId);
+    this.voiceBusy.set(id, "받아쓰기를 멈췄습니다");
+    this.rail.render();
+  }
+
+  removeVoice(id) { this.setVoice(id, null); }
+
+  /** 카드에서 읽을 글: 메모, 없으면 AI의 마지막 답(도식 블록 빼고), 없으면 표시한 글 */
+  speakableText(id) {
+    const m = this.mark(id);
+    if (!m) return "";
+    if (m.memo) return m.memo;
+    const last = [...(m.ai?.messages ?? [])].reverse().find((x) => x.role === "assistant");
+    if (last) return last.text.replace(/```[\s\S]*?(```|$)/g, "");
+    return m.text ?? "";
+  }
+
+  speakMark(id) { if (!voice.speak(this.speakableText(id), "메모")) this.toast("읽을 글이 없습니다"); }
+
+  barSpeak() {
+    const text = this.bar?.text ?? (this.bar?.id ? this.mark(this.bar.id)?.text : "");
+    this.hideBar();
+    if (!voice.speak(text, "고른 글")) this.toast("읽을 글이 없습니다");
+  }
+
+  /** 소리로 읽을 본문(1.16): 쪽수·머리말·꼬리말·각주·ISSN·DOI·과제 번호 같은 줄은 빼고 읽는다(lib/readable.js) */
+  async readablePageText(index) {
+    this.readCache ??= new Map();
+    if (this.readCache.has(index)) return this.readCache.get(index);
+    const page = await this.pdf.getPage(index + 1);
+    const content = await page.getTextContent();
+    let text = readableText(content.items, page.view[3] - page.view[1]);
+    // 글자 조각 자리를 알 수 없는 쪽(글자 인식한 쪽 등)은 걸러 낸 글이 너무 짧으면 원래 글을 쓴다
+    const all = await this.pageText(index);
+    if (text.length < all.replace(/\s+/g, "").length * 0.3) text = all;
+    this.readCache.set(index, text);
+    return text;
+  }
+
+  async speakPage() {
+    const i = (this.viewer.currentPageNumber ?? 1) - 1;
+    if (!voice.speak([{ page: i, text: await this.readablePageText(i) }], `${i + 1}쪽`)) this.toast("이 쪽에는 읽을 글이 없습니다. 스캔한 쪽이면 먼저 글자 인식을 하십시오.");
+  }
+
+  async speakDocument() {
+    const from = (this.viewer.currentPageNumber ?? 1) - 1;
+    if (!voice.speak(await this.rangeSegments(from + 1, this.pdf.numPages), `${from + 1}쪽부터 끝까지`)) this.toast("읽을 글이 없습니다");
+  }
+
+  /**
+   * 쪽마다 문서에 인쇄된 쪽수(1.24, 사용자 “PDF상 1쪽이지만 222쪽이면 222쪽”). PDF의 쪽 이름표가 있으면 그것,
+   * 없으면 쪽 위·아래 끝의 숫자만 있는 글 조각을 읽어 PDF 순서와의 차이(대부분 같은 값)를 모든 쪽에 맞춘다. 못 찾으면 PDF 순서
+   */
+  async pageLabels() {
+    if (this.labelCache?.pdf === this.pdf) return this.labelCache.labels;
+    const n = this.pdf.numPages;
+    let labels = null;
+    try {
+      const l = await this.pdf.getPageLabels();
+      if (l && l.length === n && l.some((x, i) => x && x !== String(i + 1))) labels = l.map((x, i) => (x && x.trim()) || String(i + 1));
+    } catch { /* 이름표 없음 */ }
+    if (!labels) {
+      const votes = new Map();
+      const seen = [];
+      for (let i = 0; i < Math.min(n, 60); i++) {
+        try {
+          const page = await this.pdf.getPage(i + 1);
+          const h = page.view[3] - page.view[1];
+          const tc = await page.getTextContent();
+          const nums = tc.items.filter((it) => /^\d{1,4}$/.test(String(it.str).trim()) && (it.transform[5] > h * 0.9 || it.transform[5] < h * 0.1)).map((it) => Number(it.str.trim()));
+          for (const v of new Set(nums)) { const d = v - (i + 1); votes.set(d, (votes.get(d) ?? 0) + 1); }
+          seen.push(nums.length > 0);
+        } catch { /* 이 쪽은 건너뛴다 */ }
+      }
+      const best = [...votes.entries()].sort((a, b) => b[1] - a[1])[0];
+      const found = seen.filter(Boolean).length;
+      if (best && best[0] !== 0 && best[1] >= Math.max(2, found * 0.5)) labels = Array.from({ length: n }, (_, i) => String(i + 1 + best[0]));
+    }
+    labels ??= Array.from({ length: n }, (_, i) => String(i + 1));
+    this.labelCache = { pdf: this.pdf, labels };
+    return labels;
+  }
+
+  /** AI 답의 쪽수 단추: 인쇄된 쪽수 label의 쪽으로 가서 근거 구절(quote)을 칠한다 */
+  async goToCited(label, quote) {
+    if (!this.pdf) return;
+    const labels = await this.pageLabels();
+    const here = (this.viewer.currentPageNumber ?? 1) - 1;
+    const hits = labels.map((l, i) => (l === String(label) ? i : -1)).filter((i) => i >= 0);
+    const i = hits.length ? hits.reduce((p, k) => (Math.abs(k - here) < Math.abs(p - here) ? k : p)) : Number(label) - 1;
+    if (!(i >= 0 && i < this.pdf.numPages)) { this.toast(`${label}쪽을 이 문서에서 찾지 못했습니다`); return; }
+    this.viewer.scrollPageIntoView({ pageNumber: i + 1 });
+    if (!quote) return;
+    let tries = 0;
+    const paint = () => {
+      const layer = this.viewer.getPageView(i)?.div?.querySelector(".textLayer");
+      const range = layer && findRange(layer, quote);
+      if (!range) { if (++tries < 10) setTimeout(paint, 250); else this.toast("그 쪽에서 근거 구절을 찾지 못했습니다. 쪽만 열었습니다"); return; }
+      try { globalThis.CSS?.highlights?.set("folane-cite", new Highlight(range)); } catch { /* 칠하기를 못 하는 웹뷰 */ }
+      range.startContainer.parentElement?.scrollIntoView({ block: "center", behavior: "smooth" });
+      clearTimeout(this.citeTimer);
+      this.citeTimer = setTimeout(() => { try { globalThis.CSS?.highlights?.delete("folane-cite"); } catch { /* 없음 */ } }, 8000);
+    };
+    paint();
+  }
+
+  /** a~b쪽(1부터)을 쪽마다 [{ page, text }]로(‘읽는 곳 따라가기’가 쪽을 알게) */
+  async rangeSegments(a, b) {
+    const out = [];
+    for (let i = a - 1; i < b; i++) out.push({ page: i, text: await this.readablePageText(i) });
+    return out;
+  }
+
+  /**
+   * 읽는 곳 따라가기(1.24, 사용자 요청 “읽을 때 지금 읽는 부분이 문서에 표시되게, 선택해서”):
+   * 켜 두면 지금 읽는 토막을 그 쪽의 글자 층에서 찾아 노랗게 칠하고 그 쪽으로 넘긴다. 끄면 칠하지 않는다
+   */
+  followSpeaking(s) {
+    const clear = () => { try { globalThis.CSS?.highlights?.delete("folane-speak"); } catch { /* 없음 */ } };
+    const p = s.piece;
+    if (!s.label || !p || p.page == null || !voice.speakFollow() || !this.viewer) { clear(); return; }
+    const key = `${p.page}:${p.raw.slice(0, 40)}`;
+    if (this.followKey === key) return;
+    this.followKey = key;
+    const view = this.viewer.getPageView(p.page);
+    const box = view?.div?.getBoundingClientRect();
+    const host = this.container;
+    const shown = box && host && box.bottom > host.getBoundingClientRect().top + 40 && box.top < host.getBoundingClientRect().bottom - 40;
+    if (!shown) this.viewer.scrollPageIntoView({ pageNumber: p.page + 1 });
+    let tries = 0;
+    this.followSpan = null;
+    clear();
+    const find = () => {
+      if (this.followKey !== key) return;
+      const layer = this.viewer.getPageView(p.page)?.div?.querySelector(".textLayer");
+      const span = layer && findSpan(layer, p.raw);
+      if (!span) { if (++tries < 8) setTimeout(find, 250); return; }
+      // 1.26: 토막 전체를 칠하지 않고, 읽는 위치가 오면 그 낱말 몇 개만 칠한다(followProgress)
+      this.followSpan = { key, span, raw: p.raw, say: s.piece.say ?? p.raw };
+      this.followProgress(this.followAt ?? 0);
+    };
+    this.followAt = 0;
+    find();
+  }
+
+  /** 읽는 위치(토막 안 0~1)의 낱말 몇 개를 칠하고, 그 줄이 화면 밖이면 보이게 한다 */
+  followProgress(f) {
+    this.followAt = f;
+    const fs = this.followSpan;
+    if (!fs || fs.key !== this.followKey || !voice.speakFollow()) return;
+    let range = null;
+    try { range = wordWindow(fs.span, fs.raw, fs.say, f); } catch { /* 글자 층이 다시 그려졌다 */ }
+    if (!range) return;
+    const k = `${range.startContainer.data?.length}:${range.startOffset}:${range.endOffset}`;
+    if (this.followWordKey === k) return;
+    this.followWordKey = k;
+    try { globalThis.CSS?.highlights?.set("folane-speak", new Highlight(range)); } catch { /* 칠하기를 못 하는 웹뷰 */ }
+    const r = range.getBoundingClientRect(), h = this.container?.getBoundingClientRect();
+    if (h && r.height && (r.top < h.top + 40 || r.bottom > h.bottom - 40)) range.startContainer.parentElement?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  /** 툴바 스피커 단추의 메뉴(1.18) */
+  speakMenu(event) {
+    const i = this.viewer.currentPageNumber ?? 1;
+    popMenu(event, [
+      { label: `이 쪽(${i}쪽) 읽기`, run: () => this.speakPage() },
+      { label: `${i}쪽부터 끝까지 읽기`, run: () => this.speakDocument() },
+      { label: "읽을 범위 고르기…", run: () => this.openSpeakRange() },
+      { sep: true },
+      { label: `${voice.speakFollow() ? "✓ " : ""}읽는 곳 따라가기(문서에 칠하기)`, run: () => { voice.setSpeakFollow(!voice.speakFollow()); this.toast(voice.speakFollow() ? "읽는 문장을 문서에 칠하며 따라갑니다" : "문서에 칠하지 않고 소리만 읽습니다"); } },
+    ]);
+  }
+
+  /** a~b쪽(1부터)의 본문을 이어 붙인다(파일로 저장할 때) */
+  async rangeText(a, b) {
+    const parts = [];
+    for (let i = a - 1; i < b; i++) parts.push(await this.readablePageText(i));
+    return parts.join("\n\n");
+  }
+
+  async speakRange(a, b) {
+    const label = a === b ? `${a}쪽` : `${a}–${b}쪽`;
+    if (!voice.speak(await this.rangeSegments(a, b), label)) this.toast("고른 쪽에는 읽을 글이 없습니다. 스캔한 쪽이면 먼저 글자 인식을 하십시오.");
+  }
+
+  /**
+   * 읽을 범위 고르기(1.18, 사용자 요청 “음성으로 읽어 주는 거 범위 선택할 수 있게”).
+   * 쪽 범위를 정해 소리로 읽거나 소리 파일로 저장한다.
+   */
+  openSpeakRange() {
+    if (!this.pdf) return;
+    const total = this.pdf.numPages;
+    const current = this.viewer.currentPageNumber ?? 1;
+    const num = (value, label) => el("input.tr-num", { type: "number", min: "1", max: String(total), value: String(value), "aria-label": label });
+    const from = num(current, "시작 쪽");
+    const to = num(Math.min(total, current + 4), "끝 쪽");
+    const scope = (value, label, checked) => el("label.tr-radio", {}, el("input", { type: "radio", name: "sp-scope", value, checked }), label);
+    const range = () => {
+      const mode = overlay.querySelector("input[name=sp-scope]:checked")?.value ?? "range";
+      if (mode === "page") return [current, current];
+      if (mode === "rest") return [current, total];
+      if (mode === "all") return [1, total];
+      const a = Math.max(1, Math.min(total, Number(from.value) || 1));
+      return [a, Math.max(a, Math.min(total, Number(to.value) || a))];
+    };
+    const close = () => overlay.remove();
+    const go = async (save) => {
+      const [a, b] = range();
+      close();
+      if (!save) { this.speakRange(a, b); return; }
+      const label = a === b ? `${a}쪽` : `${a}–${b}쪽`;
+      this.toast(`${label}의 글을 모으는 중…`, 2000);
+      await this.saveSpeech(await this.rangeText(a, b), `${this.doc.name.replace(/\.pdf$/i, "")} ${label} 읽기`);
+    };
+    const overlay = el("div.sig-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
+      el("div.sig-dialog.tr-dialog.flyout", { role: "dialog", "aria-label": "읽을 범위" },
+        el("h3", { text: "읽을 범위" }),
+        el("p.sig-lead", { text: "고른 쪽의 본문을 소리로 읽거나 소리 파일로 만듭니다. 쪽수·머리말·각주·서지 줄은 건너뜁니다." }),
+        el("div.tr-row.sp-scopes", {},
+          scope("page", `이 쪽(${current}쪽)`, false), scope("rest", `${current}쪽부터 끝까지`, false), scope("all", `문서 전체 ${total}쪽`, false),
+          el("label.tr-radio", {}, el("input", { type: "radio", name: "sp-scope", value: "range", checked: true }), from, "–", to, "쪽")),
+        el("div.sig-row.end", {},
+          el("button.btn", { type: "button", text: "취소", onclick: close }),
+          el("button.btn", { type: "button", text: "파일로 저장…", onclick: () => go(true) }),
+          el("button.btn.primary", { type: "button", text: "소리로 읽기", onclick: () => go(false) }))));
+    for (const input of [from, to]) input.addEventListener("focus", () => { overlay.querySelector("input[value=range]").checked = true; });
+    this.root.append(overlay);
+    overlay.querySelector(".btn.primary").focus();
+  }
+
+  /**
+   * PDF 용량 줄이기(2026-11-03, 사용자 요청 “Adobe처럼 PDF 압축”): 표시를 넣은 지금 문서에서 큰 그림만 줄여 새 PDF로 저장한다.
+   * 글자·표시는 그대로라 찾기·밑줄은 그대로 된다. 원본 파일은 바꾸지 않는다.
+   */
+  openCompress() {
+    if (!this.pdf || !window.yeobaek.compressPdf) return;
+    // 2026-11-03 사용자 요청 “얼마나 압축돼 얼마나 줄었는지 보이게, 진행 바로 인터랙티브하게”: 열면 바로 줄여 보고, 단계를 바꾸면 다시 계산해
+    // 전·후 크기 막대와 줄어든 비율을 보여 준 뒤 저장한다. 계산한 결과는 저장할 때 그대로 쓴다
+    const mb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)}MB` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)}KB`);
+    const marks = () => this.marks.map((m) => ({ ...m }));
+    let level = "normal", result = null, busy = false, first = true, closed = false;
+    const close = () => { closed = true; overlay.remove(); this.compressProgress = null; };
+    const card = (value, label, sub) => el(`button.cp-level${value === level ? ".on" : ""}`, { type: "button", "data-v": value, "aria-pressed": String(value === level), onclick: () => {
+      if (busy || value === level) return;
+      level = value;
+      for (const b of levels.children) { const on = b.dataset.v === value; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+      run();
+    } }, el("b", { text: label }), el("span", { text: sub }));
+    const levels = el("div.cp-levels", {}, card("normal", "보통", "화면·인쇄 둘 다 무난합니다"), card("small", "작게", "화면용, 더 많이 줄입니다"));
+    const beforeBar = el("div.cp-bar.before"), afterBar = el("div.cp-bar.after");
+    const beforeVal = el("span.cp-val", { text: "…" }), afterVal = el("span.cp-val", { text: "…" });
+    const pct = el("div.cp-pct", { text: "" });
+    const gauge = el("div.cp-gauge", {},
+      el("div.cp-line", {}, el("span.cp-name", { text: "지금" }), el("div.cp-track", {}, beforeBar), beforeVal),
+      el("div.cp-line", {}, el("span.cp-name", { text: "줄인 뒤" }), el("div.cp-track", {}, afterBar), afterVal));
+    const progFill = el("div.cp-prog-fill");
+    const prog = el("div.cp-prog.indeterminate", { role: "progressbar", "aria-label": "줄이는 중" }, progFill);
+    const status = el("p.cp-status", { text: "그림을 살펴보는 중…" });
+    this.compressProgress = (k, n) => {
+      prog.classList.remove("indeterminate");
+      progFill.style.width = `${Math.round((k / n) * 100)}%`;
+      prog.setAttribute("aria-valuenow", String(Math.round((k / n) * 100)));
+      status.textContent = k < n ? `그림 ${k + 1}/${n}개를 줄이는 중…` : "새 PDF로 묶는 중…";
+    };
+    const countTo = (to) => {
+      const from = Number(pct.dataset.v || 0), t0 = performance.now();
+      const step = (t) => {
+        const p = Math.min(1, (t - t0) / 600), v = Math.round(from + (to - from) * (1 - (1 - p) ** 3));
+        pct.dataset.v = String(v);
+        pct.textContent = v > 0 ? `−${v}%` : "그대로";
+        if (p < 1 && !closed) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    };
+    const run = async () => {
+      busy = true; result = null;
+      save.disabled = true;
+      overlay.classList.add("busy");
+      prog.hidden = false; prog.classList.add("indeterminate"); progFill.style.width = "0%";
+      status.textContent = "그림을 살펴보는 중…";
+      afterBar.style.width = "0%"; afterVal.textContent = "…";
+      try {
+        const r = await window.yeobaek.compressPdf(marks(), level, { preview: true, fresh: first });
+        first = false;
+        if (closed) return;
+        if (!r?.ok) { status.textContent = r?.error || "줄이지 못했습니다"; return; }
+        result = r;
+        beforeVal.textContent = mb(r.before);
+        afterVal.textContent = mb(r.after);
+        beforeBar.style.width = "100%";
+        requestAnimationFrame(() => { afterBar.style.width = `${Math.max(2, (r.after / r.before) * 100)}%`; });
+        const saved = Math.max(0, Math.round((1 - r.after / r.before) * 100));
+        countTo(saved);
+        overlay.classList.toggle("nochange", r.after >= r.before);
+        status.textContent = r.after < r.before
+          ? `${mb(r.before - r.after)} 줄었습니다 · ${r.changed ? `그림 ${r.images}개 가운데 ${r.changed}개를 줄였고` : "그림은 그대로 두고 파일 안 짜임만 정리했고"}, 글자와 표시는 그대로입니다`
+          : r.images ? "그림이 이미 충분히 작아서 더 줄일 게 없습니다" : "줄일 그림이 없는 문서입니다(글자만 있으면 이미 가볍습니다)";
+        save.disabled = false;
+      } catch (err) {
+        status.textContent = String(err.message || err);
+      } finally {
+        busy = false;
+        prog.hidden = true;
+        overlay.classList.remove("busy");
+      }
+    };
+    const save = el("button.btn.primary", { type: "button", text: "저장…", disabled: true, onclick: async () => {
+      if (!result) return;
+      save.disabled = true;
+      status.textContent = "저장할 곳을 고르는 중…";
+      const r = await window.yeobaek.compressPdf(marks(), level).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (r?.ok) {
+        close();
+        this.toast(r.after < r.before ? `${mb(r.before)} → ${mb(r.after)} (${Math.round((1 - r.after / r.before) * 100)}% 작게) · ${r.name}에 저장했습니다` : `크기는 그대로입니다 · ${r.name}에 저장했습니다`, 6000);
+      } else if (r?.canceled) { status.textContent = "저장을 그만뒀습니다. 다시 ‘저장…’을 누르면 됩니다"; save.disabled = false; }
+      else { status.textContent = r?.error || "저장하지 못했습니다"; save.disabled = false; }
+    } });
+    const overlay = el("div.sig-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
+      el("div.sig-dialog.tr-dialog.flyout.cp-dialog", { role: "dialog", "aria-label": "PDF 용량 줄이기" },
+        el("div.cp-head", {}, el("h3", { text: "PDF 용량 줄이기" }), pct),
+        el("p.sig-lead", { text: "스캔한 쪽·사진 같은 큰 그림만 줄입니다. 글자·밑줄·메모는 그대로이고, 원본은 두고 ‘이름 (압축).pdf’로 따로 저장합니다." }),
+        levels, gauge, prog, status,
+        el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), save)));
+    this.root.append(overlay);
+    window.yeobaek.docSize?.().then((n) => { if (n && !result) { beforeVal.textContent = mb(n); beforeBar.style.width = "100%"; } }).catch(() => {});
+    run();
+  }
+
+  /** 읽은 소리를 WAV 파일로(지금 읽는 글, 없으면 이 쪽) */
+  async saveSpeech(text = null, name = null) {
+    const i = (this.viewer.currentPageNumber ?? 1) - 1;
+    const body = text ?? (voice.speechState().label ? voice.speechState().text : voice.cleanForSpeech(await this.readablePageText(i)));
+    if (!String(body || "").trim()) { this.toast("읽을 글이 없습니다"); return null; }
+    const sp = await window.yeobaek.ai.speechSettings?.().catch(() => null);
+    const aiVoice = sp?.ok && sp.value.engine !== "device" && sp.value.ready;
+    this.toast(aiVoice ? "AI 목소리로 소리 파일을 만드는 중… 글이 길면 몇 분 걸립니다" : "읽은 소리를 파일로 저장하는 중…", 6000);
+    const r = await window.yeobaek.saveSpeech(body, name ?? `${this.doc.name.replace(/\.pdf$/i, "")} ${i + 1}쪽 읽기`);
+    if (r.canceled) return r;
+    if (!r.ok) { this.toast(r.error); return r; }
+    this.toast(r.ai ? `${r.voice} 목소리로 저장했습니다` : r.fellBack ? `AI 목소리로 만들지 못해 기기 목소리로 저장했습니다 · ${r.fellBack}` : "소리 파일로 저장했습니다", r.fellBack ? 6000 : 3200);
+    if (!this.info.selftest) window.yeobaek.revealFile(r.path);
+    return r;
+  }
+
+  /** 소리로 읽는 동안 위쪽에 뜨는 막대 */
+  renderSpeaking(s) {
+    this.speakButton?.classList.toggle("on", !!s.label);
+    this.speakEl?.remove();
+    this.speakEl = null;
+    if (!s.label) return;
+    this.speakEl = el("div.banner.speak-banner.flyout", {},
+      iconEl("speaker"),
+      el("div.t1", { text: `${s.label} 읽는 중${s.paused ? " (잠깐 멈춤)" : ""}` }),
+      el("button.btn.small", { type: "button", text: s.paused ? "이어 읽기" : "잠깐 멈추기", onclick: () => voice.pauseOrResume() }),
+      el("button.btn.small", { type: "button", text: "끝내기", onclick: () => voice.stopSpeaking() }),
+      // 읽기 속도(2026-11-04): 누를 때마다 1 → 1.2 → … → 2 → 1배
+      el("button.btn.small.speak-rate", { type: "button", title: "읽기 속도 · 누를 때마다 0.2배씩 빨라집니다(2배 다음은 1배)", "aria-label": `읽기 속도 ${voice.speakRate()}배`,
+        text: `${voice.speakRate().toFixed(1)}×`, onclick: () => { const r = voice.RATES; voice.setSpeakRate(r[(r.indexOf(voice.speakRate()) + 1) % r.length]); } }),
+      el("button.btn.small.speak-follow", { type: "button", "aria-pressed": String(voice.speakFollow()), title: "읽는 곳 따라가기 · 켜면 지금 읽는 문장을 문서에 칠하고 그 쪽으로 넘깁니다",
+        text: voice.speakFollow() ? "따라가기 켬" : "따라가기 끔", onclick: () => voice.setSpeakFollow(!voice.speakFollow()) }),
+      el("button.btn.small", { type: "button", text: "파일로 저장…", onclick: () => this.saveSpeech(s.text, `${this.doc.name.replace(/\.pdf$/i, "")} ${s.label}`) }));
+    this.floatLayer.append(this.speakEl);
+  }
+
+  async barTranslate() {
+    if (!this.bar) return;
+    const sel = this.bar;
+    let id = sel.id;
+    if (sel.type === "text") id = this.applyMarkup("underline", sel).id;
+    this.hideBar();
+    this.clearSelection();
+    if (sel.type === "text") await this.fixMarkText(id, sel);
+    this.aiTranslate(id);
+  }
+
+  /** 번역본에서 고른 글(또는 표시)의 원문 문장을 보여 준다(1.22) */
+  async barSource() {
+    if (!this.bar || !(this.trMap || this.trOld)) return;
+    const sel = this.bar;
+    const m = sel.type === "mark" ? this.mark(sel.id) : null;
+    const ctx = { sel, parts: m ? m.parts : sel.parts, text: m ? (m.text || "") : sel.text };
+    // 카드는 고른 글 바로 아래(자리가 없으면 위)에 둔다. 막대 자리에 두면 고른 글을 가린다
+    ctx.anchor = this.barRect() ?? this.barEl?.getBoundingClientRect() ?? null;
+    this.hideBar();
+    if (!this.trMap && this.trOld && !(await this.rebuildTrMap(false))) { this.showSourceMissing(ctx); return; }
+    this.openSource(ctx);
+  }
+
+  openSource(ctx) {
+    const found = sourceFor(this.trMap, ctx.parts, ctx.text);
+    if (!found.length) { this.toast("이 부분의 원문을 찾지 못했습니다. 번역된 문단 안의 글을 고르십시오."); return; }
+    this.showSourceCard(found, ctx.anchor, ctx.sel);
+  }
+
+  /** 옛 번역본: 원서를 못 찾았을 때. ‘원서 고르기’로 직접 고르게 한다 */
+  showSourceMissing(ctx) {
+    this.closeSourceCard();
+    const name = this.trOld?.name || "원서";
+    const msg = el("p.src-note", { text: `1.22.0 전에 만든 번역본이라 원문 짝이 없습니다. 원서 ‘${name}’를 번역본 폴더·라이브러리에서 찾지 못했습니다. 원서를 한 번 골라 주면 짝을 만들어 이 번역본에 저장하고, 다음부터는 원서 없이도 됩니다.` });
+    const pick = el("button.btn", { type: "button", onclick: async () => {
+      pick.disabled = true;
+      pick.textContent = "원서를 읽는 중…";
+      const ok = await this.rebuildTrMap(true);
+      if (ok) { this.closeSourceCard(); this.openSource(ctx); return; }
+      pick.disabled = false;
+      pick.replaceChildren(iconEl("open"), "원서 고르기…");
+    } }, iconEl("open"), "원서 고르기…");
+    const card = el("div.src-card.flyout", { role: "dialog", "aria-label": "원문", tabindex: "-1" },
+      el("div.src-head", {}, el("strong", { text: "원문" }), el("span.src-sub", { text: "원서가 필요합니다" }), iconButton("close", "닫기 (Esc)", () => this.closeSourceCard())),
+      msg, el("div.src-actions", {}, pick));
+    let moved = this.placeSourceCard(card, ctx.anchor).moved;
+    this.wireSourceCard(card, () => moved, (v) => { moved = v; });
+  }
+
+  /**
+   * 옛 번역본의 원문 짝을 원서로 다시 만든다(1.22.1). pick이면 고르는 창, 아니면 가까운 곳에서 찾는다.
+   * 원서 글줄을 번역할 때처럼 문단으로 묶고(translate.js groupOriginal), 번역본 같은 쪽의 글줄을 그 문단 자리에 나눠 담는다.
+   * 만든 짝은 번역본 정보 칸(YBTrMap)에 넣어 저장한다 → 다음부터는 원서가 없어도 된다.
+   */
+  async rebuildTrMap(pick) {
+    const old = this.trOld;
+    if (!old || !this.pdf) return false;
+    const n = this.pdf.numPages;
+    const listed = String(old.pages || "").split(",").map((x) => parseInt(x, 10) - 1).filter((x) => x >= 0);
+    const orig = listed.length === n ? listed : Array.from({ length: n }, (_, k) => k);
+    const got = await window.yeobaek.trmap.original(old.name, pick, orig).catch(() => null);
+    if (!got) return false;
+    if (got.error) { this.toast(got.error, 5000); return false; }
+    let task = null;
+    try {
+      task = pdfjsLib.getDocument({ data: got.bytes.slice(0), ...PDF_RESOURCES });
+      const odoc = await task.promise;
+      const linesOf = async (doc, i) => linesFromItems((await (await doc.getPage(i + 1)).getTextContent()).items, { sup: true });
+      const origLines = [];
+      for (let k = 0; k < n; k++) origLines.push({ index: orig[k], lines: await linesOf(odoc, orig[k]) });
+      const grouped = await window.yeobaek.trmap.group(origLines, old.to);
+      if (!grouped) return false;
+      const pages = {};
+      let count = 0;
+      for (let k = 0; k < n; k++) {
+        const blocks = grouped[k]?.blocks || [];
+        if (!blocks.length) continue;
+        // 번역본에 그대로 남은 원문 줄(번역하지 않은 숫자·그림 글자)은 빼고 담는다
+        const keep = new Set(origLines[k].lines.map((l) => `${Math.round(l.x0)}:${Math.round(l.y0)}:${l.text}`));
+        const lines = (await linesOf(this.pdf, k)).filter((l) => !keep.has(`${Math.round(l.x0)}:${Math.round(l.y0)}:${l.text}`));
+        const texts = assignLines(blocks, lines);
+        const list = blocks.map((b, j) => [...b.rect.map((v) => Math.round(v * 10) / 10), b.text, texts[j]]).filter((b) => b[5]);
+        if (list.length) { pages[k] = list; count += list.length; }
+      }
+      if (!count) { this.toast("원서와 번역본에서 짝지을 문단을 찾지 못했습니다"); return false; }
+      const json = JSON.stringify({ v: 1, from: null, to: old.to, source: old.name, rebuilt: true, pages });
+      this.trMap = parseTrMap(json);
+      this.trOld = null;
+      const stored = await window.yeobaek.trmap.store(json);
+      if (stored?.ok) { this.status = "편집됨"; this.updateTitle(); this.save(); }
+      this.toast(`원서 ‘${got.name}’로 원문 짝 ${count}개를 만들어 이 번역본에 저장했습니다`, 4000);
+      return !!this.trMap;
+    } catch (err) {
+      this.toast(`원서를 읽지 못했습니다: ${err.message || err}`, 5000);
+      return false;
+    } finally {
+      task?.destroy?.()?.catch?.(() => {});
+    }
+  }
+
+  showSourceCard(found, anchor, sel) {
+    this.closeSourceCard();
+    const body = el("div.src-body");
+    const sub = el("span.src-sub");
+    const note = (r) => r.aiNone ? "고른 번역 구절은 원문에 바로 맞는 곳이 없습니다. 번역할 때 덧붙인 말일 수 있습니다." : null;
+    const render = () => {
+      body.replaceChildren();
+      for (const r of found) {
+        const p = el("p.src-para", { lang: this.trMap?.from || "" });
+        const guess = r.missing?.length || r.aiNone;
+        for (const run of markedRuns(r.source, r.whole ? [] : r.marks, r.focus || [])) {
+          p.append(run.hi === 2 ? el(guess ? "mark.src-guess" : "mark.src-focus", { text: run.t }) : run.hi === 1 ? el("mark.src-sent", { text: run.t }) : document.createTextNode(run.t));
+        }
+        body.append(p);
+      }
+      // 고른 번역 글에 원문에 없는 낱말이 있으면 알린다. 짚은 자리는 맞는 짝이 아니라 같은 자리 짐작이라 점선으로
+      const missing = [...new Set(found.flatMap((r) => r.missing || []))];
+      const warns = [missing.length ? `${missing.map((w) => `‘${w}’`).join(", ")}라는 말이 원문에 없습니다. 번역이 원문과 다르게 옮긴 곳일 수 있습니다.` : null, ...found.map(note)].filter(Boolean);
+      if (warns.length) body.prepend(el("p.src-warn", { role: "note", text: `${[...new Set(warns)].join(" ")}${found.some((r) => r.focus?.length) ? " 점선은 원문에서 같은 자리입니다." : ""}` }));
+      const focused = found.some((r) => r.focus?.length);
+      const ai = found.some((r) => r.aiChecked);
+      sub.textContent = (found.length > 1 ? `문단 ${found.length}개 · ` : "") + (this.aligning ? "AI가 원문 구절을 확인하는 중…" : missing.length ? "원문에 없는 말이 있습니다" : ai ? "AI가 짚은 원문 구절입니다" : focused ? "고른 부분은 진하게, 그 문장은 옅게" : "짚은 문장은 노랗게");
+    };
+    render();
+    const close = () => this.closeSourceCard();
+    const copyBtn = el("button.btn", { type: "button", onclick: () => { navigator.clipboard.writeText(sourceQuote(found)); copyBtn.textContent = "복사했습니다"; } }, iconEl("copy"), "원문 복사");
+    const memoBtn = el("button.btn", { type: "button", onclick: () => { close(); this.sourceToMemo(sel, sourceQuote(found)); } }, iconEl("memo"), "메모에 남기기");
+    // AI로 다시 짚기(1.24): 앱이 덜 믿을 만하면 저절로, 아니면 이 단추로
+    const aiBtn = el("button.btn", { type: "button", hidden: true, title: "연결한 AI에게 고른 번역에 맞는 원문 구절만 물어봅니다. 원문에 실제로 있는 글만 표시합니다", onclick: () => this.alignWithAI(found, render, aiBtn, true) }, "AI로 다시 짚기");
+    const card = el("div.src-card.flyout", { role: "dialog", "aria-label": "원문", tabindex: "-1" },
+      el("div.src-head", {}, el("strong", { text: "원문" }), sub, iconButton("close", "닫기 (Esc)", close)),
+      body,
+      el("div.src-actions", {}, copyBtn, memoBtn, aiBtn));
+    const { moved: wasMoved } = this.placeSourceCard(card, anchor);
+    let moved = wasMoved;
+    this.wireSourceCard(card, () => moved, (v) => { moved = v; });
+    this.alignWithAI(found, render, aiBtn, false);
+  }
+
+  /**
+   * AI로 원문 구절 짚기(1.24, 사용자 “원문 대조가 아직 그 원문만 찾아주지 않는다. AI로 검증하든지”).
+   * force가 아니면 앱이 덜 믿을 만한 결과(confident=false)만 묻는다. AI 답은 원문에 실제로 있는 글일 때만 쓰고(verifySubstring), 같은 구절은 다시 묻지 않는다
+   */
+  async alignWithAI(found, render, button, force) {
+    const status = await window.yeobaek.ai.status().catch(() => null);
+    if (!status?.ready) return;
+    const card = this.sourceCard?.card;
+    button.hidden = false;
+    const todo = found.filter((r) => r.trRange && (force || !r.confident) && !r.aiChecked);
+    if (!todo.length) return;
+    this.alignCache ??= new Map();
+    this.aligning = true;
+    button.disabled = true;
+    render();
+    const my = (this.alignSeq = (this.alignSeq ?? 0) + 1);
+    for (const r of todo) {
+      const key = `${r.source.length}:${r.source.slice(0, 40)}:${r.trRange.join("-")}`;
+      let got = this.alignCache.get(key);
+      if (got === undefined) {
+        const res = await Promise.race([
+          window.yeobaek.ai.ask(`align-${Date.now()}-${my}`, { kind: "align", prompt: alignPrompt(r), messages: [] }),
+          new Promise((ok) => setTimeout(() => ok(null), 45000)),
+        ]).catch(() => null);
+        got = res?.ok ? verifySubstring(r.source, res.value?.text) : null;
+        if (got) this.alignCache.set(key, got);
+      }
+      if (my !== this.alignSeq) return;
+      if (this.sourceCard?.card !== card) { this.aligning = false; return; }
+      if (got === "none") { r.aiNone = true; r.aiChecked = true; }
+      else if (got) { r.focus = got; r.marks = r.marks.length ? r.marks : got; r.aiChecked = true; }
+    }
+    this.aligning = false;
+    button.disabled = false;
+    if (this.sourceCard?.card === card) render();
+  }
+
+  /** 카드를 고른 글 아래(자리가 없으면 위)에, 옮겨 둔 적이 있으면 그 자리·크기로 놓는다 */
+  placeSourceCard(card, anchor) {
+    if (!card.isConnected) document.body.append(card);
+    if (!this.sourceCard || this.sourceCard.card !== card) {
+      if (this.sourceCard) this.closeSourceCard();
+      this.sourceCard = { card, off: () => {} };
+    }
+    const w = Math.min(440, window.innerWidth - 24);
+    card.style.width = `${w}px`;
+    const a = anchor ?? { left: window.innerWidth / 2 - w / 2, top: 80, bottom: 80 };
+    const left = Math.min(Math.max(12, a.left), window.innerWidth - w - 12);
+    const cap = Math.min(window.innerHeight * 0.6, 520);
+    if (card.offsetHeight > cap) card.style.height = `${cap}px`;
+    const h = card.offsetHeight;
+    const top = a.bottom + 8 + h < window.innerHeight - 12 ? a.bottom + 8 : Math.max(12, a.top - 8 - h);
+    // 한 번 옮겨 둔 카드는 다음 원문도 그 자리·크기로 연다(번역문과 나란히 두고 이어 보기)
+    const keep = this.sourceCardPlace;
+    card.style.left = `${keep ? keep.left : left}px`;
+    card.style.top = `${keep ? keep.top : top}px`;
+    if (keep?.width) { card.style.width = `${keep.width}px`; card.style.height = `${keep.height}px`; }
+    if (keep) card.classList.add("pinned");
+    return { moved: !!keep };
+  }
+
+  /** 머리 끌기·Esc·밖 누르기·문서 넘기기 */
+  wireSourceCard(card, isMoved, setMoved) {
+    const close = () => this.closeSourceCard();
+    // 머리를 끌어 옮긴다(2026-11-11 사용자 “원문이랑 번역문 비교해서 보고 싶을 수 있잖아”). 옮긴 뒤에는 문서를 넘기거나 밖을 눌러도 떠 있다
+    const head = card.querySelector(".src-head");
+    head.title = "끌어서 옮기기";
+    head.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      e.preventDefault();
+      const sx = e.clientX - card.offsetLeft, sy = e.clientY - card.offsetTop;
+      head.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        setMoved(true);
+        card.classList.add("pinned");
+        card.style.left = `${Math.min(Math.max(4 - card.offsetWidth + 80, ev.clientX - sx), window.innerWidth - 80)}px`;
+        card.style.top = `${Math.min(Math.max(4, ev.clientY - sy), window.innerHeight - 40)}px`;
+      };
+      const up = () => { if (isMoved()) this.sourceCardPlace = { left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight }; head.removeEventListener("pointermove", move); head.removeEventListener("pointerup", up); head.removeEventListener("pointercancel", up); };
+      head.addEventListener("pointermove", move);
+      head.addEventListener("pointerup", up);
+      head.addEventListener("pointercancel", up);
+    });
+    const onKey = (e) => { if (e.key === "Escape" && (!isMoved() || card.contains(document.activeElement))) { e.preventDefault(); close(); } };
+    const onDown = (e) => { if (!isMoved() && !card.contains(e.target) && !e.target.closest?.(".selbar")) close(); };
+    const onScroll = () => { if (!isMoved()) close(); };
+    document.addEventListener("keydown", onKey, true);
+    setTimeout(() => document.addEventListener("pointerdown", onDown, true), 0);
+    this.container.addEventListener("scroll", onScroll, { passive: true });
+    this.sourceCard = { card, off: () => { document.removeEventListener("keydown", onKey, true); document.removeEventListener("pointerdown", onDown, true); this.container.removeEventListener("scroll", onScroll); } };
+    card.focus({ preventScroll: true });
+    this.emitGuide("source:shown");
+  }
+
+  closeSourceCard() {
+    if (!this.sourceCard) return;
+    // 옮겨 둔 카드의 크기도 기억한다(가장자리를 끌어 늘린 것)
+    const c = this.sourceCard.card;
+    if (this.sourceCardPlace) this.sourceCardPlace = { left: c.offsetLeft, top: c.offsetTop, width: c.offsetWidth, height: c.offsetHeight };
+    this.sourceCard.off();
+    this.sourceCard.card.remove();
+    this.sourceCard = null;
+  }
+
+  /** 원문을 밑줄 메모로 남긴다. 고른 글이면 밑줄을 긋고, 이미 있는 표시면 그 메모 끝에 붙인다 */
+  sourceToMemo(sel, quote) {
+    const line = `원문: ${quote}`;
+    let id;
+    if (sel.type === "text") {
+      const m = this.applyMarkup("underline", sel);
+      this.clearSelection();
+      this.fixMarkText(m.id, sel);
+      id = m.id;
+      this.memoChanged(id, line);
+    } else {
+      const m = this.mark(sel.id);
+      if (!m) return;
+      id = m.id;
+      if (!(m.memo || "").includes(line)) this.memoChanged(id, m.memo ? `${m.memo}\n${line}` : line);
+    }
+    this.rail.render();
+    this.toast("원문을 메모에 남겼습니다");
+  }
+
+  barMemo() {
+    if (!this.bar) return;
+    if (this.bar.type === "text") {
+      const sel = this.bar;
+      const m = this.applyMarkup("highlight", sel);
+      this.hideBar();
+      this.clearSelection();
+      this.beginMemo(m.id);
+      this.fixMarkText(m.id, sel);
+    } else {
+      const id = this.bar.id;
+      this.hideBar();
+      this.beginMemo(id);
+    }
+  }
+
+  /** 고른 글(또는 고른 표시)에 메모를 달고 바로 녹음한다(1.14.3, 휴대폰에서 녹음을 찾기 어렵다는 말에) */
+  barVoice() {
+    if (!this.bar) return;
+    let id = this.bar.id;
+    if (this.bar.type === "text") { const sel = this.bar; id = this.applyMarkup("highlight", sel).id; this.clearSelection(); this.fixMarkText(id, sel); }
+    this.hideBar();
+    this.startRecording(id, false);
+  }
+
+  /** 지금 보는 쪽에 메모 쪽지를 붙이고 바로 녹음(dictate면 받아쓰기까지) — ⋯ 메뉴·도구 메뉴에서 부른다 */
+  voiceNoteHere(dictate) {
+    const s = this.stage.getBoundingClientRect();
+    const x = s.left + s.width / 2, y = s.top + Math.min(s.height / 3, 180);
+    let page = this.pageAt(x, y, true);
+    if (page < 0) page = Math.max(0, (this.viewer.currentPageNumber || 1) - 1);
+    const r = this.viewer.getPageView(page)?.div?.getBoundingClientRect();
+    const px = r ? Math.min(Math.max(x, r.left + 24), r.right - 24) : x;
+    const py = r ? Math.min(Math.max(y, r.top + 24), r.bottom - 24) : y;
+    const m = this.addMark({
+      id: uuid(), kind: "note", color: colorByKey(this.colorKey).base, text: null, memo: "", lookup: null,
+      parts: [], paths: [], width: 2, page, point: this.clientToPdf(page, px, py),
+    });
+    this.startRecording(m.id, !!dictate);
+  }
+
+  /** 두 손가락을 대면 하던 긋기·지우기를 버린다(쪽 옮기기·확대로 넘어간다, 안드로이드 touch.js) */
+  cancelGesture() {
+    if (!this.stroke && !this.erasing) return;
+    this.stroke = null;
+    this.preview = null;
+    this.erasing = null;
+    this.drawAll();
+  }
+
+  barLookup() {
+    if (!this.bar) return;
+    if (this.bar.type === "text") {
+      const sel = this.bar;
+      const m = this.applyMarkup("underline", sel);
+      this.hideBar();
+      this.clearSelection();
+      this.fixMarkText(m.id, sel).then(() => this.lookup(m.id));
+    } else {
+      const id = this.bar.id;
+      this.hideBar();
+      this.lookup(id);
+    }
+  }
+
+  onContextMenu(event) {
+    const info = this.selectionInfo();
+    if (info) { event.preventDefault(); this.showBar({ type: "text", ...info }); return; }
+    const hit = this.hitTest(event.clientX, event.clientY);
+    if (hit) { event.preventDefault(); this.selectMark(hit.id); }
+  }
+
+  // ---------- 펜·메모 쪽지 ----------
+
+  penColor() {
+    const c = colorByKey(this.colorKey);
+    return c.ink ?? c.base;
+  }
+
+  bindCapture() {
+    this.bindWheelZoom();
+    const cap = this.capture;
+    cap.addEventListener("wheel", (e) => { this.container.scrollBy(e.deltaX, e.deltaY); e.preventDefault(); }, { passive: false });
+    cap.addEventListener("pointerdown", (e) => {
+      // 펜(스타일러스, 1.14): 펜을 한 번 쓰면 그 뒤로 손가락·손바닥 닿음은 그리지 않고 쪽을 넘기는 데만 쓴다(손바닥 무시).
+      // 펜 끝의 지우개(Surface 펜 등, button 5)는 그 자리에서 지우개로 쓴다
+      // (손가락 쪽 넘기기를 touch-action으로 켜면 크롬 계열은 펜도 쪽 넘기기로 가져가 두 번째 선부터 안 그려졌다. 1.14.2)
+      if (e.pointerType === "pen") this.penSeen = true;
+      // 손바닥 넓이 기준: iOS(WebKit)는 손가락 끝도 63쯤으로 알려 와서 40으로는 손가락 그리기가 막혔다(2026-11-03 기기 기록)
+      const palm = globalThis.__FOLANE_IOS ? 110 : 40;
+      if (e.pointerType === "touch" && (this.penSeen || this.stroke || e.width > palm || e.height > palm)) return;
+      // 펜 지우개: 펜 끝 지우개(button 5), 휴대폰·태블릿에서는 펜 옆 단추를 누른 채 긋기(S펜, button 2)도(2026-11-03 사용자 신고)
+      if (penEraserButton(e, this.touchMode, this)) {
+        try { cap.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트 */ }
+        this.penEraser = true;
+        this.startErasing(e.clientX, e.clientY);
+        return;
+      }
+      if (e.button !== 0) return;
+      if (this.tool === "eraser") {
+        try { cap.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트 */ }
+        this.startErasing(e.clientX, e.clientY);
+        return;
+      }
+      if (this.tool === "text") {
+        // 글자 도구: 글상자면 고치기, 본문 글자 위면 그 줄 고치기, 빈 곳이면 새 글상자
+        textToolClick(this, e.clientX, e.clientY);
+        return;
+      }
+      if (this.tool === "note") {
+        if (this.beginMarkDrag(e)) return;
+        const page = this.pageAt(e.clientX, e.clientY, true);
+        if (page >= 0) this.addNote(page, this.clientToPdf(page, e.clientX, e.clientY));
+        return;
+      }
+      if (this.tool !== "pen") return;
+      try { cap.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트(자동 점검)는 붙잡을 포인터가 없다 */ }
+      this.strokePointer = e.pointerId;
+      this.beginStroke(e.clientX, e.clientY, penPressure(e));
+    });
+    cap.addEventListener("pointermove", (e) => {
+      // S펜 옆 단추를 긋는 도중에 눌러도 바로 지우개로(전에는 닿는 순간에 눌려 있어야만 됐다)
+      if (!this.erasing && penEraserButton(e, this.touchMode, this) && (this.stroke || e.pressure > 0)) {
+        if (this.stroke) { this.stroke = null; this.preview = null; this.clearAllLive(); this.drawAll(); }
+        try { cap.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트 */ }
+        this.penEraser = true;
+        this.startErasing(e.clientX, e.clientY);
+        return;
+      }
+      if (this.stroke) {
+        if (e.pointerId !== this.strokePointer) return; // 그리는 동안 다른 손가락·손바닥은 무시
+        // 펜은 화면 갱신 사이의 점까지 모두 받아 매끄럽게 긋는다
+        const events = e.pointerType === "pen" && e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+        for (const c of events.length ? events : [e]) this.continueStroke(c.clientX, c.clientY, penPressure(c));
+      } else if (this.erasing && this.penEraser) this.moveEraser(e.clientX, e.clientY);
+      else if (this.tool === "eraser") this.moveEraser(e.clientX, e.clientY);
+    });
+    cap.addEventListener("pointerup", (e) => {
+      if (this.stroke) { if (e.pointerId === this.strokePointer) this.endStroke(e.clientX, e.clientY); }
+      else if (this.erasing) { this.penEraser = false; this.commitEraser(); }
+    });
+    cap.addEventListener("pointercancel", () => { this.stroke = null; this.preview = null; this.clearAllLive(); if (this.erasing) { this.penEraser = false; this.commitEraser(); } this.drawAll(); });
+    cap.addEventListener("pointerleave", () => this.hideEraserCursor());
+    // S펜 단추를 누른 채 닿으면 안드로이드가 오른쪽 누름(메뉴)도 보낸다: 펜을 쓰는 중에는 메뉴를 띄우지 않는다
+    cap.addEventListener("contextmenu", (e) => { if (this.penEraser || performance.now() - (this.lastPenAt || 0) < 1500) e.preventDefault(); });
+  }
+
+  // ---------- 지우개 ----------
+  // Folane 표시는 표시 목록에서, 쪽에 그려 넣은 표시·다른 앱 주석은 원본에서(메인 프로세스) 지운다. 실행 취소 한 번이면 돌아온다.
+
+  /** 쪽의 지울 수 있는 것(그려 넣은 표시·다른 앱 주석)을 한 번 읽어 둔다 */
+  loadErasables(page) {
+    this.erasableCache = this.erasableCache ?? new Map();
+    if (this.erasableCache.has(page)) return this.erasableCache.get(page);
+    this.erasableCache.set(page, null);
+    window.yeobaek.erasables(page).then((items) => {
+      this.erasableCache.set(page, items || []);
+      if (this.tool === "eraser") this.drawPage(page);
+    });
+    return null;
+  }
+
+  /** 이 자리의 지울 것: Folane 표시가 먼저, 없으면 그려 넣은 표시·다른 앱 주석(선·하이라이트를 그림보다, 작은 것을 먼저) */
+  eraserTarget(x, y) {
+    const m = this.hitTest(x, y);
+    if (m) return { type: "mark", id: m.id };
+    // 노트의 줄·모눈·점은 종이다: 지우개가 지우지 않는다(2026-11-03 사용자 신고 “지우개로 노트 줄이 지워짐”)
+    if (this.isNote) return null;
+    const page = this.pageAt(x, y);
+    if (page < 0) return null;
+    const items = this.loadErasables(page);
+    if (!items?.length) return null;
+    const [px, py] = this.clientToPdf(page, x, y);
+    const pad = 3 / (this.viewer.currentScale || 1) + 1;
+    const hits = items.filter((it) => px >= it.rect[0] - pad && px <= it.rect[2] + pad && py >= it.rect[1] - pad && py <= it.rect[3] + pad);
+    hits.sort((a, b) => (a.kind === "image") - (b.kind === "image") || (a.rect[2] - a.rect[0]) * (a.rect[3] - a.rect[1]) - (b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1]));
+    return hits[0] ? { type: "drawn", page, id: hits[0].id, rect: hits[0].rect } : null;
+  }
+
+  sameTarget(a, b) {
+    return !!a && !!b && a.type === b.type && a.id === b.id && a.page === b.page;
+  }
+
+  // 지우개(2026-11-03 다시 짬, 사용자 신고 “지우개가 애매하고 버벅인다, 필기가 자연스럽게 지워져야”):
+  // 지나가는 자리를 바로 지운다. 펜 필기는 지우개가 지나간 부분만 잘라 내고(굿노트의 부분 지우개처럼), 하이라이트·밑줄·쪽지·그림은 닿으면 통째로.
+  // 끄는 동안은 그 쪽만 화면 갱신마다 한 번 다시 그리고, 놓으면 되돌리기 한 번으로 묶는다.
+  // 문서에 그려 넣어진 표시·다른 앱 주석은 원본을 고쳐야 해서 전처럼 모았다가 놓을 때 지운다.
+
+  /** 지우개 크기(화면 px, 반지름) */
+  eraserRadius() { return (this.touchMode ? 14 : 9) * (this.eraserScale ?? 1); }
+
+  startErasing(x, y) {
+    this.erasing = { targets: [], last: [x, y], before: this.snapshot(), live: false };
+    this.showEraserCursor(x, y);
+    this.eraseAt(x, y);
+  }
+
+  /**
+   * 선 하나(점 [x, y, 압력…])에서 (cx, cy) 둘레 r 안을 잘라 낸 조각들. 닿지 않으면 null.
+   * 마디(두 점 사이)가 동그라미와 만나는 구간을 직선 방정식으로 구해, 그 바깥만 남긴다(곧고 긴 선의 가운데도 지운다)
+   */
+  static cutPath(pts, cx, cy, r) {
+    const inside = (p) => (p[0] - cx) ** 2 + (p[1] - cy) ** 2 < r * r;
+    if (pts.length === 1) return inside(pts[0]) ? [] : null;
+    const lerp = (a, b, t) => a.map((v, j) => (typeof v === "number" && typeof b[j] === "number" ? v + (b[j] - v) * t : v));
+    const out = [];
+    let cur = inside(pts[0]) ? [] : [pts[0]];
+    let hit = !cur.length;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const fx = a[0] - cx, fy = a[1] - cy;
+      const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - r * r;
+      const D = B * B - 4 * A * C;
+      let t0 = 1, t1 = 0;
+      if (A > 1e-9 && D > 0) {
+        const q = Math.sqrt(D);
+        t0 = Math.max(0, (-B - q) / (2 * A));
+        t1 = Math.min(1, (-B + q) / (2 * A));
+      } else if (A <= 1e-9 && inside(b)) { t0 = 0; t1 = 1; }
+      if (t0 >= t1) { cur.push(b); continue; } // 이 마디는 동그라미를 지나지 않는다
+      hit = true;
+      if (t0 > 0) cur.push(lerp(a, b, t0));
+      if (cur.length > 1) out.push(cur);
+      cur = t1 < 1 ? [lerp(a, b, t1), b] : [];
+    }
+    if (cur.length > 1) out.push(cur);
+    return hit ? out : null;
+  }
+
+  /** 점들 사이가 지우개보다 길면 사이에 점을 넣는다(곧은 선도 가운데를 지울 수 있게) */
+  static densify(pts, step) {
+    if (pts.length < 2) return pts;
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const n = Math.floor(Math.hypot(b[0] - a[0], b[1] - a[1]) / step);
+      for (let k = 1; k <= n; k++) {
+        const t = k / (n + 1);
+        out.push(a.map((v, j) => (typeof v === "number" && typeof b[j] === "number" ? v + (b[j] - v) * t : v)));
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
+  eraseAt(x, y) {
+    const page = this.pageAt(x, y);
+    if (page < 0) return;
+    const [px, py] = this.clientToPdf(page, x, y);
+    const [qx, qy] = this.clientToPdf(page, x + this.eraserRadius(), y);
+    const r = Math.hypot(qx - px, qy - py);
+    let changed = false;
+    const gone = new Set();
+    for (const m of this.marksOnPage(page).filter((mm) => this.isShown(mm))) {
+      if (m.kind !== "ink") continue;
+      const tol = r + (m.width || 2) / 2;
+      // 지우개에 가까운 선만 자세히 본다
+      const near = (pts) => {
+        let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+        for (const p of pts) { if (p[0] < x1) x1 = p[0]; if (p[0] > x2) x2 = p[0]; if (p[1] < y1) y1 = p[1]; if (p[1] > y2) y2 = p[1]; }
+        return px >= x1 - tol && px <= x2 + tol && py >= y1 - tol && py <= y2 + tol;
+      };
+      if (!m.paths.some(near)) continue;
+      let hit = false;
+      const out = [];
+      // 획 지우기: 지우개가 닿은 획(선 하나)을 통째로 뺀다
+      if (this.eraserMode === "stroke") {
+        for (const raw of m.paths) {
+          if (near(raw) && Reader.cutPath(raw, px, py, tol) !== null) hit = true; else out.push(raw);
+        }
+        if (!hit) continue;
+        changed = true;
+        if (out.length) m.paths = out; else gone.add(m.id);
+        continue;
+      }
+      for (const raw of m.paths) {
+        // 2026-11-03 사용자 신고 “S펜 지우개가 버벅이고 잘 안 지워진다”: 전에는 선을 잘게 쪼갠 점들로 견주고 그 점들을 그대로 남겨,
+        // 지울수록 선이 무거워졌다. 이제 마디마다 지우개 동그라미와 만나는 자리만 셈해 그 자리에서 자른다(점은 끊긴 끝 둘만 더해진다)
+        const cut = Reader.cutPath(raw, px, py, tol);
+        if (cut === null) { out.push(raw); continue; }
+        hit = true;
+        out.push(...cut);
+      }
+      if (!hit) continue;
+      changed = true;
+      if (out.length) m.paths = out; else gone.add(m.id);
+    }
+    // 펜 필기가 아닌 Folane 표시(하이라이트·밑줄·쪽지·그림·글상자)는 닿으면 통째로
+    const hit = this.hitTest(x, y);
+    if (hit && hit.kind !== "ink") { gone.add(hit.id); changed = true; }
+    if (gone.size) {
+      this.marks = this.marks.filter((m) => !gone.has(m.id));
+      for (const id of gone) { this.lookups.delete(id); if (this.selectedId === id) this.selectedId = null; if (this.activeId === id) this.activeId = null; }
+    }
+    if (changed) { this.erasing.live = true; this.drawPageSoon(page); return; }
+    // 문서에 그려 넣어진 표시는 모았다가 놓을 때(원본을 고친다)
+    const t = this.eraserTarget(x, y);
+    if (t?.type === "drawn" && !this.erasing.targets.some((o) => this.sameTarget(o, t))) {
+      this.erasing.targets.push(t);
+      this.drawPageSoon(t.page);
+    }
+  }
+
+  moveEraser(x, y) {
+    this.showEraserCursor(x, y);
+    if (this.erasing) {
+      // 빨리 끌어도 사이를 빠뜨리지 않게 지우개 반지름의 절반마다 짚는다
+      const [lx, ly] = this.erasing.last;
+      const step = Math.max(2, this.eraserRadius() / 2);
+      const steps = Math.max(1, Math.round(Math.hypot(x - lx, y - ly) / step));
+      for (let k = 1; k <= steps; k++) this.eraseAt(lx + (x - lx) * k / steps, ly + (y - ly) * k / steps);
+      this.erasing.last = [x, y];
+      return;
+    }
+    const t = this.eraserTarget(x, y);
+    if (this.sameTarget(t, this.eraserHover) || (!t && !this.eraserHover)) return;
+    this.eraserHover = t;
+    this.drawAll();
+  }
+
+  /** 지우개 자리를 보여 주는 동그라미 */
+  showEraserCursor(x, y) {
+    if (this.tool !== "eraser" && !this.penEraser) return this.hideEraserCursor();
+    const d = this.eraserRadius() * 2;
+    if (!this.eraserCursor) { this.eraserCursor = el("div.eraser-cursor"); this.stage.append(this.eraserCursor); }
+    const [sx, sy] = this.stagePoint(x, y);
+    Object.assign(this.eraserCursor.style, { width: `${d}px`, height: `${d}px`, transform: `translate(${sx - d / 2}px, ${sy - d / 2}px)`, display: "block" });
+  }
+
+  hideEraserCursor() { if (this.eraserCursor) this.eraserCursor.style.display = "none"; }
+
+  async commitEraser() {
+    const targets = this.erasing?.targets ?? [];
+    const live = this.erasing?.live, before = this.erasing?.before;
+    this.erasing = null;
+    this.eraserHover = null;
+    if (!this.touchMode || this.tool !== "eraser") this.hideEraserCursor();
+    if (live) {
+      // 끄는 동안 지운 것을 되돌리기 한 번으로
+      this.undoStack.push(before);
+      if (this.undoStack.length > 200) this.undoStack.shift();
+      this.redoStack = [];
+      this.hideBar();
+      this.changed();
+    }
+    if (this.touchMode) this.hideEraserCursor();
+    const byPage = {};
+    for (const t of targets.filter((t) => t.type === "drawn")) (byPage[t.page] = byPage[t.page] ?? []).push(t.id);
+    if (Object.keys(byPage).length) {
+      const r = await window.yeobaek.erase(byPage);
+      if (!r.ok) { this.toast(`지우지 못했습니다: ${r.error}`); this.drawAll(); return; }
+      this.undoStack.push({ base: r.token });
+      this.redoStack = [];
+      await this.loadPdf(r.bytes, true);
+      this.changed();
+    }
+    this.drawAll();
+  }
+
+  /** 지우개로 바꾼 원본을 되돌리기·다시 하기(같은 번호로 맞바꾼다) */
+  async swapBase(token) {
+    const r = await window.yeobaek.baseSwap(token);
+    if (!r.ok) { this.toast(r.error); return false; }
+    await this.loadPdf(r.bytes, true);
+    this.changed();
+    return true;
+  }
+
+  stagePoint(x, y) {
+    const r = this.stage.getBoundingClientRect();
+    return [x - r.left, y - r.top];
+  }
+
+  clientFromStage(sx, sy) {
+    const r = this.stage.getBoundingClientRect();
+    return [sx + r.left, sy + r.top];
+  }
+
+  beginStroke(x, y, pressure = null) {
+    const page = this.pageAt(x, y, true);
+    if (page < 0) return;
+    let start = [x, y];
+    const edge = this.ruler.visible ? this.ruler.edgeNear(...this.stagePoint(x, y), 2 + this.penWidth * this.viewer.currentScale) : null;
+    if (edge) start = this.clientFromStage(...projectOnto(this.stagePoint(x, y), edge));
+    this.stroke = { page, edge, start, last: start, anchor: [x, y], straight: false, points: [withPressure(this.clientToPdf(page, ...start), pressure)] };
+    this.preview = { page, points: this.stroke.points, glow: false, live: true };
+    this.restartHold();
+    this.drawLiveSoon(page);
+  }
+
+  continueStroke(x, y, pressure = null) {
+    const s = this.stroke;
+    if (s.edge) {
+      const q = this.clientFromStage(...projectOnto(this.stagePoint(x, y), s.edge));
+      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.last = q;
+    } else if (s.shape) {
+      // 도형으로 바꾼 뒤에는 움직여도 그대로(손을 떼면 그 도형으로 남는다)
+    } else if (s.straight) {
+      const q = this.constrained(x, y);
+      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.last = q;
+    } else {
+      if (Math.hypot(x - s.last[0], y - s.last[1]) >= 1) {
+        s.points.push(withPressure(this.clientToPdf(s.page, x, y), pressure));
+        s.last = [x, y];
+      }
+    }
+    if (Math.hypot(x - s.anchor[0], y - s.anchor[1]) > 3) {
+      s.anchor = [x, y];
+      this.restartHold();
+    }
+    this.preview = { page: s.page, points: s.points, glow: this.preview?.glow, live: !this.preview?.glow };
+    // 긋는 동안에는 쪽의 다른 표시는 그대로 두고 그리는 선만 따로 얇은 층에 그린다(1.21.21, 펜 버벅임)
+    if (this.preview.live) this.drawLiveSoon(s.page); else this.drawPageSoon(s.page);
+  }
+
+  /** 그리는 중인 선만 담는 층(쪽 표시 층 위) */
+  drawLiveSoon(index) {
+    if (this.liveFrame) return;
+    this.liveFrame = requestAnimationFrame(() => {
+      this.liveFrame = 0;
+      const pv = this.pageView(index), vp = this.baseViewport(index);
+      if (!pv?.div || !vp || !this.preview || this.preview.page !== index) return;
+      let layer = pv.div.querySelector(":scope > .yb-live");
+      if (!layer) { layer = el("div.yb-overlay.yb-live"); pv.div.append(layer); }
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", `0 0 ${vp.width} ${vp.height}`);
+      svg.setAttribute("preserveAspectRatio", "none");
+      const add = (tag, attrs) => { const node = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); svg.append(node); return node; };
+      inkPath(add, vp, this.preview.points, this.penWidth, css(this.penColor()));
+      layer.replaceChildren(svg);
+    });
+  }
+
+  clearAllLive() {
+    if (this.liveFrame) { cancelAnimationFrame(this.liveFrame); this.liveFrame = 0; }
+    for (const l of this.root?.querySelectorAll?.(".yb-live") ?? []) l.replaceChildren();
+  }
+
+  clearLive(index) {
+    if (this.liveFrame) { cancelAnimationFrame(this.liveFrame); this.liveFrame = 0; }
+    this.pageView(index)?.div?.querySelector(":scope > .yb-live")?.replaceChildren();
+  }
+
+  /**
+   * 긋는 동안의 다시 그리기는 화면 한 번 갱신에 한 번만(2026-11-03, 사용자 신고 “너무 버벅임, 사양이 낮아도 써야”).
+   * 펜은 초당 240번까지 점을 보내는데 그때마다 쪽의 모든 표시를 다시 그려 느린 기기에서 선이 밀렸다.
+   */
+  drawPageSoon(index) {
+    this.pendingDraw = this.pendingDraw ?? new Set();
+    this.pendingDraw.add(index);
+    if (this.drawFrame) return;
+    this.drawFrame = requestAnimationFrame(() => {
+      this.drawFrame = 0;
+      const pages = [...this.pendingDraw];
+      this.pendingDraw.clear();
+      for (const p of pages) this.drawPage(p);
+    });
+  }
+
+  restartHold() {
+    clearTimeout(this.holdTimer);
+    if (!this.stroke || this.stroke.edge || this.stroke.straight) return;
+    this.holdTimer = setTimeout(() => this.straighten(), HOLD_MS);
+  }
+
+  /**
+   * 꾹 누르고 있으면 그린 모양을 반듯하게 바꾼다. 닫힌 모양은 원·타원·사각형·삼각형(1.32, 사용자 “원을 그리면 원으로 보정”),
+   * 열린 선은 시작점~지금 점 직선(거의 가로·세로면 딱 맞춘다). 닫혔는데 맞는 도형이 없으면 그대로 둔다
+   */
+  straighten() {
+    const s = this.stroke;
+    if (!s || s.straight || s.edge || s.points.length < 2) return;
+    const shape = recognize(s.points);
+    if (shape && shape.kind !== "line") {
+      s.straight = true;
+      s.shape = shape.kind;
+      s.points = shape.points.map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]);
+    } else {
+      const gapPx = Math.hypot(s.last[0] - s.start[0], s.last[1] - s.start[1]);
+      if (gapPx < 12) return;
+      const pdfLen = s.points.reduce((n, p, i) => i ? n + Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) : 0, 0);
+      const a = s.points[0], b = s.points[s.points.length - 1];
+      // 처음과 끝이 가까운데 길게 돌아온 선(닫힌 낙서)은 직선으로 바꾸지 않는다
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) * 3 < pdfLen && !shape) return;
+      s.straight = true;
+      const q = this.constrained(...s.last);
+      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.last = q;
+    }
+    this.preview = { page: s.page, points: s.points, glow: true };
+    this.clearLive(s.page);
+    this.drawPage(s.page);
+    setTimeout(() => { if (this.preview) { this.preview.glow = false; this.drawPage(s.page); } }, 220);
+  }
+
+  constrained(x, y) {
+    const [sx, sy] = this.stroke.start;
+    const angle = Math.abs(Math.atan2(y - sy, x - sx) * 180 / Math.PI);
+    if (angle < 7 || angle > 173) return [x, sy];
+    if (Math.abs(angle - 90) < 7) return [sx, y];
+    return [x, y];
+  }
+
+  endStroke(x, y) {
+    clearTimeout(this.holdTimer);
+    const s = this.stroke;
+    this.stroke = null;
+    this.preview = null;
+    if (!s) return;
+    const len = s.points.reduce((acc, p, i) => i ? acc + Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) : 0, 0);
+    if (len * this.viewer.currentScale < 3) {
+      this.clearLive(s.page);
+      this.drawPage(s.page);
+      const hit = this.hitTest(x, y);
+      if (hit) this.selectMark(hit.id);
+      return;
+    }
+    const points = s.shape ? s.points : s.straight || s.edge ? [s.points[0], s.points[s.points.length - 1]] : smooth(s.points);
+    const text = this.textAbove(s.page, points);
+    const m = this.addMark({
+      id: uuid(), kind: "ink", color: this.penColor(), text, memo: "", lookup: null,
+      parts: [], paths: [points], width: this.penWidth, page: s.page, point: null,
+    }, { light: true });
+    this.clearLive(s.page);
+  }
+
+  /** 거의 가로로 그은 선이면, 선 바로 위 줄에서 선의 왼쪽 끝~오른쪽 끝 사이 낱말을 읽는다. */
+  textAbove(page, points) {
+    const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const width = maxX - minX;
+    if (width < 10 || maxY - minY > Math.max(12, width * 0.2)) return null;
+    const lineY = (minY + maxY) / 2;
+    const layer = this.pageView(page)?.div?.querySelector(".textLayer");
+    if (!layer) return null;
+    const pieces = [];
+    for (const span of layer.querySelectorAll("span")) {
+      const str = span.textContent;
+      if (!str || !str.trim() || span.children.length) continue;
+      const r = span.getBoundingClientRect();
+      if (r.width < 1) continue;
+      const [x1, y1, x2, y2] = this.clientRectToPdf(page, r);
+      if (y1 < lineY - 6 || y1 > lineY + 16) continue;
+      if (x2 < minX - 2 || x1 > maxX + 2) continue;
+      // 글자마다 실제 자리를 잰다(빈칸은 한글보다 좁아 글자 수로 나누면 뒤로 갈수록 어긋난다). 빈칸은 세지 않는다.
+      const chars = [...str];
+      const node = span.firstChild?.nodeType === Node.TEXT_NODE ? span.firstChild : null;
+      const range = document.createRange();
+      const step = (x2 - x1) / chars.length;
+      let first = -1, last = -1, offset = 0;
+      chars.forEach((ch, i) => {
+        let cx = x1 + (i + 0.5) * step;
+        if (node) {
+          range.setStart(node, offset);
+          range.setEnd(node, offset + ch.length);
+          const cr = range.getBoundingClientRect();
+          if (cr.width > 0) cx = this.clientToPdf(page, cr.left + cr.width / 2, cr.top + cr.height / 2)[0];
+        }
+        offset += ch.length;
+        if (!ch.trim()) return;
+        if (cx >= minX - 2 && cx <= maxX + 2) { if (first < 0) first = i; last = i; }
+      });
+      if (first < 0) continue;
+      while (first > 0 && chars[first - 1].trim()) first--;
+      while (last < chars.length - 1 && chars[last + 1].trim()) last++;
+      pieces.push({ x: x1, text: chars.slice(first, last + 1).join("") });
+    }
+    pieces.sort((a, b) => a.x - b.x);
+    const text = cleanText(pieces.map((p) => p.text).join(" "));
+    return text || null;
+  }
+
+  // ---------- 찾기 ----------
+
+  // ---------- 글자 층이 깨진 PDF(1.19.2) ----------
+  // 화면에는 ‘생성형 인공지능’이 보여도 고른 글이 ‘리덴셜그 역량기반’처럼 나오는 PDF가 있다(사용자 KCI 논문).
+  // 고른 글을 쓸 때 그 자리를 글자 인식과 견주고, 다르면 인식한 글을 쓴다. 한 번 멀쩡하다고 나오면 그 문서는 더 보지 않는다.
+
+  /** 고른 자리의 화면 글자. sel = { text, parts } */
+  async screenText(sel) {
+    const layer = sel?.text ?? "";
+    if (this.brokenLayer === false || !sel?.parts?.[0] || !this.pdf) return layer;
+    // 1.35.5(사용자 “모바일에서 참고문헌 찾기가 안 된다”): 휴대폰 웹뷰에서는 글자 인식이 끝나지 않거나 아주 오래 걸려
+    // ‘고른 글을 확인하는 중…’에서 문헌 찾기·AI 설명이 멈췄다. 15초 안에 못 끝내거나 실패하면 글자 층을 그대로 쓴다
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 15000); });
+    try {
+      const text = await Promise.race([this.screenTextNow(sel, layer), late]);
+      if (text == null && this.brokenLayer === null) this.brokenLayer = false;
+      return text ?? layer;
+    } catch {
+      if (this.brokenLayer === null) this.brokenLayer = false;
+      return layer;
+    } finally { clearTimeout(timer); }
+  }
+
+  async screenTextNow(sel, layer) {
+    // 1.29.1(스토어 화면 사진을 찍다 찾음: ‘필터 버블’이 ‘블이’로 바뀜): 전에는 고른 자리 하나만 글자 인식해 견주고,
+    // 짧은 낱말을 잘못 읽으면 멀쩡한 문서도 깨졌다고 판정했다. 이제 그 쪽 전체를 한 번 글자 인식해 쪽 글끼리 견준다.
+    // 판정이 나기 전이나 판정할 수 없는 쪽(글이 거의 없음)에서는 글자 층을 그대로 쓴다
+    if (this.brokenLayer === null) {
+      if (layerVerdict(await this.pageText(sel.parts[0].page).catch(() => ""), layer) === true) this.brokenLayer = true;
+      // 안드로이드 웹뷰는 쪽 전체 글자 인식이 너무 느려 판정만을 위해 돌리지 않는다(1.35.5). 글자 층이 눈에 띄게 깨졌을 때만 인식한다
+      else if (document.documentElement.classList.contains("platform-android") && !globalThis.__FOLANE_IOS) this.brokenLayer = false;
+      else this.brokenLayer = await this.judgeLayer(sel.parts[0].page);
+    }
+    if (this.brokenLayer !== true) return layer;
+    const { readSelection } = await import("./ocr.js");
+    const text = await readSelection(this.pdf, sel.parts[0], layer);
+    this.screenCache = { layer, page: sel.parts[0].page, text };
+    return text;
+  }
+
+  /** 쪽 하나를 글자 인식해 글자 층과 견준다(문서마다 한 번). true 깨짐 · false 멀쩡 · null 판정 못 함(글이 적거나 인식 실패) */
+  judgeLayer(index) {
+    if (this.layerJudge) return this.layerJudge;
+    this.layerJudge = (async () => {
+      try {
+        const layerText = await this.pageText(index);
+        if (layerText.replace(/\s/g, "").length < 40) return null;
+        const { runOCR } = await import("./ocr.js");
+        const [r] = await runOCR(this.pdf, [index]);
+        const seen = (r?.lines ?? []).map((l) => l.map((w) => w.text).join(" ")).join("\n").normalize("NFC");
+        if (seen.replace(/\s/g, "").length < 30) return null;
+        this.ocrText.set(index, seen);
+        // 번역의 textOverlap과 같은 기준(짧은 쪽을 분모로 한 글자 쌍 겹침): 정상은 0.7 넘게, 깨진 층은 0.2 아래
+        return overlapText(layerText, seen) < 0.35;
+      } catch { return null; } finally { setTimeout(() => { if (this.brokenLayer === null) this.layerJudge = null; }, 0); }
+    })();
+    return this.layerJudge;
+  }
+
+  /** 방금 만든 표시의 글을 화면 글자로 고친다(글자 층이 깨진 문서에서만 바뀐다) */
+  async fixMarkText(id, sel) {
+    if (this.brokenLayer === false) return;
+    const text = termText(await this.screenText(sel));
+    const m = this.mark(id);
+    if (!m || !text || text === m.text) return;
+    m.text = text;
+    this.changed();
+    this.rail.render();
+  }
+
+  /** 쪽 본문(문맥): 글자 층이 깨진 문서면 그 쪽을 글자 인식한 글. wait가 아니면 기다리지 않고 시작만 한다. */
+  async contextPage(index, wait = true) {
+    await this.pageText(index);
+    if (this.brokenLayer !== true || this.ocrText.has(index)) return;
+    const job = (async () => {
+      try {
+        const { runOCR } = await import("./ocr.js");
+        const [r] = await runOCR(this.pdf, [index]);
+        this.ocrText.set(index, (r?.lines ?? []).map((l) => l.map((w) => w.text).join(" ")).join("\n").normalize("NFC"));
+      } catch { /* 글자 층 그대로 */ }
+    })();
+    if (wait) await job;
+  }
+
+  pageTextNow(index) {
+    return (this.brokenLayer === true && this.ocrText.get(index)) || this.textCache.get(index)?.text;
+  }
+
+  async pageText(index) {
+    if (index === undefined || index < 0) return "";
+    if (this.textCache.has(index)) return this.textCache.get(index).text;
+    const page = await this.pdf.getPage(index + 1);
+    const content = await page.getTextContent();
+    const text = content.items.map((it) => (it.str ?? "") + (it.hasEOL ? "\n" : "")).join("");
+    this.textCache.set(index, { text });
+    return text;
+  }
+
+  async runSearch(query) {
+    const q = query.trim();
+    if (!q) { this.clearSearch(); return; }
+    this.setSidebar(true);
+    this.sidebar.setMode("search");
+    // 띄어쓰기는 보지 않고 찾는다. 글자 인식한 쪽은 ‘20세기’가 ‘20 세기’로 갈라져 있기도 하다.
+    const results = [];
+    const needle = q.toLowerCase().replace(/\s+/g, "");
+    for (let i = 0; i < this.pdf.numPages; i++) {
+      const text = (await this.pageText(i)).replace(/\n/g, " ");
+      const at = [];
+      let hay = "";
+      for (let k = 0; k < text.length; k++) {
+        if (/\s/.test(text[k])) continue;
+        hay += text[k].toLowerCase();
+        while (at.length < hay.length) at.push(k);
+      }
+      let found = hay.indexOf(needle);
+      while (found >= 0 && results.length < 500) {
+        const start = at[found], end = at[found + needle.length - 1] + 1;
+        results.push({ page: i, snippet: cleanText(text.slice(Math.max(0, start - 24), end + 36)) });
+        found = hay.indexOf(needle, found + needle.length);
+      }
+    }
+    this.searchResults = { query: q, results };
+    this.eventBus.dispatch("find", { source: this, type: "", query: q, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: false, matchDiacritics: true });
+    this.sidebar.render();
+  }
+
+  clearSearch() {
+    this.searchResults = null;
+    this.eventBus.dispatch("find", { source: this, type: "", query: "", caseSensitive: false, entireWord: false, highlightAll: false, findPrevious: false, matchDiacritics: true });
+    if (this.sidebar.mode === "search") this.sidebar.setMode("thumbs");
+  }
+
+  goToPage(index) {
+    this.rememberSpot();
+    this.viewer.scrollPageIntoView({ pageNumber: index + 1 });
+  }
+
+  revealMark(id) {
+    const m = this.mark(id);
+    if (!m) return;
+    this.rememberSpot();
+    this.selectedId = id;
+    const page = PAGED.has(m.kind) ? m.page : m.parts[0]?.page;
+    const rect = this.markClientRect(m);
+    const cr = this.container.getBoundingClientRect();
+    if (!rect || rect.top < cr.top + 30 || rect.bottom > cr.bottom - 30) {
+      const box = this.markBox(m, page);
+      this.viewer.scrollPageIntoView({ pageNumber: page + 1, destArray: [null, { name: "XYZ" }, box ? box[0] - 40 : null, box ? box[3] + 120 : null, null] });
+    }
+    this.drawAll();
+  }
+
+  // ---------- 스캔 PDF 글자 인식 ----------
+
+  /** 글자 정보가 없는 쪽. 글자 수가 아니라 ‘글자(letter)’ 수로 센다(쪽 번호 ‘- 1 -’만 글자인 PDF를 놓치지 않게).
+   *  글자가 조금뿐인데 쪽에 잉크가 많으면(본문이 그림·선) 그 쪽도 인식할 쪽으로 본다. 맥판 OCR.pagesNeedingText와 같다. */
+  async detectScanned() {
+    const pages = [];
+    for (let i = 0; i < this.pdf.numPages; i++) {
+      const letters = letterCount(await this.pageText(i));
+      if (letters < 5 || (letters < 200 && await this.inkRatio(i) > 0.03)) pages.push(i);
+    }
+    this.scanned = pages;
+    this.ocrState = pages.length ? (pages.length * 2 >= this.pdf.numPages ? "needed" : "needed-quiet") : "none";
+    this.renderBanner();
+    if (this.sidebar.mode === "search") this.sidebar.render();
+  }
+
+  /** 작게 그려 본 쪽에서 어두운 점의 비율(본문 글이 있는 쪽은 보통 3% 넘는다) */
+  async inkRatio(index) {
+    const page = await this.pdf.getPage(index + 1);
+    const vp = page.getViewport({ scale: 0.3 });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.ceil(vp.width));
+    canvas.height = Math.max(1, Math.ceil(vp.height));
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let dark = 0;
+    for (let k = 0; k < d.length; k += 4) if (0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2] < 170) dark++;
+    return dark / (canvas.width * canvas.height);
+  }
+
+  renderBanner() {
+    this.bannerEl?.remove();
+    this.bannerEl = null;
+    let content = null;
+    if (this.ocrState === "needed") {
+      content = [
+        iconEl("scan"),
+        el("div", {}, el("div.t1", { text: "글자 정보가 없는 스캔 PDF입니다" }), el("div.t2", { text: `글자를 인식하면 찾기·밑줄·위키 찾아보기를 쓸 수 있습니다 (${this.scanned.length}쪽)` })),
+        el("button.btn.primary.small", { type: "button", text: "글자 인식하기", onclick: () => this.askOCR() }),
+        iconButton("close", "닫기 · 찾기 칸에서 다시 인식할 수 있습니다", () => { this.ocrState = "dismissed"; this.renderBanner(); }),
+      ];
+    } else if (this.ocrState === "running") {
+      // 진행 창(2026-11-03 사용자 요청 “기능 전체를 인터랙티브하게”): 지금 읽는 쪽 그림 위로 읽는 줄이 지나가고,
+      // 막대·읽은 쪽·찾은 줄·남은 시간·멈추기를 함께 보여 준다. 숫자만 바뀔 때는 updateOCRCard로 고친다
+      this.bannerEl = this.ocrCard();
+      (this.floatLayer.parentNode ?? this.floatLayer).append(this.bannerEl);
+      this.updateOCRCard();
+      return;
+    } else if (this.ocrState === "finished") {
+      const r = this.ocrResult;
+      content = [el("span.ocr-done-mark", {}, iconEl("check")), el("div", {},
+        el("div.t1", { text: this.ocrDone ? `${this.ocrDone}쪽에서 줄 ${(r?.lines ?? 0).toLocaleString()}개를 읽었습니다${r?.stopped ? " (멈춘 곳까지)" : ""}` : r?.stopped ? "읽기 전에 멈췄습니다" : "인식할 수 있는 글자를 찾지 못했습니다" }),
+        this.ocrDone ? el("div.t2", { text: `이제 찾기·밑줄·찾아보기가 됩니다${r?.secs ? ` · ${r.secs < 60 ? `${Math.round(r.secs)}초` : `${Math.floor(r.secs / 60)}분 ${Math.round(r.secs % 60)}초`} 걸렸습니다` : ""}` }) : null)];
+    }
+    // 일러스트·포토샵 파일을 보는 중(1.13): 글자 인식 안내보다 먼저 보여 준다
+    if (this.doc.source && !this.sourceDismissed && this.ocrState !== "running") {
+      content = [
+        iconEl("save"),
+        el("div", {}, el("div.t1", { text: `${this.doc.source} 파일을 보고 있습니다. 원본은 바꾸지 않습니다` }), el("div.t2", { text: document.documentElement.classList.contains("platform-android") ? "메모·표시를 남기려면 PDF로 저장하십시오" : "메모·표시를 남기려면 PDF로 저장하십시오 (Ctrl+S)" })),
+        el("button.btn.primary.small", { type: "button", text: "PDF로 저장…", onclick: () => this.saveAsPDF() }),
+        iconButton("close", "닫기", () => { this.sourceDismissed = true; this.renderBanner(); }),
+      ];
+    }
+    if (!content) return;
+    this.bannerEl = el("div.banner.flyout", {}, content);
+    this.floatLayer.append(this.bannerEl);
+  }
+
+  /** 툴바 ‘글자 인식’: 글자 없는 쪽이 있으면 인식하고, 없으면 이미 글자가 있다고 알린다 */
+  async ocrButtonPressed() {
+    if (this.ocrState === "running") return;
+    await this.detectScanned();
+    if (!this.scanned.length) { this.toast("이 문서는 모든 쪽에 이미 글자 정보가 있습니다. 글자 인식은 스캔한 쪽에만 합니다."); return; }
+    this.askOCR();
+  }
+
+  /**
+   * 글자 인식 범위 묻기(1.21.2, 사용자 요청 “전체를 할지 선택될 페이지를 할지 물었음”).
+   * 글자 없는 쪽이 한 쪽뿐이면 묻지 않고 바로 한다. 고른 범위 안의 글자 없는 쪽만 인식한다.
+   */
+  askOCR() {
+    if (!this.pdf || this.ocrState === "running" || !this.scanned.length) return;
+    if (this.scanned.length === 1) { this.startOCR(); return; }
+    const total = this.pdf.numPages;
+    const current = this.viewer.currentPageNumber ?? 1;
+    const need = (a, b) => this.scanned.filter((i) => i + 1 >= a && i + 1 <= b); // scanned는 0부터
+    const num = (value, label) => el("input.tr-num", { type: "number", min: "1", max: String(total), value: String(value), "aria-label": label });
+    const from = num(current, "시작 쪽");
+    const to = num(Math.min(total, current + 4), "끝 쪽");
+    const scope = (value, label, checked) => el("label.tr-radio", {}, el("input", { type: "radio", name: "ocr-scope", value, checked }), label);
+    const close = () => overlay.remove();
+    const go = () => {
+      const mode = overlay.querySelector("input[name=ocr-scope]:checked")?.value ?? "all";
+      let a = 1, b = total;
+      if (mode === "page") a = b = current;
+      else if (mode === "range") { a = Math.max(1, Math.min(total, Number(from.value) || 1)); b = Math.max(a, Math.min(total, Number(to.value) || a)); }
+      const pages = need(a, b);
+      close();
+      if (!pages.length) { this.toast(a === b ? `${a}쪽에는 이미 글자 정보가 있습니다` : `${a}–${b}쪽에는 이미 글자 정보가 있습니다`); return; }
+      this.startOCR(pages);
+    };
+    const overlay = el("div.sig-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
+      el("div.sig-dialog.tr-dialog.flyout", { role: "dialog", "aria-label": "글자 인식 범위" },
+        el("h3", { text: "글자 인식 범위" }),
+        el("p.sig-lead", { text: `글자 정보가 없는 쪽이 ${this.scanned.length}쪽입니다. 쪽이 많으면 오래 걸리니, 지금 읽을 쪽만 먼저 해도 됩니다. 이미 글자가 있는 쪽은 건너뜁니다.` }),
+        el("div.tr-row.sp-scopes", {},
+          scope("all", `문서 전체 (글자 없는 ${this.scanned.length}쪽)`, true),
+          scope("page", `이 쪽(${current}쪽)만`, false),
+          el("label.tr-radio", {}, el("input", { type: "radio", name: "ocr-scope", value: "range" }), from, "–", to, "쪽")),
+        el("div.sig-row.end", {},
+          el("button.btn", { type: "button", text: "취소", onclick: close }),
+          el("button.btn.primary", { type: "button", text: "글자 인식하기", onclick: go }))));
+    for (const input of [from, to]) input.addEventListener("focus", () => { overlay.querySelector("input[value=range]").checked = true; });
+    this.root.append(overlay);
+    overlay.querySelector(".btn.primary").focus();
+  }
+
+  /** 글자 인식 진행 창의 뼈대(쪽 그림·읽는 줄·글·막대·멈추기) */
+  ocrCard() {
+    this.ocrThumb = el("canvas.ocr-thumb", { width: "60", height: "80" });
+    return el("div.banner.flyout.ocr-card", { role: "status", "aria-live": "polite" },
+      el("div.ocr-sheet", {}, this.ocrThumb, el("div.ocr-scan", { "aria-hidden": "true" })),
+      el("div.ocr-body", {},
+        el("div.t1.ocr-title"),
+        el("div.ocr-bar", {}, el("div.ocr-fill")),
+        el("div.t2.ocr-sub")),
+      el("button.btn.small.ocr-stop", { type: "button", text: "멈추기", title: "지금까지 읽은 쪽은 남기고 멈춥니다", onclick: (e) => {
+        this.ocrStopping = true;
+        e.currentTarget.disabled = true;
+        e.currentTarget.textContent = "멈추는 중…";
+      } }));
+  }
+
+  updateOCRCard() {
+    const card = this.bannerEl;
+    const p = this.ocrProgress;
+    if (!card?.classList.contains("ocr-card") || !p) return;
+    const secs = (Date.now() - p.startedAt) / 1000;
+    const reading = p.reading ?? null;
+    card.querySelector(".ocr-title").textContent = reading !== null ? `글자를 읽는 중 · ${reading + 1}쪽` : p.done >= p.total ? "글자 층을 PDF에 넣는 중…" : "글자 인식을 준비하는 중…";
+    card.querySelector(".ocr-fill").style.width = `${Math.round(((p.done + (reading !== null ? 0.35 : 0)) / Math.max(1, p.total)) * 100)}%`;
+    // 남은 시간은 쪽 두 개를 읽은 뒤부터 어림한다(첫 쪽은 인식기 준비 시간이 섞인다)
+    const left = p.done >= 2 && p.done < p.total ? ((secs - p.firstAt) / (p.done - 1)) * (p.total - p.done) : null;
+    card.querySelector(".ocr-sub").textContent = [`${p.done}/${p.total}쪽`, p.lines ? `줄 ${p.lines.toLocaleString()}개` : null,
+      left !== null ? `약 ${left < 60 ? `${Math.max(1, Math.round(left))}초` : `${Math.round(left / 60)}분`} 남음` : null, p.engine || null].filter(Boolean).join(" · ");
+    if (reading !== null && this.ocrThumbPage !== reading) {
+      this.ocrThumbPage = reading;
+      this.drawOCRThumb(reading);
+    }
+  }
+
+  async drawOCRThumb(index) {
+    const canvas = this.ocrThumb;
+    try {
+      const page = await this.pdf.getPage(index + 1);
+      const base = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: 120 / Math.max(base.width, base.height) });
+      if (this.ocrThumbPage !== index || !canvas?.isConnected) return;
+      canvas.width = Math.round(vp.width);
+      canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
+    } catch { /* 그림은 꾸밈이라 못 그려도 된다 */ }
+  }
+
+  async startOCR(only = null) {
+    if (!this.scanned.length || this.ocrState === "running") return;
+    const targets = only ?? this.scanned;
+    this.ocrState = "running";
+    this.ocrStopping = false;
+    this.ocrThumbPage = null;
+    this.ocrProgress = { done: 0, total: targets.length, lines: 0, reading: null, engine: "", startedAt: Date.now(), firstAt: 0 };
+    this.renderBanner();
+    if (this.sidebar.mode === "search") this.sidebar.render();
+    let stopped = false;
+    try {
+      let pages;
+      try {
+        pages = await runOCR(this.pdf, targets, (done, total, info = {}) => {
+          const p = this.ocrProgress;
+          if (done === 1 && !p.firstAt) p.firstAt = (Date.now() - p.startedAt) / 1000;
+          Object.assign(p, { done, total, reading: info.reading ?? null, lines: info.lines ?? p.lines, engine: info.engine ?? p.engine });
+          this.updateOCRCard();
+        }, () => this.ocrStopping);
+      } catch (err) {
+        if (err.code !== "cancelled") throw err;
+        // 멈추기: 그때까지 읽은 쪽은 그대로 넣는다
+        pages = err.partial ?? [];
+        stopped = true;
+      }
+      this.ocrProgress.reading = null;
+      this.ocrProgress.done = this.ocrProgress.total;
+      this.updateOCRCard();
+      const withText = pages.filter((p) => p.lines.length);
+      this.ocrResult = { lines: withText.reduce((n, p) => n + p.lines.length, 0), secs: (Date.now() - this.ocrProgress.startedAt) / 1000, stopped };
+      this.ocrDone = withText.length;
+      if (withText.length) {
+        const res = await window.yeobaek.applyOCR(withText);
+        if (!res.ok) throw new Error(res.error);
+        await this.loadPdf(res.bytes, true);
+        this.status = "편집됨";
+        this.save();
+        this.save.flush();
+      }
+      this.ocrState = "finished";
+      this.renderBanner();
+      if (this.searchResults?.query) this.runSearch(this.searchResults.query);
+      setTimeout(() => { if (this.ocrState === "finished") { this.ocrState = "none"; this.renderBanner(); } }, 6000);
+    } catch (err) {
+      console.error("글자 인식 실패", err);
+      this.ocrState = "needed";
+      this.renderBanner();
+      this.toast(`글자 인식을 하지 못했습니다: ${err.message ?? err}`);
+    }
+  }
+
+  // ---------- 저장 ----------
+
+  async saveNow() {
+    if (this.doc.encrypted) return;
+    // 일러스트·포토샵 원본에는 쓰지 않는다: 바뀐 채로 두고 위쪽 안내로 PDF 저장을 권한다(1.13)
+    if (this.doc.source) {
+      this.status = "편집됨 · PDF로 저장 전";
+      this.updateTitle();
+      this.sourceDismissed = false;
+      this.renderBanner();
+      return { ok: false, source: true };
+    }
+    this.status = "저장 중…";
+    this.updateTitle();
+    const res = await window.yeobaek.saveMarks(this.marks.map(stripMark));
+    this.status = res.ok ? "저장됨" : "저장 못 함";
+    this.updateTitle();
+    if (!res.ok) this.toast(res.error);
+    this.lastSave = res;
+    if (res.ok) this.afterSave?.();
+    return res;
+  }
+
+  /** folane:// 링크로 열었을 때(1.26): 그 표시가 있으면 표시로, 없으면 그 쪽으로 */
+  jumpTo(jump) {
+    if (!jump || !this.pdf) return;
+    const m = jump.mark && this.mark(jump.mark);
+    if (m) { this.revealMark(m.id); this.selectMark(m.id); return; }
+    const page = Math.min(this.pdf.numPages, Math.max(1, Number(jump.page) || 1));
+    this.goToPage(page - 1);
+  }
+
+  /** 일러스트·포토샵 창: 표시를 넣은 PDF를 따로 만들고, 이 창은 그 PDF로 이어서 쓴다 */
+  async saveAsPDF() {
+    const res = await window.yeobaek.saveAsPDF(this.marks.map(stripMark));
+    if (res.canceled) return res;
+    if (!res.ok) { this.toast(res.error); return res; }
+    this.doc.source = null;
+    this.doc.path = res.path;
+    this.doc.name = res.name;
+    this.titleName.textContent = res.name;
+    this.status = "저장됨";
+    this.updateTitle();
+    this.renderBanner();
+    this.toast(`${res.name}(으)로 저장했습니다. 이제 이 PDF에 바로 저장됩니다.`);
+    return res;
+  }
+
+  async flush() {
+    if (this.save.pending()) this.save.flush();
+    if (this.savePromise) await this.savePromise;
+  }
+
+  // ---------- 키보드·메뉴 ----------
+
+  bindKeys() {
+    document.addEventListener("keydown", (e) => {
+      const typing = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
+      if (mod && e.key.toLowerCase() === "y" && !typing) { e.preventDefault(); this.redo(); return; }
+      if (mod && !e.altKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) { e.preventDefault(); this.searchInput.focus(); this.searchInput.select(); return; }
+      if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); if (this.doc.source) this.saveAsPDF(); else this.save.flush(); return; }
+      if (mod && e.key.toLowerCase() === "p") { e.preventDefault(); this.printDocument(); return; }
+      if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); this.zoom(1.15); return; }
+      if (mod && e.key === "-") { e.preventDefault(); this.zoom(1 / 1.15); return; }
+      if (mod && e.key === "0") { e.preventDefault(); this.fitWidth(); return; }
+      if (mod && e.shiftKey && e.code === "Digit2") { e.preventDefault(); this.setTwoPages(!this.twoPages); return; }
+      if (mod && e.shiftKey && e.code === "KeyH") { e.preventDefault(); this.toggleAllHidden(); return; }
+      // 뒤로·앞으로: Alt+←/→(윈도우·브라우저와 같게), 맥은 ⌘[ ⌘]
+      if (!typing && e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); e.key === "ArrowLeft" ? this.goBack() : this.goForward(); return; }
+      if (!typing && mod && (e.key === "[" || e.key === "]")) { e.preventDefault(); e.key === "[" ? this.goBack() : this.goForward(); return; }
+      if (typing || mod || e.altKey) return;
+      // 글자 단축키는 자판 자리(e.code)로 본다: 한글 입력 중이면 E가 ‘ㄷ’로 와서 단축키가 안 먹었다.
+      // HOU 펜슬 같은 블루투스 펜의 단추도 E(지우개)·P(펜)·B(붓)를 자판처럼 보낸다(2026-11-03 사용자 아이패드 기록)
+      const key = /^Key[A-Z]$/.test(e.code || "") ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+      const tool = TOOLS.find((t) => t.short.toLowerCase() === key) ?? (key === "b" ? TOOLS.find((t) => t.key === "pen") : null);
+      if (tool) {
+        // 펜 단추를 누르고 있으면 자판처럼 같은 키가 되풀이돼 지우개가 켜졌다 꺼졌다 했다(1.21.21, 사용자 “아이패드 펜슬 버튼을 바로 인식 안 함”)
+        if (e.repeat) { e.preventDefault(); return; }
+        // 지우개 단추를 한 번 더 누르면 앞서 쓰던 도구로 돌아간다(펜 단추를 지우개 켜고 끄기로 쓸 수 있게)
+        if (tool.key === "eraser" && this.tool === "eraser") this.setTool(this.toolBeforeEraser || "pen");
+        else { if (tool.key === "eraser" && this.tool !== "eraser") this.toolBeforeEraser = this.tool; this.setTool(tool.key); }
+        e.preventDefault();
+        return;
+      }
+      if (key === "r") { this.ruler.toggle(); e.preventDefault(); return; }
+      // [ ] : 고른 펜 선이 있으면 그 선의, 아니면 펜의 굵기를 한 단계씩
+      if (e.key === "[" || e.key === "]") {
+        const up = e.key === "]";
+        const sel = this.selectedId ? this.mark(this.selectedId) : null;
+        if (sel?.kind === "ink") this.setWidth(sel.id, PEN.step(sel.width || PEN.standard, up));
+        else this.setPenWidth(PEN.step(this.penWidth, up));
+        e.preventDefault();
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && this.selectedId) { this.remove(this.selectedId); e.preventDefault(); return; }
+      if (e.key === "Escape") { this.hideBar(); this.selectedId = null; this.clearSelection(); this.setTool("select"); this.drawAll(); }
+    });
+  }
+
+  bindMenu() {
+    const y = window.yeobaek;
+    y.on("ui:tool", (key) => this.setTool(key));
+    y.on("ui:hide-all", () => this.toggleAllHidden());
+    y.on("ui:papers", () => this.findPapersForPage());
+    y.on("ui:save", () => this.save.flush());
+    y.on("ui:print", () => this.printDocument());
+    y.on("ui:obsidian", () => openObsidianSheet(this));
+    y.on("ui:citenote", () => openCiteNote(this));
+    y.on("ui:jump", (j) => this.jumpTo(j));
+    y.on("ui:compress", () => this.openCompress());
+    y.on("ui:add-page", () => this.addNotePage());
+    y.on("ui:compress-progress", (k, n) => this.compressProgress?.(k, n));
+    y.on("ui:translate", () => this.translator.openDialog());
+    y.on("ui:speak", (what) => {
+      if (what === "page") this.speakPage();
+      else if (what === "document") this.speakDocument();
+      else if (what === "stop") voice.stopSpeaking();
+      else if (what === "save") this.saveSpeech();
+      else if (what === "range") this.openSpeakRange();
+    });
+    y.on("ui:voice-note", (dictate) => this.voiceNoteHere(dictate));
+    y.on("ui:toolbar-customize", () => openCustomize(this));
+    y.on("ui:guide", () => this.guide.start());
+    y.on("ui:rail-align", () => {
+      this.rail.setPacked(!this.rail.packed);
+      if (!this.showMargin) this.setMargin(true);
+      this.toast(this.rail.packed ? "메모를 메모 칸 맨 위부터 차곡차곡 놓습니다" : "메모를 문서의 표시 옆에 맞춰 놓습니다");
+    });
+    y.on("ui:undo", () => this.undo());
+    y.on("ui:redo", () => this.redo());
+    y.on("ui:find", () => { if (this.ribbon) { this.ribbon.toggleFind(true); return; } this.searchInput.focus(); this.searchInput.select(); });
+    y.on("ui:ruler", () => this.ruler.toggle());
+    y.on("ui:zoom", (f) => this.zoom(f));
+    y.on("ui:fit", () => this.fitWidth());
+    y.on("ui:sidebar", () => this.setSidebar(!this.showSidebar));
+    y.on("ui:margin", () => this.setMargin(!this.showMargin));
+    y.on("ui:ai", () => this.aiPanel.toggle(true));
+    y.on("ai:changed", () => { this.aiPanel.refresh(); this.refreshAIBadge(); });
+    y.on("doc:flush", async () => {
+      if (this.save.pending() || this.status === "편집됨") await this.saveNow();
+      y.flushed();
+    });
+  }
+
+  // ---------- 색 고르기 ----------
+
+  togglePalette() {
+    if (this.paletteEl) { this.paletteEl.remove(); this.paletteEl = null; return; }
+    const r = this.colorButton.getBoundingClientRect();
+    const swatches = el("div.row", {}, COLORS.map((c) => el(`button.big${c.key === this.colorKey ? ".on" : ""}`, {
+      type: "button", title: c.name, "aria-label": c.name, style: { background: css(c.base) },
+      onclick: () => { this.colorKey = c.key; saveSetting("color", c.key); this.refreshChrome(); this.togglePalette(); this.togglePalette(); },
+    })));
+    const widths = widthControl(this);
+    this.paletteEl = el("div.palette.flyout", { style: { left: `${Math.max(8, r.left - 110)}px`, top: `${r.bottom + 6}px`, position: "fixed" } },
+      el("h4", { text: "색" }), swatches, el("h4", { text: "펜 굵기" }), widths,
+      el("p", { text: "펜을 고르면 문서 위에 굵기 막대가 뜹니다. [ ] 키로 한 단계씩 바꿉니다. 펜으로 긋다가 손을 떼지 않고 꾹 누르고 있으면 반듯한 직선이 됩니다." }));
+    document.body.append(this.paletteEl);
+    setTimeout(() => document.addEventListener("mousedown", (e) => {
+      if (this.paletteEl && !this.paletteEl.contains(e.target) && !this.colorButton.contains(e.target)) { this.paletteEl.remove(); this.paletteEl = null; }
+    }, { once: true }), 0);
+  }
+
+  // ---------- 메모 카드용 ----------
+
+  railMarks() {
+    const visible = new Set(this.visiblePages());
+    return this.marks.filter((m) => {
+      // 글상자 글은 쪽 위 글이지 메모가 아니다(맥판에서 메모 카드가 글상자 글을 덮어쓰던 문제)
+      if (m.kind === "textbox") return false;
+      const shown = m.kind === "note" || m.memo || m.lookup || m.ai || m.voice || this.voiceBusy?.has(m.id) || this.lookups.has(m.id) || this.aiJobs.has(m.id) || m.id === this.activeId;
+      if (!shown || !this.cardShown(m)) return false;
+      // 1.25(사용자 “다른 쪽으로 넘어가면 이전 메모를 볼 수 없다, 접힌 채로 두면 된다”): 모든 쪽의 메모를 메모 칸에 두고,
+      // 보이는 쪽(앞뒤 한 쪽 포함)이 아닌 쪽은 메모 칸이 머리줄만 접어 보인다(rail.js isFar)
+      void visible;
+      return true;
+    });
+  }
+
+  /** 지금 보이는 쪽과 그 앞뒤 쪽(메모 칸이 카드를 펼쳐 보이는 쪽) */
+  nearPages() {
+    const v = this.visiblePages();
+    return new Set(v.flatMap((p) => [p - 1, p, p + 1]));
+  }
+
+  hasAnyRailItems() {
+    return this.marks.some((m) => m.kind !== "textbox" && (m.kind === "note" || m.memo || m.lookup || m.ai || this.lookups.has(m.id) || this.aiJobs.has(m.id)));
+  }
+
+  kindLabel(kind) { return KIND_LABEL[kind]; }
+
+  // ---------- 표시 숨기기 ----------
+
+  isShown(m) { return !this.hidden.has(hideKey(m.kind)); }
+
+  /** 메모 칸 카드: 표시를 숨겼으면 숨기고, 메모는 ‘메모’, 찾아본 내용·AI 답은 그 항목을 따른다 */
+  cardShown(m) {
+    if (!this.hidden.size) return true;
+    if (m.kind !== "note" && !this.isShown(m)) return false;
+    const hasMemo = m.kind === "note" || !!m.memo || m.id === this.activeId;
+    const hasInfo = !!(m.lookup || m.ai || this.lookups.has(m.id) || this.aiJobs.has(m.id));
+    return (hasMemo && !this.hidden.has("note")) || (hasInfo && !this.hidden.has("cards"));
+  }
+
+  get allHidden() { return HIDE_KINDS.every(([k]) => this.hidden.has(k)); }
+
+  setHidden(keys) { this.hidden = new Set(keys); this.applyHidden(true); }
+
+  toggleAllHidden() { this.setHidden(this.allHidden ? [] : HIDE_KINDS.map(([k]) => k)); }
+
+  applyHidden(redraw) {
+    if (this.selectedId && !this.isShown(this.mark(this.selectedId) ?? { kind: "" })) this.selectedId = null;
+    this.hideButton.classList.toggle("on", this.hidden.size > 0);
+    this.hideButton.setAttribute("aria-pressed", String(this.hidden.size > 0));
+    const names = HIDE_KINDS.filter(([k]) => this.hidden.has(k)).map(([, t]) => t);
+    this.hideBanner.replaceChildren(
+      iconEl("eyeOff"),
+      el("span", { text: this.allHidden ? "표시를 모두 숨기고 원본을 보는 중" : `숨긴 표시: ${names.join("·")}` }),
+      el("button.link-btn", { type: "button", onclick: () => this.setHidden([]) }, "모두 보이기"));
+    this.hideBanner.classList.toggle("hidden", this.hidden.size === 0);
+    if (redraw) { this.drawAll(); this.rail.render(); }
+  }
+
+  openHideMenu(e) {
+    popMenu(e, [
+      { label: this.allHidden ? "표시 모두 보이기 (Ctrl+Shift+H)" : "표시 모두 숨기기 (Ctrl+Shift+H)", run: () => this.toggleAllHidden() },
+      { sep: true },
+      ...HIDE_KINDS.map(([k, t]) => ({ label: `${this.hidden.has(k) ? "   " : "✓ "}${t}`, run: () => {
+        const next = new Set(this.hidden);
+        if (next.has(k)) next.delete(k); else next.add(k);
+        this.setHidden([...next]);
+      } })),
+    ]);
+  }
+  kindIcon(kind) { return KIND_ICON[kind]; }
+  icon(name) { return icon(name); }
+}
+
+// ---------- 도우미 ----------
+
+/** 찾아본 결과에서 AI에 근거로 줄 사전 자료(가까운 문서로 짐작한 것은 쓰지 않는다) */
+function referenceText(found) {
+  const s = found?.summary;
+  if (!s || found.approximate || !s.extract) return null;
+  const head = s.extract.length > 700 ? s.extract.slice(0, 700) + "…" : s.extract;
+  // ‘합목적성’ → ‘목적론’처럼 다른 이름의 문서로 이어졌으면, 같은 말이 아니라 관련 문서라고 밝힌다
+  const bare = (t) => String(t ?? "").replace(/\s*\(.*\)$/, "").replace(/\s+/g, "");
+  const note = bare(found.term) && bare(found.term) !== bare(s.title) ? ` — ‘${found.term}’을 찾으면 이어지는 관련 문서` : "";
+  return `위키백과 ‘${s.title}’${s.description ? ` (${s.description})` : ""}${note}: ${head}`;
+}
+
+/** 칸 왼쪽 가장자리에 끌개를 붙인다. 너비는 240~640px, store(key)에 기억한다. 최소보다 70px 넘게 더 밀면 onCollapse(접기). */
+function attachResizer(pane, key, fallback, onResize, onCollapse = null) {
+  pane.style.width = `${Math.min(640, Math.max(240, Number(store(key, fallback)) || fallback))}px`;
+  const grip = el("div.pane-grip", { title: "끌어서 너비 바꾸기" });
+  pane.grip = grip;
+  pane.append(grip);
+  // AI 칸은 그릴 때마다 내용을 통째로 바꿔서(aipanel replaceChildren) 끌개가 빠졌다(1.18.1, 사용자 “물어보기 창도 메모 창처럼 크기 조절”). 빠지면 다시 붙인다
+  new MutationObserver(() => { if (grip.parentNode !== pane) pane.append(grip); }).observe(pane, { childList: true });
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try { grip.setPointerCapture(e.pointerId); } catch { /* 합성 이벤트 */ }
+    grip.classList.add("dragging");
+    const startX = e.clientX, startW = pane.getBoundingClientRect().width;
+    let collapse = false;
+    const move = (ev) => {
+      const want = startW - (ev.clientX - startX);
+      collapse = !!onCollapse && want < 240 - 70;
+      pane.classList.toggle("folding", collapse);
+      pane.style.width = `${Math.min(640, Math.max(240, want))}px`;
+      onResize();
+    };
+    const up = () => {
+      grip.classList.remove("dragging");
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      pane.classList.remove("folding");
+      if (collapse) { pane.style.width = `${Math.round(startW)}px`; onCollapse(); return; }
+      saveSetting(key, Math.round(pane.getBoundingClientRect().width));
+      onResize();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
+}
+
+function normalizeMark(m) {
+  return { parts: [], paths: [], width: 2, point: null, memo: "", lookup: null, ai: null, voice: null, text: null, ...m };
+}
+
+function stripMark(m) {
+  const { id, kind, color, text, memo, lookup, ai, voice, parts, paths, width, page, point, rect, image, content, size, runs } = m;
+  return { id, kind, color, text, memo, lookup, ai, voice, parts, paths, width, page, point, ...(PICTURE.has(kind) ? { rect, image } : {}), ...(kind === "textbox" ? { rect, content, size, ...(runs?.length ? { runs } : {}) } : {}) };
+}
+
+function readAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error);
+    fr.readAsDataURL(file);
+  });
+}
+
+/** 같은 줄 사각형끼리 합친다 (세로로 절반 넘게 겹치면 같은 줄). 위쪽 줄부터. */
+function mergeLines(rects) {
+  const sorted = [...rects].sort((a, b) => b[3] - a[3] || a[0] - b[0]);
+  const lines = [];
+  for (const r of sorted) {
+    const line = lines.find((l) => {
+      const overlap = Math.min(l[3], r[3]) - Math.max(l[1], r[1]);
+      return overlap > 0.5 * Math.min(l[3] - l[1], r[3] - r[1]);
+    });
+    if (line) {
+      line[0] = Math.min(line[0], r[0]); line[1] = Math.min(line[1], r[1]);
+      line[2] = Math.max(line[2], r[2]); line[3] = Math.max(line[3], r[3]);
+    } else {
+      lines.push([...r]);
+    }
+  }
+  return lines.map((r) => r.map((v) => Math.round(v * 100) / 100));
+}
+
+function distToSegment(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function projectOnto(p, edge) {
+  const t = (p[0] - edge.origin[0]) * edge.axis[0] + (p[1] - edge.origin[1]) * edge.axis[1];
+  return [edge.origin[0] + edge.axis[0] * t, edge.origin[1] + edge.axis[1] * t];
+}
+
+/** 손떨림을 줄이도록 가까운 점을 버리고 이웃 점과 평균을 낸다. */
+function smooth(points) {
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const keep = (p) => (p.length > 2 ? [r2(p[0]), r2(p[1]), r2(p[2])] : [r2(p[0]), r2(p[1])]);
+  if (points.length < 3) return points.map(keep);
+  const out = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const q = [(a[0] + 2 * b[0] + c[0]) / 4, (a[1] + 2 * b[1] + c[1]) / 4];
+    if (b.length > 2) q.push(b[2]);
+    out.push(q);
+  }
+  out.push(points[points.length - 1]);
+  return out.map(keep);
+}
+
+/** 펜 누르는 힘(0~1). 마우스·손가락은 null(굵기 그대로) */
+function penPressure(e) {
+  return e.pointerType === "pen" && e.pressure > 0 ? e.pressure : null;
+}
+
+function withPressure(p, pressure) {
+  return pressure == null ? p : [p[0], p[1], pressure];
+}
+
+/** 누르는 힘에 따른 굵기 배율(맥판 InkPressure.factor와 같다): 살짝 누르면 0.35배, 세게 누르면 1.65배 */
+export function pressureFactor(p) {
+  return 0.35 + 1.3 * Math.max(0, Math.min(1, p));
+}
+
+/** 펜 선 그리기: 누르는 힘이 있으면 마디마다 굵기를 바꿔 그린다 */
+function inkPath(add, vp, pts, width, color) {
+  const xy = pts.map((p) => vp.convertToViewportPoint(p[0], p[1]));
+  if (!pts.some((p) => p.length > 2)) {
+    const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+    add("path", { d, fill: "none", stroke: color, "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    return;
+  }
+  // 1.32(사용자 “스타일러스로 쓰면 깨진다”): 마디마다 따로 그리면 둥근 끝이 겹쳐 얼룩지고 계단처럼 보였다 → 굵기가 바뀌는 윤곽 하나로 채운다
+  const poly = outline(xy.map(([x, y], i) => [x, y, pts[i][2] ?? 0.5]), width);
+  add("path", { d: outlinePath(poly), fill: color, stroke: "none" });
+}
+
+/** 두 글이 얼마나 같은지(0~1): 띄어쓰기·문장 부호를 빼고 두 글자씩 묶어 견준다(다이스 계수) */
+/**
+ * 쪽 글의 겉모양만으로 글자 층이 깨졌는지(1.29.1). true 깨짐 · null 모름(글자 인식으로 더 본다).
+ * 규칙은 translate-core.js textLooksBroken과 같고, 고른 글에 제어·사설 영역·대체 문자가 섞였으면 깨짐으로 본다
+ */
+function layerVerdict(pageText, picked = "") {
+  const odd = /[\u0000-\u0008\u000E-\u001F\uE000-\uF8FF\uFFFD]/;
+  if (odd.test(picked)) return true;
+  const t = String(pageText || "");
+  const nonSpace = t.replace(/\s/g, "");
+  if (nonSpace.length < 40) return null;
+  if ((nonSpace.match(/[\u0000-\u0008\u000E-\u001F\uE000-\uF8FF\uFFFD]/g) || []).length / nonSpace.length >= 0.05) return true;
+  const runs = t.match(/[\uAC00-\uD7A3]+/g) || [];
+  const syllables = runs.reduce((n, r) => n + r.length, 0);
+  if (syllables >= 60 && syllables / runs.length > 5.5) return true;
+  if (syllables >= 60) {
+    const freq = new Map();
+    for (const ch of runs.join("")) freq.set(ch, (freq.get(ch) || 0) + 1);
+    if (Math.max(...freq.values()) / syllables >= 0.13) return true;
+  }
+  const words = t.match(/[A-Za-z]{2,}/g) || [];
+  if (words.length >= 20 && words.filter((w) => /[aeiouyAEIOUY]/.test(w)).length / words.length < 0.6) return true;
+  // 겉으로 멀쩡해 보여도 깨진 층(‘생성형 인공지능’ → ‘리덴셜그 역량기반’)이 있어, 여기서는 ‘깨짐’만 판정한다
+  return null;
+}
+
+/** 글자 쌍 겹침(짧은 쪽을 분모로, translate-core textOverlap과 같은 방식) */
+function overlapText(a, b) {
+  const pairs = (t) => {
+    const c = [...String(t).normalize("NFC").replace(/[^\p{L}\p{N}]/gu, "")];
+    const out = new Map();
+    for (let i = 0; i + 1 < c.length; i++) { const k = c[i] + c[i + 1]; out.set(k, (out.get(k) || 0) + 1); }
+    return { out, n: Math.max(0, c.length - 1) };
+  };
+  const x = pairs(a), y = pairs(b);
+  if (!x.n || !y.n) return 0;
+  let common = 0;
+  for (const [k, v] of x.out) common += Math.min(v, y.out.get(k) || 0);
+  return common / Math.min(x.n, y.n);
+}
+
+function similarText(a, b) {
+  const pairs = (t) => {
+    const c = [...String(t).normalize("NFC").replace(/[^\p{L}\p{N}]/gu, "")];
+    const out = new Map();
+    for (let i = 0; i + 1 < c.length; i++) { const k = c[i] + c[i + 1]; out.set(k, (out.get(k) || 0) + 1); }
+    return { out, n: Math.max(0, c.length - 1) };
+  };
+  const x = pairs(a), y = pairs(b);
+  if (!x.n || !y.n) return String(a).trim() === String(b).trim() ? 1 : 0;
+  let common = 0;
+  for (const [k, v] of x.out) common += Math.min(v, y.out.get(k) || 0);
+  return (2 * common) / (x.n + y.n);
+}
+
+/**
+ * 펜 지우개로 볼 누름: 펜 끝 지우개(button 5·buttons 32), 휴대폰·태블릿에서 펜 옆 단추(S펜, button 2·buttons 2).
+ * 어떤 갤럭시 탭은 단추를 누른 S펜을 마우스 오른쪽 단추로 알려 와서, 태블릿에서는 그것도 지우개로 본다(2026-11-03 “버튼 인식이 잘 안 됨”)
+ */
+function penEraserButton(e, touchMode, reader) {
+  // 안드로이드가 직접 알린 S펜 옆 단추(pen:button, 1.21.20)
+  if (e.pointerType === "pen" && reader?.penButtonDown) return true;
+  if (e.pointerType === "pen") return e.button === 5 || !!(e.buttons & 32) || (touchMode && (e.button === 2 || !!(e.buttons & 2)));
+  return touchMode && e.pointerType === "mouse" && !!(e.buttons & 2) && !globalThis.__FOLANE_IOS;
+}
+
+/** 메모의 AI 대화를 AI 창에 보일 때 첫 질문 줄 */
+function markQuestion(kind, term) {
+  const t = String(term ?? "").trim();
+  const short = t.length > 40 ? `${t.slice(0, 40)}…` : t;
+  return kind === "translate" ? `“${short}” 번역해 줘` : kind === "voice-summary" ? "녹음을 요약해 줘"
+    : kind === "passage" ? `“${short}” 대목을 풀어 줘` : `‘${short}’ 뜻을 설명해 줘`;
+}
+
+/**
+ * 글자 층(.textLayer)에서 글 raw가 있는 자리를 Range로(빈칸은 무시하고 견준다). 못 찾으면 앞 40자로만 찾고, 그래도 없으면 null
+ */
+function findRange(layer, raw) {
+  const span = findSpan(layer, raw);
+  if (!span) return null;
+  return spanRange(span, 0, span.len);
+}
+
+/** 글자 층에서 raw가 있는 곳: 공백을 뺀 글자들(at)과 그 안의 시작·길이 */
+function spanRange({ at, start }, from, to) {
+  const [a, ai] = at[start + from], [b, bi] = at[start + to - 1];
+  const range = document.createRange();
+  range.setStart(a, ai);
+  range.setEnd(b, bi + 1);
+  return range;
+}
+
+/**
+ * 읽는 낱말 칠하기(1.26): 토막의 읽는 글(say)에서 비율 f 자리의 낱말을 찾아, 문서 글(raw)의 같은 낱말부터 몇 낱말을 칠할 범위.
+ * say는 문헌 표시·원어를 뺀 글이라 raw와 낱말 수가 다르다. 앞 두 글자로 차례대로 맞춰 가며 짝을 찾는다
+ */
+function wordWindow(span, raw, say, f, size = 3) {
+  const rawToks = [], sayToks = String(say).split(/\s+/).filter(Boolean);
+  let off = 0;
+  for (const t of String(raw).split(/\s+/).filter(Boolean)) { rawToks.push({ t, off, n: t.length }); off += t.length; }
+  if (!rawToks.length || !sayToks.length) return null;
+  const key = (t) => t.replace(/[^\p{L}\p{N}]/gu, "").slice(0, 2).toLowerCase();
+  // 읽는 글의 비율 → 낱말 번호
+  let pos = f * say.length, si = 0, acc = 0;
+  for (; si < sayToks.length - 1; si++) { acc += sayToks[si].length + 1; if (acc > pos) break; }
+  // 읽는 글 낱말 → 문서 글 낱말(차례대로 맞추고, 못 맞추면 비율로)
+  let ri = 0, mapped = 0;
+  for (let j = 0; j <= si; j++) {
+    const k = key(sayToks[j]);
+    let hit = -1;
+    for (let r = ri; r < Math.min(rawToks.length, ri + 8); r++) if (k && key(rawToks[r].t) === k) { hit = r; break; }
+    if (hit >= 0) { mapped = hit; ri = hit + 1; } else { mapped = Math.min(rawToks.length - 1, ri); ri = mapped + 1; }
+  }
+  const a = rawToks[Math.min(mapped, rawToks.length - 1)], b = rawToks[Math.min(mapped + size - 1, rawToks.length - 1)];
+  const from = Math.min(a.off, span.len - 1), to = Math.min(b.off + b.n, span.len);
+  return to > from ? spanRange(span, from, to) : null;
+}
+
+function findSpan(layer, raw) {
+  const nodes = [];
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  let flat = "";
+  const at = [];
+  for (const n of nodes) for (let i = 0; i < n.data.length; i++) if (!/\s/.test(n.data[i])) { flat += n.data[i]; at.push([n, i]); }
+  const want = String(raw).replace(/\s+/g, "");
+  if (!want) return null;
+  let start = flat.indexOf(want), len = want.length;
+  if (start < 0) {
+    const head = want.slice(0, 40), tail = want.slice(-30);
+    start = flat.indexOf(head);
+    if (start < 0) return null;
+    const end = flat.indexOf(tail, start + head.length - 1);
+    len = end > start && end - start < want.length * 1.6 ? end + tail.length - start : head.length;
+  }
+  return { at, start, len };
+}
+
+/** 막대 단추의 짧은 이름(1.34). 단추 설명(title)의 앞말로 고른다. 맥판 SelectionBar의 이름과 같다 */
+const BAR_LABELS = [
+  [/^하이라이트/, "하이라이트"], [/^밑줄/, "밑줄"], [/^취소선/, "취소선"], [/^메모/, "메모"], [/^각주로/, "각주로"], [/^참고문헌 항목/, "참고문헌"],
+  [/^위키백과/, "찾아보기"], [/^관련 논문/, "문헌 찾기"], [/^인공지능/, "AI 설명"], [/^AI로 번역/, "번역"], [/^원문 보기/, "원문"], [/^소리로/, "읽기"],
+  [/^음성 메모/, "녹음"], [/^본문 글자/, "고치기"], [/^글상자 고치기/, "고치기"], [/^복사/, "복사"], [/^옵시디언/, "옵시디언"], [/^지우기/, "지우기"], [/^막대 꾸미기/, "설정"],
+];
+function barLabel(title) { for (const [re, name] of BAR_LABELS) if (re.test(title)) return name; return ""; }
