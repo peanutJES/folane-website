@@ -84,7 +84,46 @@ function driveBox() {
     active ? el("p.drive-status", { role: "status" }, d.busy ? el("span.spinner.small") : null, el("span", { text: driveText(d) })) : null);
 }
 
+/**
+ * 웹판: Drive에 있던 PDF를 먼저 가져오게 한다(2026-12-05 사용자 “왜 바로 해야 하는지 설명하는 창과 함께 강제해, Drive에 PDF 없을 사람도 있으니 잘 해봐”).
+ * Google 정책(drive.file)상 Drive 웹·다른 앱으로 올린 PDF는 Google 창에서 골라 줘야 Folane이 볼 수 있고, 고르지 않으면 동기화해도 안 보여 오류로 오해한다.
+ * 동기화 폴더를 정할 때와 그 폴더로 처음 동기화할 때 띄우고, 닫기 대신 ‘가져오기’와 ‘Drive에 PDF가 없습니다’ 둘 중 하나를 고르게 한다. 폴더마다 한 번.
+ * 돌려줌: true면 이어서 진행
+ */
+const importKey = () => `folane.pdfImportDone.${driveState?.sub || driveState?.email || "?"}.${driveState?.remote?.id || "default"}`;
+function requirePdfImport() {
+  if (!document.documentElement.classList.contains("platform-web") || !drive?.pickFiles) return Promise.resolve(true);
+  try { if (localStorage.getItem(importKey()) === "1") return Promise.resolve(true); } catch { return Promise.resolve(true); }
+  const done = () => { try { localStorage.setItem(importKey(), "1"); } catch { /* 무시 */ } };
+  return new Promise((resolve) => {
+    const show = (message = "") => {
+      const note = el("p.drive-gate-status", { role: "status", text: message });
+      const close = () => { dlg.close(); dlg.remove(); };
+      const none = el("button.btn", { type: "button", text: "Drive에 PDF가 없습니다", onclick: () => { done(); close(); resolve(true); } });
+      const pick = el("button.btn.primary", { type: "button", text: "Drive에서 PDF 가져오기", onclick: async () => {
+        close();
+        const r = await drive.pickFiles(driveState?.sub || driveState?.email);
+        if (r?.ok) { done(); toast(`PDF ${r.value.count}개를 가져왔습니다. 동기화하면 이 브라우저로 받습니다.`); displayedFiles = ""; resolve(true); return; }
+        show(r?.error ? `${r.error} 다시 고르거나, Drive에 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오.` : "PDF를 고르지 않았습니다.");
+      } });
+      const dlg = el("dialog.drive-picker.drive-guide-dialog.drive-import-gate", { "aria-label": "Drive에 있던 PDF 가져오기" },
+        el("h2", { text: "Drive에 있던 PDF를 먼저 가져오십시오" }),
+        el("p.drive-note", { text: "Google 정책상 Folane은 Drive 웹이나 다른 앱으로 올린 PDF를 바로 볼 수 없습니다. Google 창에서 한 번 골라 주어야 그 PDF가 이 브라우저와 맞춰집니다. 고르지 않은 PDF는 동기화해도 보이지 않습니다." }),
+        el("figure.drive-pick-guide", {}, el("img", { src: "assets/drive-web-pdf.gif", alt: "Google 창에서 PDF를 차례로 눌러 고르고 ‘선택’을 누르면 Folane이 받는다는 안내 그림" })),
+        el("p.drive-note", { text: "한 번 가져온 PDF는 다시 고르지 않아도 되고, Folane에서 ‘PDF 넣기’로 넣은 PDF는 고를 필요가 없습니다. Drive에 아직 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오." }),
+        note,
+        el("footer.drive-actions.end", {}, none, pick));
+      dlg.addEventListener("cancel", (event) => event.preventDefault());
+      document.body.append(dlg);
+      dlg.showModal();
+      pick.focus();
+    };
+    show();
+  });
+}
+
 async function driveSync() {
+  if (!(await requirePdfImport())) return;
   const result = await drive.sync();
   if (!result.ok) toast(result.error);
   await updateDrive();
@@ -247,7 +286,8 @@ function chooseRemoteFolder() {
     if (!result?.ok) throw new Error(result?.error || "Drive 폴더를 설정하지 못했습니다.");
     dialog.close();
     await updateDrive();
-    // 폴더를 정하면 그 안 PDF를 바로 고르게 한다(1.35.3)
+    // 폴더를 정하면 그 안 PDF를 바로 고르게 한다(1.35.3). 웹판은 설명 창과 함께 꼭 고르게 한다(requirePdfImport)
+    if (document.documentElement.classList.contains("platform-web")) { await requirePdfImport(); await updateDrive(); return; }
     if (drive.pickFiles && confirm("이 폴더의 PDF를 Folane에서 열려면 Google 선택 창에서 PDF를 한 번 골라 줘야 합니다(Google 정책). 지금 고르겠습니까?")) await pickDrivePdfs(null);
   }
 
