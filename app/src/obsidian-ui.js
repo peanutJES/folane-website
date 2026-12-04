@@ -212,6 +212,8 @@ function introBox(installed, openFirst) {
     el("summary", {}, el("span", { text: "옵시디언은 처음입니다 · 이 기능은 이렇게 씁니다" })),
     el("div.ob-intro-body", {},
       el("p", { text: "옵시디언(Obsidian)은 내 컴퓨터 폴더에 마크다운 노트를 쌓아 두는 무료 노트 앱입니다. 노트끼리 [[노트 이름]]으로 이어 쓰면 생각이 그물처럼 연결돼서, 논문을 많이 읽는 사람들이 연구 노트장으로 씁니다. 조테로(Zotero) 사용자들은 플러그인으로 ‘논문 하이라이트 → 옵시디언 노트’를 만들어 쓰는데, Folane은 그 일을 단추 하나로 합니다. 옵시디언 유료 동기화(Sync)는 필요 없습니다. 다른 기기에서도 보려면 볼트를 구글 드라이브 같은 동기화 폴더에 두면 됩니다." }),
+      // 2026-12-05 사용자 “옵시디언처럼 어려운 것도 GIF로”(scripts/guide-gif/obsidian-send.html)
+      el("figure.ob-guide", {}, el("img", { src: "assets/obsidian-send.gif", alt: "PDF를 칠한 뒤 도구의 옵시디언을 눌러 볼트를 고르고 보내면 옵시디언에 문헌 노트가 생기는 안내 그림" })),
       el("div.ob-steps", {},
         step("1", "Folane에서 읽기", "PDF에 형광펜·밑줄·메모를 남기고 모르는 말은 AI에 묻습니다"),
         arrow(),

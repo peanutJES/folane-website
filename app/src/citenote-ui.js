@@ -20,6 +20,9 @@ async function copyNote(built) {
   return true;
 }
 
+// 2026-12-05 사용자 “노션처럼 어려운 것도 GIF로”: 연결 만들기 → 토큰 → 페이지에 연결 더하기 → 링크 붙여 넣고 보내기(scripts/guide-gif/notion-connect.html)
+const notionGif = () => el("figure.cn-guide", {}, el("img", { src: "assets/notion-connect.gif", alt: "노션에서 새 연결을 만들고 토큰을 Folane에 붙여 넣은 뒤, 노션 페이지에 Folane 연결을 더하고 그 페이지 링크를 붙여 넣어 보내는 안내 그림" }));
+
 export async function openCiteNote(reader) {
   if (document.querySelector(".cn-overlay")) return;
   const y = window.yeobaek;
@@ -103,19 +106,23 @@ export async function openCiteNote(reader) {
     if (!st.connected) {
       const ok = el("button.btn.primary", { type: "button", text: "토큰 확인" });
       ok.addEventListener("click", () => run(ok, () => y.notion.setToken(tokenIn.value)));
-      notionBox.replaceChildren(el("h3", { text: "노션 연결 (처음 한 번)" }),
+      notionBox.replaceChildren(el("h3", { text: "노션 연결 (처음 한 번)" }), notionGif(),
         el("ol.cn-steps", {},
           el("li", {}, "노션 연결 페이지를 엽니다. ", el("button.btn.small", { type: "button", text: "연결 페이지 열기", onclick: () => y.notion.open("tokens") })),
           el("li", { text: "‘새 연결’(내부 연결)을 만들고, 이름은 Folane처럼 아무렇게나 적습니다." }),
           el("li", { text: "만든 연결의 ‘내부 연결 토큰’을 복사해 아래 칸에 붙여 넣습니다." })),
         el("div.cn-row", {}, tokenIn, ok), note,
-        el("p.cn-note", { text: "토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다." }));
+        el("p.cn-note", { text: document.documentElement.classList.contains("platform-web")
+          ? "토큰은 이 브라우저에만 저장하고, 노션에 보낼 때만 씁니다. 여러 사람이 함께 쓰는 기기에서는 넣지 마십시오. 노션 개인 토큰도 그대로 넣을 수 있습니다."
+          : document.documentElement.classList.contains("platform-android")
+            ? "토큰은 이 기기에만 잠가 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다."
+            : "토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 토큰도 그대로 넣을 수 있습니다." }));
       return;
     }
     if (!st.parent) {
       const ok = el("button.btn.primary", { type: "button", text: "이 페이지로" });
       ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
-      notionBox.replaceChildren(el("h3", { text: "인용 노트를 모을 노션 페이지" }),
+      notionBox.replaceChildren(el("h3", { text: "인용 노트를 모을 노션 페이지" }), notionGif(),
         el("ol.cn-steps", {},
           el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
           el("li", { text: "오른쪽 위 ⋯ → ‘연결’에서 방금 만든 연결을 더합니다. 개인 토큰이면 이 단계는 건너뜁니다." }),
@@ -143,7 +150,7 @@ export async function openCiteNote(reader) {
   }
   toNotion?.addEventListener("click", async () => {
     notionBox.hidden = !notionBox.hidden;
-    if (!notionBox.hidden) await drawNotion();
+    if (!notionBox.hidden) { await drawNotion(); notionBox.scrollIntoView({ block: "start", behavior: "smooth" }); }
   });
 
   const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };

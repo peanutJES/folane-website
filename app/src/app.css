@@ -1651,7 +1651,11 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 
 /* 인용 노트(1.36.3): 서지 줄 + (쪽) 인용문 미리 보기. 노션에 붙였을 때 모습과 같게 제목 하나·문단들 */
 .cn-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: 10px; overflow: auto; animation: obIn .22s cubic-bezier(.2, .8, .2, 1); }
+/* 2026-12-05: 긴 글을 읽는 창이라 뒤 문서가 비치지 않게 바탕을 막는다(휴대폰·웹에서 글이 겹쳐 보였음) */
+.cn-dialog.flyout { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
 .cn-dialog > h3 { margin: 0; font-size: 17px; }
+.cn-guide, .ob-guide { margin: 4px 0; }
+.cn-guide img, .ob-guide img { display: block; width: 100%; max-width: 420px; height: auto; margin-inline: auto; border-radius: 10px; }
 .cn-field { display: grid; gap: 6px; }
 .cn-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
 .cn-cite { width: 100%; box-sizing: border-box; resize: vertical; min-height: 52px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--stroke-strong); background: var(--surface); color: var(--text); font: 13px/1.5 var(--font); }
