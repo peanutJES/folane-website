@@ -214,6 +214,10 @@ function chooseRemoteFolder() {
   async function addFolder(id) {
     status.textContent = id ? "Drive 폴더를 확인하는 중입니다. 권한이 필요하면 Google 화면이 열립니다." : "Google 화면에서 폴더에 대한 접근을 허용하십시오.";
     picking = true;
+    // 브라우저의 Google 창에서 무엇을 누르는지 움직이는 그림으로 보여 준다(2026-12-05 사용자 요청, 가상으로 그린 안내 scripts/guide-gif).
+    // 웹판은 Google 창이 이 화면 위에 바로 떠서 넣지 않는다
+    guide.hidden = !!id || document.documentElement.classList.contains("platform-web");
+    dialog.classList.toggle("drive-picking", !guide.hidden);
     try {
       const result = await drive.pickRemoteFolder(id, account);
       if (!result?.ok) throw new Error(result?.error || "폴더를 고르지 않았습니다.");
@@ -224,7 +228,7 @@ function chooseRemoteFolder() {
       linkMethods.open = false;
       status.textContent = "폴더를 확인했습니다. 아래의 ‘이 폴더 사용’을 누르십시오.";
       openFolder(result.value.id);
-    } finally { picking = false; }
+    } finally { picking = false; guide.hidden = true; dialog.classList.remove("drive-picking"); }
   }
 
   const use = folderButton("이 폴더 사용", () => useFolder(place));
@@ -250,6 +254,8 @@ function chooseRemoteFolder() {
     status.textContent = "폴더를 만들었습니다. 아래의 ‘이 폴더 사용’을 누르십시오.";
     openFolder(result.value.id);
   });
+  const guide = el("figure.drive-pick-guide", { hidden: true },
+    el("img", { src: "assets/drive-folder-pick.gif", alt: "Google 창에서 폴더를 한 번 누르고 ‘삽입’을 누른 뒤, Folane으로 돌아와 ‘이 폴더 사용’을 누르는 안내 그림" }));
   const linkRow = el("form.drive-actions", { onsubmit: (event) => { event.preventDefault(); addLink.click(); } }, link, addLink);
   const linkMethods = el("details.drive-picker-more", {},
     el("summary", { text: "폴더 링크로 추가" }), linkRow);
@@ -264,7 +270,7 @@ function chooseRemoteFolder() {
     el("section.drive-picker-options", {},
       drive.pickRemoteFolder ? el("div.drive-picker-browse", {}, browse,
         el("p.drive-note", { text: "목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나옵니다(Google 정책). 내 드라이브의 다른 폴더는 ‘Drive에서 폴더 고르기’로 가져오십시오." })) : null,
-      drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
+      guide, drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
     el("footer.drive-actions.end", {}, defaultFolder,
       el("button.btn", { type: "button", text: "취소", onclick: () => dialog.close() }), use));
   dialog.addEventListener("close", () => {

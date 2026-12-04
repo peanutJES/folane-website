@@ -2,6 +2,13 @@
 // 문장은 쓰는 사람이 할 수 있게 된 일로 적는다(코드 이름 말고).
 window.FOLANE_CHANGES = [
   {
+    version: "1.36.7",
+    date: "2026-12-05",
+    items: [
+      { title: "Google 창에서 무엇을 누르는지 그림으로 보여 줍니다", text: "‘Drive에서 폴더 고르기’를 누르면 Google 창이 열린 동안 Folane 창에 움직이는 안내 그림이 나옵니다. 폴더를 한 번 누르고 ‘삽입’을 누른 뒤, Folane으로 돌아와 ‘이 폴더 사용’을 누르는 순서입니다.", platform: ["win", "mac", "android"] },
+    ],
+  },
+  {
     version: "1.36.6",
     date: "2026-12-05",
     items: [
