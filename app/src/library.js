@@ -105,16 +105,36 @@ async function chooseDriveRoot() {
 }
 
 /** Drive에서 PDF 고르기(1.35.3): 구글 정책상 Folane은 직접 골라 준 PDF만 열 수 있다. 구글 선택 창에서 여러 개를 한 번에 고른다 */
-/** 안드로이드는 Google 창(Chrome)이 화면을 다 덮어, 열기 전에 무엇을 누르는지 그림으로 먼저 보여 준다(2026-12-05 사용자 요청). 열면 true */
-function pdfPickGuide() {
-  if (!onAndroid || document.documentElement.classList.contains("platform-web")) return Promise.resolve(true);
+/**
+ * Google 고르기 창을 열기 전에 무엇을 누르는지 그림으로 먼저 보여 준다(2026-12-05 사용자 요청). 열면 true.
+ * 안드로이드는 Chrome이 화면을 다 덮고, 웹판은 Google 창이 이 화면 위에 바로 떠서 그 사이에 띄울 자리가 없기 때문이다.
+ * 맥·윈도우는 Google 창 위에 따로 뜨는 안내 창(main.js·PickGuidePanel)을 쓴다. ‘다음부터 바로 열기’를 고르면 묻지 않는다.
+ */
+const PICK_GUIDES = {
+  "android-pdf": { gif: "drive-pdf-pick-touch", title: "Google 창에서 PDF 고르기", text: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르십시오. Folane으로 돌아오면 저절로 받습니다.", alt: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르면 Folane이 받는다는 안내 그림" },
+  "web-pdf": { gif: "drive-web-pdf", title: "Google 창에서 PDF 고르기", text: "곧 뜨는 Google 창에서 가져올 PDF를 누르고 오른쪽 아래의 ‘선택’을 누르십시오. 여러 개는 차례로 누르면 함께 골라지고(컴퓨터에서는 Ctrl이나 ⌘을 누른 채), 고른 PDF는 Folane이 저절로 받습니다.", alt: "Google 창에서 PDF를 차례로 눌러 고르고 ‘선택’을 누르면 Folane이 받는다는 안내 그림" },
+  "web-folder": { gif: "drive-web-folder", title: "Google 창에서 폴더 고르기", text: "곧 뜨는 Google 창에서 동기화할 폴더를 한 번 누르고 오른쪽 아래의 ‘선택’을 누르십시오. 그다음 이 창의 ‘이 폴더 사용’을 누르면 됩니다.", alt: "Google 창에서 폴더를 누르고 ‘선택’을 누른 뒤 Folane에서 ‘이 폴더 사용’을 누르는 안내 그림" },
+};
+function pickGuide(kind) {
+  const web = document.documentElement.classList.contains("platform-web");
+  const key = web ? `web-${kind}` : onAndroid && kind === "pdf" ? "android-pdf" : null;
+  const guide = key && PICK_GUIDES[key];
+  if (!guide) return Promise.resolve(true);
+  const skipKey = `folane.pickGuide.skip.${key}`;
+  try { if (localStorage.getItem(skipKey) === "1") return Promise.resolve(true); } catch { /* 저장소를 못 쓰면 늘 보여 준다 */ }
   return new Promise((resolve) => {
     let settled = false;
-    const done = (go) => { if (settled) return; settled = true; dlg.close(); dlg.remove(); resolve(go); };
-    const dlg = el("dialog.drive-picker.drive-guide-dialog", { "aria-label": "Google 창에서 PDF 고르기" },
-      el("h2", { text: "Google 창에서 PDF 고르기" }),
-      el("figure.drive-pick-guide", {}, el("img", { src: "assets/drive-pdf-pick-touch.gif", alt: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르면 Folane이 받는다는 안내 그림" })),
-      el("p.drive-note", { text: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르십시오. Folane으로 돌아오면 저절로 받습니다." }),
+    const skip = el("input", { type: "checkbox" });
+    const done = (go) => {
+      if (settled) return; settled = true;
+      if (go && skip.checked) { try { localStorage.setItem(skipKey, "1"); } catch { /* 무시 */ } }
+      dlg.close(); dlg.remove(); resolve(go);
+    };
+    const dlg = el("dialog.drive-picker.drive-guide-dialog", { "aria-label": guide.title },
+      el("h2", { text: guide.title }),
+      el("figure.drive-pick-guide", {}, el("img", { src: `assets/${guide.gif}.gif`, alt: guide.alt })),
+      el("p.drive-note", { text: guide.text }),
+      el("label.drive-guide-skip", {}, skip, el("span", { text: "다음부터는 이 안내 없이 바로 엽니다" })),
       el("footer.drive-actions.end", {},
         el("button.btn", { type: "button", text: "취소", onclick: () => done(false) }),
         el("button.btn.primary", { type: "button", text: "Google 창 열기", onclick: () => done(true) })));
@@ -125,7 +145,7 @@ function pdfPickGuide() {
 }
 
 async function pickDrivePdfs(btn) {
-  if (!(await pdfPickGuide())) return;
+  if (!(await pickGuide("pdf"))) return;
   if (btn) { btn.disabled = true; btn.textContent = "브라우저의 Google 창에서 PDF를 고르십시오…"; }
   const result = await drive.pickFiles(driveState?.sub || driveState?.email);
   if (!result?.ok) toast(result?.error || "PDF를 고르지 않았습니다.");
@@ -232,6 +252,7 @@ function chooseRemoteFolder() {
   }
 
   async function addFolder(id) {
+    if (!id && !(await pickGuide("folder"))) return;
     status.textContent = id ? "Drive 폴더를 확인하는 중입니다. 권한이 필요하면 Google 화면이 열립니다." : "Google 화면에서 폴더에 대한 접근을 허용하십시오.";
     picking = true;
     // 브라우저의 Google 창에서 무엇을 누르는지 움직이는 그림으로 보여 준다(2026-12-05 사용자 요청, 가상으로 그린 안내 scripts/guide-gif).
@@ -261,7 +282,10 @@ function chooseRemoteFolder() {
     await addFolder(id);
   });
   // 목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나온다(drive.file). 내 드라이브의 다른 폴더를 고르는 단추를 늘 보이게 둔다(2026-12-05 사용자 “구글 드라이브 목록이 안 나온다”)
-  const browse = folderButton("Drive에서 폴더 고르기…", () => addFolder(null));
+  const browse = folderButton("Drive에서 동기화할 폴더 고르기…", () => addFolder(null));
+  // 2026-12-05 사용자 “그 버튼이 잘 안 보인다”: 목록 위에 Drive 로고와 함께 창 너비로 둔다
+  browse.classList.add("drive-browse");
+  browse.prepend(el("img", { src: "assets/google-drive.png", alt: "" }));
   const create = folderButton("폴더 만들기", async () => {
     if (!folderName.value.trim()) throw new Error("새 폴더 이름을 적으십시오.");
     const result = await drive.createRemoteFolder(folderName.value, place, account);
@@ -285,11 +309,11 @@ function chooseRemoteFolder() {
   const dialog = el("dialog.drive-picker", { "aria-label": "동기화할 Google Drive 폴더 고르기" },
     el("header.drive-picker-head", {},
       el("h2", { text: "동기화할 Google Drive 폴더" }),
+      drive.pickRemoteFolder ? el("div.drive-picker-browse", {}, browse,
+        el("p.drive-note", { text: "목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나옵니다(Google 정책). 내 드라이브의 다른 폴더는 위의 ‘Drive에서 동기화할 폴더 고르기’를 눌러 Google 창에서 고르십시오." })) : null,
       el("div.drive-picker-location", {}, back, path), search),
     list,
     el("section.drive-picker-options", {},
-      drive.pickRemoteFolder ? el("div.drive-picker-browse", {}, browse,
-        el("p.drive-note", { text: "목록에는 Folane이 만든 폴더와 Google 창에서 고른 폴더만 나옵니다(Google 정책). 내 드라이브의 다른 폴더는 ‘Drive에서 폴더 고르기’로 가져오십시오." })) : null,
       guide, drive.pickRemoteFolder ? linkMethods : null, createMethods, status),
     el("footer.drive-actions.end", {}, defaultFolder,
       el("button.btn", { type: "button", text: "취소", onclick: () => dialog.close() }), use));
@@ -652,6 +676,7 @@ function firstRun() {
 /** Google Drive 칸(1.36.3): 맞추는 폴더의 PDF 목록과 가져오기·넣기·Drive 창 */
 function driveDetail(search, sub) {
   const pick = el("button.btn", { type: "button", onclick: async () => {
+    if (!(await pickGuide("pdf"))) return;
     pick.disabled = true;
     const r = await libDrive.pickFiles(libDriveState?.sub || libDriveState?.email);
     pick.disabled = false;

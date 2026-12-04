@@ -161,7 +161,9 @@
 
   // 1.36: 그 기기에 해당하는 항목만(platform이 "win"·"mac"·"android" 하나 또는 배열). 휴대폰·태블릿은 android 항목을 본다
   const me = mobile ? "android" : platform === "mac" ? "mac" : "win";
-  const forMe = (it) => !it.platform || [].concat(it.platform).includes(me);
+  // 웹판(2026-12-05)은 휴대폰 항목에 더해 "web" 항목도 본다(웹에만 해당하는 바뀐 점)
+  const mine = document.documentElement.classList.contains("platform-web") ? [me, "web"] : [me];
+  const forMe = (it) => !it.platform || [].concat(it.platform).some((p) => mine.includes(p));
   const all = (window.FOLANE_CHANGES || []).map((v) => ({ ...v, items: v.items.filter(forMe) })).filter((v) => v.items.length);
   const list = from ? all.filter((v) => newer(v.version, from) && (!to || atMost(v.version, to))) : all.filter((v) => v.version === to).slice(0, 1);
   const latest = list[0];
