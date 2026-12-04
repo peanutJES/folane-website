@@ -21,3 +21,7 @@ html.fw-has-tip .welcome { padding-bottom: 140px; }
 
 /* Google Drive 화면: 웹판은 이 브라우저 안 폴더 하나만 쓰므로 ‘기기 폴더’의 폴더 고르기 단추는 숨긴다 */
 html.platform-web .drive-box .drive-folder-row:first-of-type > .btn { display: none; }
+
+/* Google Drive 연결 뒤 안내 칸(fa-sheet 모양을 그대로 쓰고 글 문단만 더한다) */
+.fw-note p { margin: 0; padding: 6px 20px 8px; color: inherit; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+.fw-note .fw-note-ok { margin-top: 6px; color: #0071E3; font-weight: 600; text-align: center; }

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F5F7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Folane">
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <script src="../android/host.js"></script>
+  <link rel="stylesheet" href="../android/android.css">
+  <link rel="stylesheet" href="../android/web.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>웹 버전 안내</title>
+<!-- 웹판 첫 실행에 한 번(둘러보기 뒤), 그리고 ⋯ → 웹 버전 안내. 모양은 drive-notice.html과 같다 -->
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --text: #1d1d1f; --muted: #57575c; --panel: #f5f5f7; --accent: #0071e3; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --text: #f5f5f7; --muted: #b0b0b6; --panel: #252527; --accent: #80baff; } }
+  * { box-sizing: border-box; }
+  /* android.css의 html.platform-android body(안전 영역만 여백)보다 앞서도록 같은 세기로 다시 적는다 */
+  html.platform-android body, body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: max(clamp(20px, 5vw, 48px), env(safe-area-inset-top)) clamp(20px, 5vw, 48px) max(clamp(20px, 5vw, 48px), env(safe-area-inset-bottom)); background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, "SF Pro Text", "Apple SD Gothic Neo", system-ui, sans-serif; }
+  main { width: min(100%, 560px); }
+  h1 { margin: 0; font-size: clamp(27px, 6vw, 39px); line-height: 1.2; letter-spacing: -.03em; word-break: keep-all; }
+  p { margin: 12px 0 0; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; }
+  h2 { margin: 0 0 8px; font-size: 15px; color: var(--text); }
+  .box { margin: 20px 0 0; padding: 16px 18px; border-radius: 14px; background: var(--panel); font-size: 14px; }
+  .box p { margin: 0; }
+  .box p + p { margin-top: 8px; }
+  ul { margin: 0; padding-left: 1.2em; color: var(--muted); }
+  li + li { margin-top: 6px; }
+  li { word-break: keep-all; overflow-wrap: anywhere; }
+  footer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; align-items: center; }
+  button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: #0071e3; color: #fff; font-family: inherit; font-size: 15px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  button:hover { background: #0062c4; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>웹 버전 안내</h1>
+  <p>Safari에서 여는 Folane입니다. 화면은 앱과 같지만 문서를 두는 곳과 몇 가지 기능이 다릅니다.</p>
+  <div class="box">
+    <h2>문서 저장</h2>
+    <p>표시는 이 브라우저 안의 사본에 저장됩니다. 고른 원래 파일에는 다시 쓰지 않으니, 파일로 꺼낼 때는 ⋯ → 내보내기를 누르십시오.</p>
+    <p>공유 단추 → ‘홈 화면에 추가’를 하면 앱처럼 열리고, 오래 열지 않아도 넣어 둔 문서가 지워지지 않습니다. Safari의 방문 기록과 웹사이트 데이터를 지우면 문서도 함께 지워집니다.</p>
+    <p>다른 기기와 문서를 맞추려면 Google Drive를 연결하십시오.</p>
+  </div>
+  <div class="box">
+    <h2>웹 버전에서 안 되는 것</h2>
+    <ul>
+      <li>문서 번역: 맥·윈도우·안드로이드 앱에서 하십시오.</li>
+      <li>소리로 읽은 내용을 소리 파일로 저장하기</li>
+      <li>ChatGPT 구독 로그인: AI는 API 키로 연결합니다.</li>
+      <li>내 컴퓨터 AI(LM Studio·Ollama)와 Apple Intelligence</li>
+      <li>DBpia·KCI 바로 검색: 검색 결과 링크로 엽니다.</li>
+    </ul>
+    <p style="margin-top:10px">AI 키는 이 브라우저에 저장됩니다. 여러 사람이 함께 쓰는 기기에서는 키를 넣지 마십시오.</p>
+  </div>
+  <footer>
+    <button id="ok" type="button">확인</button>
+  </footer>
+</main>
+<script>
+"use strict";
+const done = () => (window.__folaneWeb ? window.__folaneWeb.back() : history.back());
+document.getElementById("ok").addEventListener("click", done);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") done(); });
+</script>
+</body>
+</html>
