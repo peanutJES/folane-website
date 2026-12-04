@@ -313,6 +313,9 @@ html.platform-android .selbar { overflow: visible; }
 .drive-screen .drive-folder-row { min-height: 52px; padding: 6px 0; border-top: 0.5px solid var(--stroke); }
 .drive-screen .drive-box h2 + .drive-folder-row { border-top: 0; }
 .drive-screen .btn { min-height: 40px; border-radius: 999px; }
+.drive-screen .btn.drive-folder-pick { justify-content: center; gap: 8px; width: 100%; min-height: 48px; font-size: 15px; font-weight: 600; color: var(--accent); border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.drive-screen .btn.drive-folder-pick img { width: 20px; height: 20px; }
+.drive-screen .btn.drive-folder-pick:disabled { color: var(--text-2); border-color: var(--stroke); background: transparent; }
 .drive-screen .drive-connect, .drive-screen .drive-pick .btn { min-height: 48px; font-size: 15px; font-weight: 600; }
 .drive-screen .drive-file.btn { min-height: 48px; border-radius: 12px; border: 0; background: transparent; box-shadow: none; gap: 10px; font-size: 14px; }
 .drive-screen .drive-file.btn:hover { background: var(--glass-hover); }

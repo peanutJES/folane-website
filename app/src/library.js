@@ -362,7 +362,11 @@ function renderDrive() {
     el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "기기 폴더" }), el("span", { text: d.folderName || d.root || "선택한 폴더가 없습니다." })),
       el("button.btn", { type: "button", text: "폴더 고르기", disabled: d.busy, onclick: chooseDriveRoot })),
     el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "Google Drive 폴더" }), el("span", { text: d.remote?.name || "Folane (기본 폴더)" })),
-      el("button.btn", { type: "button", text: "Drive 폴더 고르기", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder })),
+      // 웹판(2026-12-05 사용자 “드라이브 폴더 고르기도 버튼 잘 보이게”): 창 안 단추와 같은 이름, Drive 로고·파란 테두리로
+      document.documentElement.classList.contains("platform-web")
+        ? el("button.btn.drive-folder-pick", { type: "button", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder },
+          el("img", { src: "assets/google-drive.png", alt: "" }), "Drive에서 동기화할 폴더 고르기")
+        : el("button.btn", { type: "button", text: "Drive 폴더 고르기", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder })),
     el("button.btn.primary.drive-connect", { type: "button", text: d.enabled ? "지금 맞추기" : "동기화 시작", disabled: !d.connected || !d.root || d.busy, onclick: driveSync }),
     // 1.36.3(사용자 지인 “매번 액세스 허용을 눌러야 하나?”·“설명이 어렵다”): 맞추는 중에도 가져오기·넣기를 누를 수 있고,
     // 무엇을 왜 한 번만 하는지 세 단계로 풀어 쓴다. Google은 고를 때마다 ‘허용’ 창을 띄우므로(drive.file 고르기 창은 prompt=consent 필수) 그 창은 없앨 수 없다
