@@ -280,6 +280,8 @@ html.platform-android .selbar { overflow: visible; }
 .drive-pick-guide[hidden] { display: none; }
 .drive-pick-guide img { display: block; width: auto; max-width: min(100%, 420px); height: auto; max-height: 34vh; max-height: 34dvh; margin-inline: auto; border-radius: 10px; }
 /* 고르는 동안에는 링크·새 폴더 칸과 긴 안내를 접어 그림과 아래 단추가 한 화면에 들어오게 한다 */
+.drive-picker.drive-guide-dialog[open] { height: -webkit-fit-content; height: fit-content; grid-template-rows: auto auto auto auto; }
+.drive-guide-dialog .drive-note { margin: 0; font-size: 13px; color: var(--text-2); }
 .drive-picker.drive-picking .drive-picker-more, .drive-picker.drive-picking .drive-picker-browse .drive-note { display: none; }
 .drive-picker-more > summary { padding-block: 4px; font-size: 12px; cursor: pointer; }
 .drive-picker-more > form { margin-block: 6px; }

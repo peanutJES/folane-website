@@ -2,6 +2,14 @@
 // 문장은 쓰는 사람이 할 수 있게 된 일로 적는다(코드 이름 말고).
 window.FOLANE_CHANGES = [
   {
+    version: "1.36.8",
+    date: "2026-12-05",
+    items: [
+      { title: "Drive에서 PDF를 고를 때도 그림으로 안내합니다", text: "‘Drive에서 PDF 가져오기’를 누르면 Google 창 위에 작은 안내 창이 떠서, ‘계속’을 누르고 Ctrl(맥은 ⌘)을 누른 채 PDF를 여러 개 고른 뒤 ‘삽입’을 누르는 순서를 그림으로 보여 줍니다. Google 창을 닫으면 안내 창도 닫힙니다.", platform: ["win", "mac"] },
+      { title: "Drive에서 PDF를 고르기 전에 순서를 그림으로 보여 줍니다", text: "‘Drive에서 PDF 가져오기’를 누르면 Google 창을 열기 전에 안내 그림이 나옵니다. PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르면 됩니다. ‘Google 창 열기’를 누르면 고르기 창이 열립니다.", platform: "android" },
+    ],
+  },
+  {
     version: "1.36.7",
     date: "2026-12-05",
     items: [

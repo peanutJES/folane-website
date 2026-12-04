@@ -105,7 +105,27 @@ async function chooseDriveRoot() {
 }
 
 /** Drive에서 PDF 고르기(1.35.3): 구글 정책상 Folane은 직접 골라 준 PDF만 열 수 있다. 구글 선택 창에서 여러 개를 한 번에 고른다 */
+/** 안드로이드는 Google 창(Chrome)이 화면을 다 덮어, 열기 전에 무엇을 누르는지 그림으로 먼저 보여 준다(2026-12-05 사용자 요청). 열면 true */
+function pdfPickGuide() {
+  if (!onAndroid || document.documentElement.classList.contains("platform-web")) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (go) => { if (settled) return; settled = true; dlg.close(); dlg.remove(); resolve(go); };
+    const dlg = el("dialog.drive-picker.drive-guide-dialog", { "aria-label": "Google 창에서 PDF 고르기" },
+      el("h2", { text: "Google 창에서 PDF 고르기" }),
+      el("figure.drive-pick-guide", {}, el("img", { src: "assets/drive-pdf-pick-touch.gif", alt: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르면 Folane이 받는다는 안내 그림" })),
+      el("p.drive-note", { text: "Google 창에서 ‘계속’을 누르고, PDF를 길게 눌러 여러 개 고른 뒤 ‘삽입’을 누르십시오. Folane으로 돌아오면 저절로 받습니다." }),
+      el("footer.drive-actions.end", {},
+        el("button.btn", { type: "button", text: "취소", onclick: () => done(false) }),
+        el("button.btn.primary", { type: "button", text: "Google 창 열기", onclick: () => done(true) })));
+    dlg.addEventListener("cancel", (event) => { event.preventDefault(); done(false); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
 async function pickDrivePdfs(btn) {
+  if (!(await pdfPickGuide())) return;
   if (btn) { btn.disabled = true; btn.textContent = "브라우저의 Google 창에서 PDF를 고르십시오…"; }
   const result = await drive.pickFiles(driveState?.sub || driveState?.email);
   if (!result?.ok) toast(result?.error || "PDF를 고르지 않았습니다.");
