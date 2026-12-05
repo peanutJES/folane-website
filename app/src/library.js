@@ -817,6 +817,8 @@ function sidebar() {
         const sub = node.id === "drive" ? undefined : node.id.slice(6);
         nav.append(placeRow(sub ? { kind: "drive", path: sub } : { kind: "drive" }, depth ? node.name : (libDriveState.remote?.name || "Google Drive"), depth ? "folder" : "cloud", depth, node.count, node.children.length > 0, node.id));
       }
+      // 1.38.3: 툴바의 Google Drive 단추를 빼고 연결·동기화는 여기서 연다
+      nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("settings"), "연결·동기화 설정"));
     }
     else nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("cloud"), libDriveState.connected ? "동기화할 폴더 고르기" : "Google Drive 연결하기"));
   }

@@ -71,7 +71,7 @@ function connectTab() {
     const who = [st.workspace, st.who].filter(Boolean).join(" · ");
     box.append(
       el("div.ns-on", {}, el("span.dot.on"), el("div", {}, el("strong", { text: "노션에 연결됐습니다" }), el("div.hint", { text: who ? `연결한 곳: ${who}` : "이 기기에 API 토큰이 들어 있습니다." }))),
-      el("p.af-note", { text: st.parent ? `보낼 곳은 ‘${st.parent.title}’입니다. 문서에서 도구 → 노션을 누르면 칠한 문장이 그곳으로 갑니다.` : "이제 ‘보낼 곳’에서 인용을 모을 노션 페이지를 고르십시오." }),
+      el("p.af-note", { text: st.parent ? `보낼 곳은 ‘${st.parent.title}’입니다. 문서에서 도구 → 인용 노트 → ‘노션으로’를 누르면 칠한 문장이 그곳으로 갑니다.` : "이제 ‘보낼 곳’에서 인용을 모을 노션 페이지를 고르십시오." }),
       el("div.row.wrap", {},
         st.parent ? null : el("button.btn.primary", { type: "button", text: "보낼 곳 고르기", onclick: () => setTab("dest") }),
         el("button.btn", { type: "button", text: "API 토큰 바꾸기", onclick: () => { state.replacing = true; state.message = null; state.error = null; render(); } }),
@@ -162,7 +162,7 @@ function sendTab() {
   };
   return el("section.ai-team", {},
     el("h2", { text: "보내는 방식" }),
-    el("p", { text: "문서에서 도구 → 노션(또는 인용 노트 → 노션으로 보내기)을 누르면, 그 PDF에 칠한 문장이 ‘(쪽) 인용문’으로 보낼 곳에 들어갑니다. 같은 논문을 다시 보내면 새로 칠한 문장만 덧붙이고, 노션에서 직접 고친 글은 그대로 둡니다." }),
+    el("p", { text: "문서에서 도구 → 인용 노트 → ‘노션으로’를 누르면, 그 PDF에 칠한 문장이 ‘(쪽) 인용문’으로 보낼 곳에 들어갑니다. 같은 논문을 다시 보내면 새로 칠한 문장만 덧붙이고, 노션에서 직접 고친 글은 그대로 둡니다." }),
     check("folane.citeMemos", "칠한 곳에 단 메모도 넣기"),
     check("folane.notionAI", "AI 설명도 보내기(표시에 단 AI 대화를 접기 블록으로)"),
     el("p", { text: "인용마다 ‘↗ Folane’ 링크가 붙어, 노션에서 누르면 이 문서의 그 쪽이 열립니다(이 기기에 Folane이 있을 때). 형광펜 색은 노션 글자 바탕색으로 옮깁니다." }));

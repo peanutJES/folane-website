@@ -53,20 +53,36 @@ export function strayTest(rects, gs) {
   return (r) => stray.has(columnOf(mid(r), gs)) && rows.some((w) => sameRow(w.box, r) && w.cols.has(main));
 }
 
-/** 같은 줄의 사각형을 하나로 합친다. 단 사이 빈 곳을 넘어서는 합치지 않는다 */
+/**
+ * 같은 줄의 사각형을 하나로 합친다. 단 사이 빈 곳을 넘어서는 합치지 않는다.
+ * 같은 줄이라도 조각 사이가 글자 두 개 넘게 떨어져 있으면(줄 번호·각주 표시·표 칸) 따로 둔다(2026-12-06, 사이 여백까지 칠하던 것)
+ */
 export function mergeLines(rects, gs = []) {
   const sorted = [...rects].sort((a, b) => b[3] - a[3] || a[0] - b[0]);
-  const lines = [];
+  const rows = [];
   for (const r of sorted) {
     const col = columnOf(mid(r), gs);
-    const line = lines.find((l) => l.col === col && sameRow(l.r, r));
-    if (line) {
-      const l = line.r;
-      l[0] = Math.min(l[0], r[0]); l[1] = Math.min(l[1], r[1]);
-      l[2] = Math.max(l[2], r[2]); l[3] = Math.max(l[3], r[3]);
+    const row = rows.find((l) => l.col === col && sameRow(l.box, r));
+    if (row) {
+      const b = row.box;
+      b[0] = Math.min(b[0], r[0]); b[1] = Math.min(b[1], r[1]);
+      b[2] = Math.max(b[2], r[2]); b[3] = Math.max(b[3], r[3]);
+      row.items.push(r);
     } else {
-      lines.push({ col, r: [...r] });
+      rows.push({ col, box: [...r], items: [r] });
     }
   }
-  return lines.map(({ r }) => r.map((v) => Math.round(v * 100) / 100));
+  const out = [];
+  for (const row of rows) {
+    const items = row.items.sort((a, b) => a[0] - b[0]);
+    const hs = items.map((r) => r[3] - r[1]).sort((a, b) => a - b);
+    const h = hs[Math.floor(hs.length / 2)] || 10;
+    let cur = [...items[0]];
+    for (const r of items.slice(1)) {
+      if (r[0] - cur[2] > 2 * h) { out.push(cur); cur = [...r]; continue; }
+      cur = [Math.min(cur[0], r[0]), Math.min(cur[1], r[1]), Math.max(cur[2], r[2]), Math.max(cur[3], r[3])];
+    }
+    out.push(cur);
+  }
+  return out.map((r) => r.map((v) => Math.round(v * 100) / 100));
 }

@@ -3,7 +3,7 @@
 // 글은 lib/citenote.js가 만들고(맥도 같은 파일), 노션 토큰·요청은 메인 프로세스(notion.js)에만 있다.
 import { el } from "./lib/util.js";
 import "./lib/citenote.js";
-import { metaOf, docIdOf } from "./obsidian-ui.js";
+import { metaOf, docIdOf, openObsidianSheet, OBSIDIAN_ICON } from "./obsidian-ui.js";
 
 const CN = () => globalThis.FolaneCiteNote;
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { return null; } return null; };
@@ -130,7 +130,10 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
   const copy = el("button.btn.primary", { type: "button", text: "복사" });
   // 지원하지 않는 기기(안드로이드)에는 단추를 만들지 않는다(.btn의 display가 hidden을 덮는다, Codex 검토)
   const save = y?.cite?.save ? el("button.btn", { type: "button", text: "파일로 저장…" }) : null;
-  const toNotion = y?.notion ? el("button.btn.cn-to-notion", { type: "button" }, notionMark(), "노션으로 보내기") : null;
+  const toNotion = y?.notion ? el("button.btn.cn-to-notion", { type: "button" }, notionMark(), "노션으로") : null;
+  // 옵시디언도 여기서(1.38.3, 지인 “연결 서비스는 기능 안으로”): 툴바의 옵시디언 단추를 뺐다. 문헌 노트 창은 그대로 연다
+  const toObsidian = y?.obsidian ? el("button.btn.cn-to-notion", { type: "button", onclick: () => { close(); openObsidianSheet(reader); } },
+    el("img.cn-notion-mark", { src: OBSIDIAN_ICON, alt: "" }), "옵시디언으로") : null;
   copy.addEventListener("click", async () => {
     try { await copyNote(built()); status.textContent = "복사했습니다. 노션·워드·한글에 붙여 넣으면 제목과 문단이 그대로 들어갑니다."; }
     catch { status.textContent = "복사하지 못했습니다."; }
@@ -205,11 +208,11 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
   const overlay = el("div.sig-overlay.cn-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
     el("div.sig-dialog.tr-dialog.flyout.cn-dialog", { role: "dialog", "aria-label": "인용 노트" },
       el("h3", { text: "인용 노트" }),
-      el("p.sig-lead", { text: "이 PDF에 칠한 문장을 ‘(쪽) 인용문’으로 모읍니다. 노션·워드·한글에 그대로 붙여 넣거나, 노션 페이지로 바로 보낼 수 있습니다." }),
+      el("p.sig-lead", { text: "이 PDF에 칠한 문장을 ‘(쪽) 인용문’으로 모읍니다. 노션·워드·한글에 그대로 붙여 넣거나, 노션 페이지나 옵시디언 노트로 바로 보낼 수 있습니다." }),
       el("div.cn-field", {}, el("div.cn-label", {}, el("span", { text: "맨 위 서지 줄 (APA)" }), lookupBtn), line),
       el("label.cn-check", {}, memoBox, el("span", { text: "칠한 곳에 단 메모도 넣기" })),
       preview, status, notionBox,
-      el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), save, toNotion, copy)));
+      el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), save, toObsidian, toNotion, copy)));
   reader.root.append(overlay);
   draw();
   copy.focus();

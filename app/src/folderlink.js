@@ -49,7 +49,9 @@ export class FolderLinkButton {
     this.close();
     this.panel = el("div.cloud-pop.flyout", { role: "dialog", "aria-label": "라이브러리 폴더" });
     document.body.append(this.panel);
-    const r = this.button.getBoundingClientRect();
+    // 1.38.3: 분류 탭 툴바에는 이 단추가 없다(더 보기 메뉴로 연다) → 더 보기 단추 밑에 띄운다
+    const anchor = this.button.isConnected ? this.button : this.reader.moreButton?.isConnected ? this.reader.moreButton : null;
+    const r = anchor ? anchor.getBoundingClientRect() : { bottom: 64, right: window.innerWidth - 16 };
     this.panel.style.top = `${r.bottom + 6}px`;
     this.panel.style.right = `${Math.max(8, window.innerWidth - r.right - 4)}px`;
     this.outside = (ev) => { if (this.panel && !this.panel.contains(ev.target) && !this.button.contains(ev.target)) this.close(); };

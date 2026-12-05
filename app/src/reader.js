@@ -21,7 +21,7 @@ import { AIPanel } from "./aipanel.js";
 import { startAI } from "./lib/ai.js";
 import * as voice from "./lib/voice.js";
 import { openObsidianSheet, copyMarkForObsidian, watchSaves, OBSIDIAN_ICON } from "./obsidian-ui.js";
-import { openCiteNote, openNotion } from "./citenote-ui.js";
+import { openCiteNote } from "./citenote-ui.js";
 import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
 import { Ribbon, ribbonMode, aiStar } from "./ribbon.js";
@@ -80,6 +80,34 @@ const rememberLastPage = debounce((path, page) => {
 }, 600);
 
 const TEXT_TOOLS_UP = new Set(["select", "highlight", "underline", "strike"]);
+
+
+/**
+ * 고른 범위에서 실제 글자가 있는 자리만(2026-12-06 지인 신고 “드래그한 거보다 오바해서 됨”).
+ * range.getClientRects()는 줄 끝 빈칸 조각이나 통째로 들어간 조각의 상자까지 돌려준다. PDF에 따라 그 빈칸 조각이
+ * 줄 끝에서 오른쪽 여백까지 길게 잡혀 있어, 칠한 자리가 고른 글보다 길어졌다. 글자 조각마다 앞뒤 빈칸을 덜어 내고 잰다.
+ */
+export function glyphRects(range) {
+  const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const piece = document.createRange();
+  const out = [];
+  let sawText = false;
+  for (let n = w.currentNode.nodeType === Node.TEXT_NODE ? w.currentNode : w.nextNode(); n; n = w.nextNode()) {
+    if (!range.intersectsNode(n)) continue;
+    if (n.parentElement?.closest(".endOfContent")) continue;
+    sawText = true;
+    let a = n === range.startContainer ? range.startOffset : 0;
+    let b = n === range.endContainer ? range.endOffset : n.length;
+    while (a < b && /\s/.test(n.data[a])) a++;
+    while (b > a && /\s/.test(n.data[b - 1])) b--;
+    if (b <= a) continue;
+    piece.setStart(n, a); piece.setEnd(n, b);
+    for (const r of piece.getClientRects()) if (r.width > 0.3 && r.height > 1) out.push(r);
+  }
+  // 글자 조각이 하나도 없는 범위(글자 층 밖)일 때만 예전 방식으로
+  return sawText ? out : [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 2);
+}
 
 export class Reader {
   constructor(root, doc, info) {
@@ -270,8 +298,8 @@ export class Reader {
       ...(window.yeobaek.obsidian ? [{ id: "obsidian", label: "옵시디언으로 보내기", icon: "obsidian", node: iconButton("obsidian", "옵시디언으로 보내기 · 표시·메모를 연구 노트로 모으기 (Ctrl+Shift+O)", () => openObsidianSheet(this)) }] : []),
       // 인용 노트(1.36.3): 칠한 문장을 ‘(쪽) 인용문’으로 모아 복사·저장·노션으로
       { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 (쪽) 인용문으로 모아 노션·워드·한글로", () => openCiteNote(this)) },
-      // 노션(1.37, 사용자 “노션 기능이 어디 있는지 모르겠다”): 인용 노트 창을 노션 칸이 펼쳐진 채로 연다
-      ...(window.yeobaek.notion ? [{ id: "notion", label: "노션으로 보내기", icon: "notion", node: iconButton("notion", "노션으로 보내기 · 칠한 문장을 노션 페이지나 문헌 데이터베이스로", () => openNotion(this)) }] : []),
+      // 1.38.3: 따로 있던 ‘노션’ 단추는 인용 노트와 같은 창을 열어 하나로 합쳤다(지인 “중복 기능 같아서, 기능을 내세우고 연결은 뒤로”).
+      // 노션으로 보내기는 인용 노트 창 안, 연결은 메뉴 ‘노션 설정…’과 그 창의 ‘노션 설정 열기’에서
       { id: "folder", label: "라이브러리 폴더 연결", icon: "folder", node: this.folderLink.button },
     ];
     const toolbar = el("header.toolbar", { oncontextmenu: (e) => { if (e.target.closest("input")) return; e.preventDefault(); openCustomize(this); } });
@@ -520,7 +548,7 @@ export class Reader {
       this.onContextMenu(e);
     });
     document.addEventListener("selectionchange", () => {
-      const info = this.selectionInfo();
+      const info = this.selectionInfo({ fast: true });
       if (info) this.lastPicked = { text: info.text, page: info.parts[0].page };
     });
     this.container.addEventListener("mousedown", () => { this.lastPicked = null; });
@@ -1483,14 +1511,15 @@ export class Reader {
 
   // ---------- 글 선택 ----------
 
-  selectionInfo() {
+  /** fast: 드래그 중 selectionchange처럼 글만 필요할 때 — 쪽 그림을 읽어 줄 끝을 맞추는 일은 건너뛴다 */
+  selectionInfo({ fast = false } = {}) {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
     const text = cleanText(sel.toString());
     if (!text) return null;
     const range = sel.getRangeAt(0);
     if (!this.container.contains(range.commonAncestorContainer)) return null;
-    const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 2);
+    const rects = glyphRects(range);
     const byPage = new Map();
     for (const r of rects) {
       const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
@@ -1504,11 +1533,62 @@ export class Reader {
       const gs = gutters(this.pageTextBoxes(page), Math.min(...list.map((r) => r[1])), Math.max(...list.map((r) => r[3])));
       const stray = strayTest(list, gs);
       if (stray) drop.set(page, stray);
-      return { page, rects: mergeLines(stray ? list.filter((r) => !stray(r)) : list, gs) };
+      const merged = mergeLines(stray ? list.filter((r) => !stray(r)) : list, gs);
+      return { page, rects: fast ? merged : this.trimToInk(page, merged) };
     }).filter((p) => p.rects.length);
     if (!parts.length) return null;
     const kept = drop.size ? cleanText(this.rangeTextWithout(range, drop)) : text;
     return { text: kept || text, parts };
+  }
+
+  /**
+   * 칠할 줄 사각형을 쪽 그림에 실제로 그려진 글자 끝까지로 줄인다(2026-12-06 지인 신고 “드래그한 거보다 오바해서 됨”, 여러 문서).
+   * pdf.js 글자 층은 PDF에 적힌 조각 너비에 맞춰 글자를 가로로 늘려 깐다. 그 너비가 실제 글자보다 넓은 PDF가 많아(줄 끝 빈칸·자간 값),
+   * 줄 끝까지 고르면 칠한 자리가 마지막 글자를 지나 여백까지 갔다. 그림의 바탕색과 다른 점이 있는 마지막 세로줄을 찾아 그 바깥만 잘라 낸다.
+   * 줄이기만 하고 늘리지 않는다. 그림이 없거나 글자 점을 못 찾으면 그대로 둔다.
+   */
+  trimToInk(page, rects) {
+    const c = this.pageView(page)?.canvas;
+    if (!c?.width || !rects.length) return rects;
+    const cr = c.getBoundingClientRect();
+    if (cr.width < 2 || cr.height < 2) return rects;
+    let ctx;
+    try { ctx = c.getContext("2d"); } catch { return rects; }
+    if (!ctx) return rects;
+    const sx = c.width / cr.width, sy = c.height / cr.height;
+    const BLANK = Symbol("blank");
+    const out = rects.map((q) => {
+      const r = this.pdfRectToClient(page, q);
+      if (!r) return q;
+      const h = r.bottom - r.top;
+      const x0 = Math.max(0, Math.floor((r.left - cr.left) * sx)), x1 = Math.min(c.width, Math.ceil((r.right - cr.left) * sx));
+      const y0 = Math.max(0, Math.floor((r.top + 0.12 * h - cr.top) * sy)), y1 = Math.min(c.height, Math.ceil((r.bottom - 0.12 * h - cr.top) * sy));
+      const w = x1 - x0, hh = y1 - y0;
+      if (w < 3 || hh < 2) return q;
+      let d;
+      try { d = ctx.getImageData(x0, y0, w, hh).data; } catch { return q; }
+      // 바탕: 가장 흔한 밝기 칸. 글자: 바탕과 밝기 차가 큰 점
+      const lum = (i) => 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
+      const hist = new Array(16).fill(0);
+      for (let i = 0; i < d.length; i += 16) hist[Math.min(15, lum(i) >> 4)]++;
+      const bg = hist.indexOf(Math.max(...hist)) * 16 + 8;
+      const isInk = (x) => { for (let y = 0; y < hh; y++) { const i = (y * w + x) * 4; if (Math.abs(lum(i) - bg) > 60) return true; } return false; };
+      let first = -1, last = -1;
+      for (let x = 0; x < w; x++) if (isInk(x)) { first = x; break; }
+      if (first < 0) return BLANK;
+      for (let x = w - 1; x >= first; x--) if (isInk(x)) { last = x; break; }
+      const inkL = cr.left + (x0 + first) / sx, inkR = cr.left + (x0 + last + 1) / sx;
+      const pad = 0.08 * h;
+      let left = r.left, right = r.right;
+      if (right - inkR > 0.3 * h) right = inkR + pad;
+      if (inkL - left > 0.3 * h) left = inkL - pad;
+      if (left === r.left && right === r.right) return q;
+      return this.clientRectToPdf(page, { left, right, top: r.top, bottom: r.bottom }).map((v) => Math.round(v * 100) / 100);
+    });
+    // 글자 점이 하나도 없는 조각(줄 사이 빈 곳에 걸린 빈 글자 조각)은 빈 자리만 칠하므로 뺀다.
+    // 다른 조각에서 글자를 찾았을 때만 뺀다: 쪽 그림이 아직 그려지지 않았으면 모두 비어 보이기 때문이다.
+    const inked = out.some((q) => q !== BLANK);
+    return out.map((q, i) => (q === BLANK ? (inked ? null : rects[i]) : q)).filter(Boolean);
   }
 
   /** 쪽 글자 층 조각들의 자리(PDF 좌표) */

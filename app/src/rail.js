@@ -812,7 +812,9 @@ export function popMenu(event, items) {
     if (item.sep) { menu.append(el("hr")); continue; }
     // 누를 수 없는 머리말·안내 줄
     if (item.disabled) { menu.append(el("div.menu-head", { text: item.label })); continue; }
-    menu.append(el("button", { type: "button", onclick: () => { menu.remove(); item.run(); } },
+    menu.append(el("button", { type: "button", ...("checked" in item ? { role: "menuitemradio", "aria-checked": String(!!item.checked) } : {}), onclick: () => { menu.remove(); item.run(); } },
+      // 고른 것 표시(있는 메뉴만, 1.38.3)
+      "checked" in item ? el("span.menu-check", { text: item.checked ? "✓" : "", "aria-hidden": "true" }) : null,
       item.swatch ? el("span.swatch", { style: { background: item.swatch, width: "12px", height: "12px" } }) : null,
       item.label));
   }

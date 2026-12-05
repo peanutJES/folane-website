@@ -4,6 +4,7 @@
 // 아랫줄: 고른 도구에 따라서만(펜 = 색·굵기, 지우개 = 방식·크기, 하이라이트·밑줄·취소선·글자·메모 = 색, 찾기 = 찾기 칸)
 // 기존 단추 노드를 그대로 옮겨 쓰므로 켜짐 표시·단축키·메뉴 동작은 예전과 같다. 휴대폰·태블릿(안드로이드·iOS)은 예전 툴바 그대로.
 import { el, iconEl, store, save } from "./lib/util.js";
+import { popMenu } from "./rail.js";
 import { COLORS, colorByKey, css } from "./lib/colors.js";
 
 const android = () => document.documentElement.classList.contains("platform-android");
@@ -47,11 +48,6 @@ function extras(reader) {
     b("papers", "docSearch", "관련 문헌", "이 쪽과 관련된 논문·책 찾기 (Ctrl+Shift+D)", () => reader.findPapersForPage()),
     b("aiSettings", "settings", "AI 설정", "AI 설정 · 쓸 AI와 키, 함께 묻기, 개인정보", () => y.ai.openSettings()),
     ...(y.openLocalAI ? [b("localAI", "desktop", "내 컴퓨터 AI", "내 컴퓨터 AI 받기 · 인터넷 없이 이 컴퓨터에서 도는 AI", () => y.openLocalAI())] : []),
-    b("railAlign", "grid", "메모 놓는 곳", "메모를 메모 칸 위에서부터 놓기 ↔ 문서의 표시 옆에 놓기", () => {
-      reader.rail.setPacked(!reader.rail.packed);
-      if (!reader.showMargin) reader.setMargin(true);
-      reader.toast(reader.rail.packed ? "메모를 메모 칸 맨 위부터 차곡차곡 놓습니다" : "메모를 문서의 표시 옆에 맞춰 놓습니다");
-    }),
     b("save", "save", "저장", "저장 (Ctrl+S)", () => reader.save.flush()),
     b("compress", "pdf", "용량 줄이기", "PDF 용량 줄이기 · 그림을 줄여 파일을 가볍게", () => reader.openCompress()),
     b("library", "library", "라이브러리", "내 기기의 라이브러리 (Ctrl+Shift+L)", () => y.openLibrary()),
@@ -64,9 +60,30 @@ const TABS = [
   { id: "mark", label: "표시", groups: [["t:select"], ["t:highlight", "t:underline", "t:strike", "t:pen", "t:eraser"], ["color"], ["t:note", "record", "dictate"], ["hide"]] },
   { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage"], ["ruler"]] },
   { id: "ai", label: "AI·번역", groups: [["translate", "ocr"], ["papers"], ["aiSettings", "localAI"]] },
-  { id: "view", label: "보기", groups: [["margin", "railAlign"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
-  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "obsidian", "notion", "citenote"], ["library", "folder", "drive"]] },
+  { id: "view", label: "보기", groups: [["margin"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
+  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "citenote"], ["library"]] },
 ];
+/** 툴바에서 뺀 단추(분류 탭 툴바, 1.38.3). 처음이면 예전 한 줄 툴바에서 뺀 것을 이어받는다 */
+export function ribbonHidden() {
+  const got = store("ribbonHidden", null);
+  if (Array.isArray(got)) return got;
+  const old = store("toolbarLayout", null);
+  return [...(old?.buttons?.hidden ?? []).filter((id) => !NEVER_HIDE.includes(id)), ...(old?.tools?.hidden ?? []).map((k) => `t:${k}`)];
+}
+export function setRibbonHidden(ids) { save("ribbonHidden", [...new Set(ids)]); }
+
+/** 툴바 꾸미기가 보여 줄 분류별 단추 목록 [{ label, items: [{ id, label, icon }] }] */
+export function ribbonCatalog(reader) {
+  const r = reader.ribbon;
+  if (!r) return [];
+  return TABS.map((t) => ({ id: t.id, label: t.label, items: t.groups.flat().map((id) => {
+    const node = r.node(id);
+    if (!node) return null;
+    const label = node.querySelector(":scope > .rb-label")?.textContent || LABEL[id.replace(/^t:/, "")] || id;
+    return { id, label, icon: node.querySelector(".icon, .dot")?.cloneNode(true) ?? null };
+  }).filter(Boolean) }));
+}
+
 /** 그리기 도구를 고르면 그 도구가 있는 분류로 */
 const TOOL_TAB = { select: "mark", highlight: "mark", underline: "mark", strike: "mark", pen: "mark", eraser: "mark", note: "mark", text: "insert" };
 /** 예전 한 줄 툴바에서 기본으로 숨겼던 것(열기·인쇄)은 이 툴바에서는 늘 보인다 */
@@ -102,7 +119,7 @@ export class Ribbon {
     this.extra = new Map(extras(reader).map((x) => [x.id, x]));
     for (const x of this.extra.values()) labelled(x.node, x.label);
     this.tabsEl = el("div.rb-tabs", { role: "tablist", "aria-label": "툴바 분류" });
-    this.toolsEl = el("div.rb-tools", { role: "toolbar" });
+    this.toolsEl = el("div.rb-tools", { role: "toolbar", oncontextmenu: (e) => this.contextFor(e) });
     this.contextEl = el("div.rb-context");
     this.colorRow = el("div.rb-colors");
     // 늘 쓰는 단추(오른쪽 위)
@@ -123,17 +140,20 @@ export class Ribbon {
     const hiddenButtons = new Set((saved?.buttons?.hidden ?? []).filter((id) => !NEVER_HIDE.includes(id)));
     const hiddenTools = new Set(saved?.tools?.hidden ?? []);
     r.root.classList.remove("toolbar-bottom");
-    this.resolve = (id) => {
+    void hiddenButtons; void hiddenTools;
+    // 단추 자체(숨김과 상관없이). 툴바 꾸미기 목록도 이것으로 이름·아이콘을 얻는다
+    this.node = (id) => {
       if (id.startsWith("t:")) {
         const k = id.slice(2);
         const t = tools.get(k);
-        return t && !hiddenTools.has(k) ? labelled(t.node, LABEL[k] ?? t.label) : null;
+        return t ? labelled(t.node, LABEL[k] ?? t.label) : null;
       }
+      if (id === "margin") return this.marginSplit(items.get(id));
       if (this.extra.has(id)) return this.extra.get(id).node;
       const it = items.get(id);
-      if (!it || hiddenButtons.has(id)) return null;
-      return labelled(it.node, LABEL[id] ?? it.label);
+      return it ? labelled(it.node, LABEL[id] ?? it.label) : null;
     };
+    this.resolve = (id) => (ribbonHidden().includes(id) ? null : this.node(id));
     // 윗줄
     const more = labelled(r.moreButton, "더 보기");
     more.title = "더 보기 · 최근 파일·녹음·둘러보기·사용 방법·업데이트·툴바 꾸미기";
@@ -143,6 +163,48 @@ export class Ribbon {
     bar.replaceChildren(top, this.toolsEl, this.contextEl);
     r.toolbarShown = [];
     this.render();
+  }
+
+  /** 메모 칸 단추 + 옆의 ▾(메모 놓는 방식). 예전 ‘메모 놓는 곳’ 단추를 합쳤다(1.38.3, 지인 “중복 기능, 메모 칸만 살리기”) */
+  marginSplit(it) {
+    if (!it) return null;
+    if (this.marginBox) return this.marginBox;
+    const r = this.reader;
+    const place = (packed) => {
+      r.rail.setPacked(packed);
+      if (!r.showMargin) r.setMargin(true);
+      r.toast(packed ? "메모를 메모 칸 맨 위부터 차곡차곡 놓습니다" : "메모를 문서의 표시 옆에 맞춰 놓습니다");
+    };
+    const more = el("button.icon-btn.rb-split-more", { type: "button", title: "메모 놓는 방식", "aria-label": "메모 놓는 방식", "aria-haspopup": "menu",
+      onclick: (e) => popMenu(e, [
+        { label: "메모 놓는 방식", disabled: true },
+        { label: "위에서부터 차곡차곡", checked: r.rail.packed, run: () => place(true) },
+        { label: "문서의 표시 옆에", checked: !r.rail.packed, run: () => place(false) },
+      ]) }, iconEl("chevronDown"));
+    this.marginBox = el("div.rb-split", {}, labelled(it.node, LABEL.margin), more);
+    return this.marginBox;
+  }
+
+  /** 단추를 오른쪽 클릭: 툴바에서 빼기·툴바 꾸미기 */
+  contextFor(e) {
+    const btn = e.target.closest?.(".rb-tools .rb-btn, .rb-tools .rb-split");
+    if (!btn) return;
+    const id = this.idOf(btn);
+    if (!id) return;
+    e.preventDefault();
+    const name = btn.querySelector(".rb-label")?.textContent || "이 단추";
+    popMenu(e, [
+      { label: `‘${name}’ 툴바에서 빼기`, run: () => { setRibbonHidden([...ribbonHidden(), id]); this.renderTools(); this.reader.toast(`‘${name}’ 단추를 뺐습니다. ⋯ → 툴바 꾸미기에서 다시 넣을 수 있습니다.`); } },
+      { label: "툴바 꾸미기…", run: () => this.reader.openToolbarCustomize() },
+    ]);
+  }
+
+  idOf(node) {
+    for (const t of TABS) for (const id of t.groups.flat()) {
+      const n = this.node(id);
+      if (n && (n === node || n.contains(node))) return id;
+    }
+    return null;
   }
 
   setTab(id) {

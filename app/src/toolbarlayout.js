@@ -2,6 +2,7 @@
 // 툴바 단추와 그리기 도구 묶음 안의 도구를 따로 줄 세운다. 숨긴 것은 툴바에서만 빠지고 단축키·메뉴로는 그대로 쓴다.
 // 배치는 이 기기에 저장한다(store "toolbarLayout"). 맥판은 ToolbarLayout.swift가 같은 이름·같은 규칙을 쓴다.
 import { el, iconEl, store, save } from "./lib/util.js";
+import { ribbonCatalog, ribbonHidden, setRibbonHidden } from "./ribbon.js";
 
 const KEY = "toolbarLayout";
 
@@ -341,13 +342,39 @@ function placeRow(reader, rerender) {
   return box;
 }
 
+/** 분류 탭 툴바의 단추 한 줄: 아이콘·이름·보이기 스위치(자리는 분류마다 정해져 있어 옮기지 않는다, 1.38.3) */
+function ribbonRow(reader, item) {
+  const shown = () => !ribbonHidden().includes(item.id);
+  const node = el("li.tb-row", { "data-id": item.id });
+  const toggle = el("input.tb-switch", { type: "checkbox", checked: shown(), "aria-label": `${item.label} 툴바에 보이기`,
+    onchange: () => {
+      const h = ribbonHidden().filter((id) => id !== item.id);
+      if (!toggle.checked) h.push(item.id);
+      setRibbonHidden(h);
+      node.classList.toggle("off", !toggle.checked);
+      reader.ribbon?.renderTools();
+      reader.emitGuide?.("toolbar:changed");
+    } });
+  node.append(item.icon ?? el("span.tb-sep-mark"), el("span.tb-label", { text: item.label }), toggle);
+  if (!shown()) node.classList.add("off");
+  return node;
+}
+
 /** ‘툴바 꾸미기’ 창. 바꾸는 즉시 툴바에 반영된다 */
 export function openCustomize(reader) {
   document.querySelector(".tb-overlay")?.remove();
   const toolsList = el("ul.tb-list", { "aria-label": "그리기 도구" });
   const buttonsList = el("ul.tb-list", { "aria-label": "툴바 단추" });
   const selbarList = el("ul.tb-list", { "aria-label": "고른 글 막대" });
+  const ribbonLists = el("div.tb-ribbon");
   const render = (focusId) => {
+    // 분류 탭 툴바: 분류마다 단추를 켜고 끈다(1.38.3, “안 쓰는 도구는 숨기게”)
+    // 분류 다섯 개를 세 칸에(표시 | 삽입·AI | 보기·도구) 놓아 창 하나에 들어가게 한다
+    if (reader.ribbon) {
+      const secs = ribbonCatalog(reader).map((t) =>
+        el("section", {}, el("h4", { text: t.label }), el("ul.tb-list", { "aria-label": `${t.label} 분류 단추` }, ...t.items.map((it) => ribbonRow(reader, it)))));
+      ribbonLists.replaceChildren(...[[0], [1, 2], [3, 4]].map((ks) => el("div.tb-ribbon-col", {}, ...ks.map((k) => secs[k]).filter(Boolean))));
+    }
     const byId = (items) => new Map(items.map((i) => [i.id, i]));
     const t = byId(reader.toolItems), b = byId(reader.toolbarItems);
     toolsList.replaceChildren(...reader.layout.tools.order.map((id) => row(reader, "tools", t.get(id), render)));
@@ -361,11 +388,14 @@ export function openCustomize(reader) {
   const overlay = el("div.sig-overlay.tb-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
     el("div.sig-dialog.tb-dialog.flyout", { role: "dialog", "aria-label": "툴바 꾸미기" },
       el("h3", { text: "툴바 꾸미기" }),
-      el("p.sig-lead", { text: "안 쓰는 단추는 스위치를 꺼서 툴바에서 빼고, ⠿를 끌거나 ↑↓를 눌러 자리를 옮깁니다. 바꾸면 바로 툴바에 보입니다. 뺀 도구도 단축키와 ⋯ 메뉴의 ‘도구’로 쓸 수 있습니다." }),
+      el("p.sig-lead", { text: reader.ribbon
+        ? "안 쓰는 단추는 스위치를 꺼서 툴바에서 뺍니다. 툴바의 단추를 오른쪽 클릭해도 뺄 수 있습니다. 바꾸면 바로 툴바에 보입니다. 뺀 도구도 단축키와 ⋯ 메뉴로 쓸 수 있습니다."
+        : "안 쓰는 단추는 스위치를 꺼서 툴바에서 빼고, ⠿를 끌거나 ↑↓를 눌러 자리를 옮깁니다. 바꾸면 바로 툴바에 보입니다. 뺀 도구도 단축키와 ⋯ 메뉴의 ‘도구’로 쓸 수 있습니다." }),
       placeRow(reader, () => render()),
       el("div.tb-cols", {},
-        el("section", {}, el("h4", { text: "그리기 도구" }), toolsList),
-        el("section", {}, el("h4", { text: "툴바 단추" }), buttonsList),
+        ...(reader.ribbon ? [ribbonLists] : [
+          el("section", {}, el("h4", { text: "그리기 도구" }), toolsList),
+          el("section", {}, el("h4", { text: "툴바 단추" }), buttonsList)]),
         el("section", {}, el("h4", { text: "고른 글 막대" }), el("p.tb-note", { text: "글을 고르거나 표시를 누르면 뜨는 막대입니다." }),
           // 1.34: 단추 밑 도구 이름(기본 켬)
           el("label.tb-row.tb-labels", {},
@@ -374,7 +404,7 @@ export function openCustomize(reader) {
               onchange: (e) => { save("selbarLabels", e.target.checked); if (reader.bar) reader.positionBar(true); } })),
           selbarList)),
       el("div.sig-actions", {},
-        el("button.btn", { type: "button", text: "처음 배치로 되돌리기", onclick: () => { resetLayout(reader); render(); } }),
+        el("button.btn", { type: "button", text: "처음 배치로 되돌리기", onclick: () => { resetLayout(reader); if (reader.ribbon) { setRibbonHidden([]); reader.ribbon.renderTools(); } render(); } }),
         el("span.spacer"),
         el("button.btn.primary", { type: "button", text: "다 했습니다", onclick: close }))));
   document.body.append(overlay);
