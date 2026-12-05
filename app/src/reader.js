@@ -8,6 +8,7 @@ import { preparePicture, initialSize, openInsertMenu } from "./picture.js";
 import { COLORS, PEN, colorByKey, colorFor, css, nearest } from "./lib/colors.js";
 import { PenBar, EraserBar, widthButtons, widthControl } from "./penbar.js";
 import { caretNear } from "./lib/caret.js";
+import { gutters, strayTest, mergeLines } from "./lib/columns.js";
 import { citationIn, findInText, findReference, footnoteNumber, findFootnote } from "./lib/intext.js";
 import { resolve, resolveTitle, isLookupTerm } from "./lib/lookup.js";
 import { icon } from "./icons.js";
@@ -1497,9 +1498,51 @@ export class Reader {
       if (!byPage.has(page)) byPage.set(page, []);
       byPage.get(page).push(this.clientRectToPdf(page, r));
     }
-    const parts = [...byPage.entries()].sort((a, b) => a[0] - b[0]).map(([page, list]) => ({ page, rects: mergeLines(list) }));
+    // 여러 단 쪽: 단 사이 빈 곳을 넘어 한 줄로 칠하지 않고, 다른 단에서 딸려 온 조각은 뺀다(1.38.2)
+    const drop = new Map();
+    const parts = [...byPage.entries()].sort((a, b) => a[0] - b[0]).map(([page, list]) => {
+      const gs = gutters(this.pageTextBoxes(page), Math.min(...list.map((r) => r[1])), Math.max(...list.map((r) => r[3])));
+      const stray = strayTest(list, gs);
+      if (stray) drop.set(page, stray);
+      return { page, rects: mergeLines(stray ? list.filter((r) => !stray(r)) : list, gs) };
+    }).filter((p) => p.rects.length);
     if (!parts.length) return null;
-    return { text, parts };
+    const kept = drop.size ? cleanText(this.rangeTextWithout(range, drop)) : text;
+    return { text: kept || text, parts };
+  }
+
+  /** 쪽 글자 층 조각들의 자리(PDF 좌표) */
+  pageTextBoxes(page) {
+    const layer = this.pageView(page)?.div?.querySelector(".textLayer");
+    if (!layer) return [];
+    const out = [];
+    for (const s of layer.querySelectorAll("span")) {
+      if (!s.textContent.trim() || s.querySelector("span")) continue;
+      const b = s.getBoundingClientRect();
+      if (b.width > 0 && b.height > 0) out.push(this.clientRectToPdf(page, b));
+    }
+    return out;
+  }
+
+  /** 고른 범위의 글 가운데 drop(쪽마다 버릴 상자인지 묻는 함수)에 걸린 조각을 뺀 글 */
+  rangeTextWithout(range, drop) {
+    const w = document.createTreeWalker(range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let out = "";
+    const piece = document.createRange();
+    for (let n = w.currentNode; n; n = w.nextNode()) {
+      if (!range.intersectsNode(n)) continue;
+      if (n.nodeType === Node.ELEMENT_NODE) { if (n.tagName === "BR") out += "\n"; continue; }
+      const a = n === range.startContainer ? range.startOffset : 0;
+      const b = n === range.endContainer ? range.endOffset : n.length;
+      if (b <= a) continue;
+      piece.setStart(n, a); piece.setEnd(n, b);
+      const r = piece.getBoundingClientRect();
+      const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
+      const test = drop.get(page);
+      if (test && r.width > 0 && test(this.clientRectToPdf(page, r))) continue;
+      out += n.data.slice(a, b);
+    }
+    return out;
   }
 
   /**
@@ -1575,9 +1618,10 @@ export class Reader {
         const moved = Math.hypot(event.clientX - this.downPoint[0], event.clientY - this.downPoint[1]) > 3;
         const sel = window.getSelection();
         if (moved) {
-          const end = caretNear(event.clientX, event.clientY, this.container, this.capture ?? null);
+          // 단 사이 빈 곳에서 떼거나 누르면 끈 쪽의 단에서 고른다(1.38.2): 끝은 누른 곳 쪽, 처음은 뗀 곳 쪽
+          const end = caretNear(event.clientX, event.clientY, this.container, this.capture ?? null, false, this.downPoint);
           const inside = sel?.rangeCount && this.container.contains(sel.anchorNode);
-          const start = inside ? null : caretNear(this.downPoint[0], this.downPoint[1], this.container, null, true);
+          const start = inside ? null : caretNear(this.downPoint[0], this.downPoint[1], this.container, null, true, [event.clientX, event.clientY]);
           if (end && (inside || start)) {
             try {
               if (inside) sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, end.startContainer, end.startOffset);
@@ -4137,24 +4181,6 @@ function readAsDataURL(file) {
 }
 
 /** 같은 줄 사각형끼리 합친다 (세로로 절반 넘게 겹치면 같은 줄). 위쪽 줄부터. */
-function mergeLines(rects) {
-  const sorted = [...rects].sort((a, b) => b[3] - a[3] || a[0] - b[0]);
-  const lines = [];
-  for (const r of sorted) {
-    const line = lines.find((l) => {
-      const overlap = Math.min(l[3], r[3]) - Math.max(l[1], r[1]);
-      return overlap > 0.5 * Math.min(l[3] - l[1], r[3] - r[1]);
-    });
-    if (line) {
-      line[0] = Math.min(line[0], r[0]); line[1] = Math.min(line[1], r[1]);
-      line[2] = Math.max(line[2], r[2]); line[3] = Math.max(line[3], r[3]);
-    } else {
-      lines.push([...r]);
-    }
-  }
-  return lines.map((r) => r.map((v) => Math.round(v * 100) / 100));
-}
-
 function distToSegment(p, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const len2 = dx * dx + dy * dy;

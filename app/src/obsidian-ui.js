@@ -1,4 +1,5 @@
 // 옵시디언으로 보내기 창(1.26). 노트 글은 lib/obsidian.js가 만들고, 볼트 읽기·쓰기는 main(obsidian.js)이 한다.
+import "./lib/citenote.js";
 // 열면 바로 미리 보기를 만들어 보여 주고(어떤 노트가 어디에 생기는지), 고른 설정은 이 기기에 남는다.
 import { el } from "./lib/util.js";
 import { COLORS } from "./lib/colors.js";
@@ -49,8 +50,11 @@ export async function metaOf(reader) {
   try { first = (await reader.readablePageText(0)) + "\n" + (reader.pdf.numPages > 1 ? await reader.readablePageText(1) : ""); } catch { /* 없음 */ }
   const doi = (/\b(10\.\d{4,9}\/[^\s"<>,;)]+)/.exec(first)?.[1] || "").replace(/[.]+$/, "") || null;
   const usefulTitle = title && !/^(untitled|microsoft word|제목 없음)/i.test(title) && !/\.(docx?|pdf|hwpx?)$/i.test(title) ? title : "";
+  // 파일 이름을 APA 꼴로 저장해 둔 경우(1.38.2): 저자·연도·제목·학술지를 거기서 읽는다
+  const fm = globalThis.FolaneCiteNote?.fileNameMeta?.(reader.doc.name) || null;
   return {
-    title: usefulTitle || reader.doc.name.replace(/\.pdf$/i, ""), authors, year: null, doi, journal: null,
+    title: usefulTitle || fm?.title || reader.doc.name.replace(/\.pdf$/i, ""), authors: fm?.authors?.length ? fm.authors : authors, year: fm?.year || null, doi,
+    journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null,
     path: reader.doc.path, name: reader.doc.name, pageCount: reader.pdf.numPages, docId: await docIdOf(reader),
   };
 }

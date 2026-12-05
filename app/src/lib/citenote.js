@@ -21,11 +21,20 @@
   /** 저자 한 사람을 APA 꼴로. 한글 이름은 그대로, 로마자는 ‘성, 이니셜.’ */
   function apaAuthor(a) {
     if (!a) return "";
-    if (typeof a === "string") return a.trim();
+    if (typeof a === "string") {
+      const t = a.trim();
+      // PDF 정보의 ‘Ana Levordashka’ 같은 로마자 이름은 ‘성, 이니셜.’로(1.38.2)
+      if (!hangul(t) && !t.includes(",") && /^[\p{L}.'’-]+(\s+[\p{L}.'’-]+)+$/u.test(t)) {
+        const w = t.split(/\s+/);
+        return apaAuthor({ family: w[w.length - 1], given: w.slice(0, -1).join(" ") });
+      }
+      const m = /^([^,]+),\s*(.+)$/.exec(t);
+      return m && !hangul(t) ? apaAuthor({ family: m[1], given: m[2] }) : t;
+    }
     const family = String(a.family || "").trim(), given = String(a.given || "").trim();
     if (!family) return String(a.name || given).trim();
     if (hangul(family) || hangul(given)) return `${family}${given}`;
-    const initials = given.split(/[\s-]+/).filter(Boolean).map((g) => `${g[0].toUpperCase()}.`).join(" ");
+    const initials = given.split(/[\s.-]+/).filter(Boolean).map((g) => `${g[0].toUpperCase()}.`).join(" ");
     return initials ? `${family}, ${initials}` : family;
   }
 
@@ -38,7 +47,8 @@
     else if (names.length > 1 && korean) who = names.join(", ");
     else if (names.length > 20) who = `${names.slice(0, 19).join(", ")}, … ${names[names.length - 1]}`;
     else if (names.length > 1) who = `${names.slice(0, -1).join(", ")}, & ${names[names.length - 1]}`;
-    const year = meta.year ? `(${meta.year}).` : "(n.d.).";
+    // 연도를 끝내 못 찾으면 ‘(n.d.)’(no date, 연도 없음)를 넣지 않고 비운다(1.38.2, 사용자 “n.d 표시 안 뜨게”)
+    const year = meta.year ? `(${meta.year}).` : null;
     const title = clean(meta.title || meta.name || "");
     const parts = [who ? `${who.replace(/\.$/, "")}.` : null, year, title ? `${title.replace(/[.。]$/, "")}.` : null];
     if (meta.journal) {
@@ -48,6 +58,7 @@
       if (meta.pages) src += `, ${String(meta.pages).replace(/-/g, "–")}`;
       parts.push(`${src}.`);
     }
+    else if (meta.publisher) parts.push(`${clean(meta.publisher).replace(/[.]$/, "")}.`);
     if (meta.doi) parts.push(`https://doi.org/${String(meta.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")}`);
     return parts.filter(Boolean).join(" ");
   }
@@ -76,7 +87,7 @@
     const citation = clean(opts.citation) || apaCitation(meta || {});
     const items = pick(marks, opts).map((m) => {
       const note = m.kind === "note" || m.kind === "textbox";
-      const it = { page: label(pageOf(m)), text: note ? "" : clean(m.text), memo: opts.memos === false ? "" : clean(note ? (m.memo || m.text) : m.memo) };
+      const it = { page: label(pageOf(m)), text: note ? "" : joinBreaks(clean(m.text)), memo: opts.memos === false ? "" : clean(note ? (m.memo || m.text) : m.memo) };
       // 노션(1.37): 다시 보낼 때 이미 보낸 표시를 알아보는 열쇠, 형광펜 색, Folane으로 돌아오는 링크, AI 설명
       it.key = m.id ? `id:${m.id}` : `t:${it.page}|${it.text}|${it.memo}`;
       it.color = notionColor(m.color);
@@ -107,6 +118,67 @@
       markdown: md.join("\n").trim() + "\n",
       text: txt.join("\n").trim() + "\n",
       html: `<meta charset="utf-8">${html.join("")}`,
+    };
+  }
+
+  /** 줄 끝 하이픈으로 나뉜 낱말을 잇는다(‘unprece- dented’ → ‘unprecedented’) */
+  function joinBreaks(s) {
+    return String(s).replace(/(\p{Ll})[-\u00AD]\s+(\p{Ll})/gu, "$1$2");
+  }
+
+  /**
+   * 파일 이름에서 서지(1.38.2, 사용자 지인 “파일 저장할 때 APA 인용대로 저장하거든… 파일명도 같이 인식하게”).
+   * ‘Levordashka, A., & Utz, S. (2016). 제목. 학술지, 60(1), 147-154’, ‘Guo(2017), 제목’, ‘Goldman_Heath_Smith1991제목’ 꼴.
+   * 연도를 못 찾으면 null
+   */
+  function fileNameMeta(name) {
+    const s = String(name || "").replace(/\.pdf$/i, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+    const m = /^(.{2,160}?)\s*[([]?\s*((?:1[5-9]|20)\d\d)[a-z]?\s*[)\]]?\s*[.,:]?\s*(.*)$/.exec(s);
+    if (!m) return null;
+    const who = m[1].replace(/[,(\s]+$/, "").trim();
+    let authors = [];
+    if (/,/.test(who)) {
+      authors = who.split(/\s*(?:,\s*&\s*|&\s*|;\s*|,\s*(?=[\p{Lu}가-힣][\p{L}'’-]+,))/u).map((x) => x.trim()).filter(Boolean).map((x) => {
+        const k = /^([^,]+),\s*(.*)$/.exec(x);
+        return hangul(x) ? x : k ? { family: k[1].trim(), given: k[2].replace(/[.\s]+$/, ".").replace(/^\.$/, "").trim() } : { family: x, given: "" };
+      });
+    } else if (who && !/\d/.test(who)) {
+      authors = hangul(who) ? who.split(/\s*[·・]\s*|\s+/).filter(Boolean) : who.split(/\s+/).filter((w) => /^\p{Lu}/u.test(w)).map((w) => ({ family: w, given: "" }));
+    }
+    if (authors.length > 12 || authors.some((a) => typeof a === "object" && !/^\p{L}/u.test(a.family))) authors = [];
+    const rest = m[3].trim();
+    const segs = rest.split(/\.\s+(?=[\p{Lu}가-힣“"『「])/u);
+    const title = (segs[0] || "").replace(/[.\s]+$/, "").trim();
+    const out = { authors, year: Number(m[2]), title: [...title].length >= 4 ? title : "" };
+    const j = /^(.+?),\s*(\d+)\s*(?:\((\d+)\))?\s*,?\s*([\d]+\s*[-–]\s*[\d]*)?/.exec(segs[1] || "");
+    if (j) { out.journal = j[1].trim(); out.volume = j[2]; out.issue = j[3] || null; out.pages = j[4] && /\d[-–]\s*\d/.test(j[4]) ? j[4].replace(/\s+/g, "") : null; }
+    return out;
+  }
+
+  /** 문헌 찾기 결과(dbpia.js resolveCite·findCitation의 paper)를 meta로. 없는 값은 base 그대로 */
+  function fromPaper(p, base = {}) {
+    if (!p) return base;
+    const year = Number.parseInt(String(p.yymm || "").slice(0, 4), 10);
+    const authors = (p.authors || []).map((a) => {
+      const t = String(a).trim();
+      if (hangul(t)) return t;
+      const k = /^([^,]+),\s*(.*)$/.exec(t);
+      return k ? { family: k[1].trim(), given: k[2].trim() } : t;
+    }).filter(Boolean);
+    const vol = /(\d+)\s*권/.exec(p.issue || ""), iss = /(\d+)\s*호/.exec(p.issue || "");
+    const doi = p.doi ? encodeURIComponent(p.doi) : (/doi\.org\/(.+)$/.exec(p.link || "") || [])[1];
+    return {
+      ...base,
+      title: clean(p.title) || base.title,
+      authors: authors.length ? authors : base.authors,
+      year: year || base.year || null,
+      journal: p.book ? base.journal || null : clean(p.publication) || base.journal || null,
+      publisher: p.book ? clean(p.publisher) || null : base.publisher || null,
+      volume: vol ? vol[1] : base.volume || null,
+      issue: iss ? iss[1] : base.issue || null,
+      pages: p.pages && !/쪽/.test(p.pages) ? p.pages : base.pages || null,
+      doi: doi ? decodeURIComponent(doi) : base.doi || null,
+      source: p.source || "",
     };
   }
 
@@ -200,7 +272,7 @@
     return p;
   }
 
-  const api = { build, apaCitation, apaAuthor, fromCrossref, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
+  const api = { build, apaCitation, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
   root.FolaneCiteNote = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

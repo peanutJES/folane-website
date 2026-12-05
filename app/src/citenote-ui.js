@@ -27,6 +27,34 @@ const notionHead = (text) => el("h3.cn-notion-h", {}, notionMark(), text);
 // 토큰은 각자(2026-12-05 사용자 “각자 넣는다는 안내도 당연히 있어야 함”)
 const notionOwn = () => el("p.cn-note.cn-own", { text: "노션 API 토큰은 각자 자기 노션 계정에서 만들어 넣습니다. 다른 사람의 API 토큰을 넣으면 그 사람 노션에 들어갑니다. 쓰는 기기마다 한 번 넣고, 노션 무료 요금제로도 됩니다." });
 
+// ---------- 서지 찾기(1.38.2, 사용자 “n.d 표시 안 뜨게”, “api로 찾는 건데 왜 못 찾아”, “안 되면 AI 토큰을 써서라도”) ----------
+const bibKey = (id) => `folane.bib.${id}`;
+const asName = (a) => (typeof a === "string" ? a : [a.given, a.family].filter(Boolean).join(" ") || a.name || "");
+/**
+ * 문서 서지를 채운다: 이 기기에 찾아 둔 것이 있으면 그것, 없으면 DOI → 파일 이름 → 제목으로 Crossref·OpenAlex 등에서 찾고,
+ * 거기에도 없으면(ai가 켜져 있고 AI를 연결했으면) AI에게 묻는다. 못 찾으면 meta 그대로(파일 이름에서 읽은 저자·연도는 들어 있다)
+ */
+export async function resolveBib(meta, { ai = true, fresh = false } = {}) {
+  const y = window.yeobaek;
+  const id = meta.docId || meta.path || meta.name;
+  if (!fresh && id) {
+    try {
+      const c = JSON.parse(store(bibKey(id)) || "null");
+      if (c?.found) return { ...meta, ...c.found };
+      // 못 찾은 문서는 하루 동안 다시 묻지 않는다(AI 요금이 거듭 들지 않게)
+      if (c?.miss && Date.now() - c.miss < 864e5) return meta;
+    } catch { /* 깨진 기록은 무시 */ }
+  }
+  if (!y?.cite?.resolve) return meta;
+  const r = await y.cite.resolve({ doi: meta.doi, fileName: meta.name, title: meta.title, authors: (meta.authors || []).map(asName).filter(Boolean), year: meta.year, ai }).catch(() => null);
+  const paper = r?.ok ? r.value : null;
+  if (!paper) { if (id && r?.ok) store(bibKey(id), JSON.stringify({ miss: Date.now() })); return meta; }
+  const out = CN().fromPaper(paper, meta);
+  const keep = ["title", "authors", "year", "journal", "publisher", "volume", "issue", "pages", "doi", "source"];
+  if (id) store(bibKey(id), JSON.stringify({ found: Object.fromEntries(keep.map((k) => [k, out[k] ?? null])) }));
+  return out;
+}
+
 /** 도구 → 노션(1.37.3): 연결이나 보낼 곳이 아직이면 노션 설정 창을 열고, 다 되어 있으면 인용 노트를 노션 칸 펼친 채로 */
 export async function openNotion(reader) {
   const y = window.yeobaek;
@@ -48,7 +76,8 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
 
   const line = el("textarea.cn-cite", { rows: 2, spellcheck: false, "aria-label": "서지 줄" });
   line.value = store(key) || CN().apaCitation(meta);
-  const lookupBtn = el("button.btn", { type: "button", text: meta.doi ? "DOI로 서지 채우기" : "DOI 없음", disabled: !meta.doi || !y?.cite?.lookup });
+  const canFind = !!(y?.cite?.resolve || (meta.doi && y?.cite?.lookup));
+  const lookupBtn = el("button.btn", { type: "button", text: "서지 다시 찾기", disabled: !canFind });
   const memoBox = el("input", { type: "checkbox", checked: memos });
   const preview = el("div.cn-preview", { tabindex: "0", "aria-label": "미리 보기" });
   const status = el("p.cn-status", { role: "status" });
@@ -67,19 +96,31 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
   }
 
   async function lookup(quiet) {
-    if (!meta.doi || !y?.cite?.lookup) return;
-    lookupBtn.disabled = true; lookupBtn.textContent = "서지 받는 중…";
-    const r = await y.cite.lookup(meta.doi);
-    lookupBtn.disabled = false; lookupBtn.textContent = "DOI로 서지 채우기";
-    if (!r?.ok) { if (!quiet) status.textContent = r?.error || "서지 정보를 받지 못했습니다."; return; }
+    if (!canFind) return;
+    lookupBtn.disabled = true; lookupBtn.textContent = "서지 찾는 중…";
+    if (!quiet) status.textContent = "Crossref·OpenAlex에서 찾고, 없으면 연결한 AI에게 묻습니다…";
+    let found = null, error = "";
+    if (y.cite.resolve) {
+      const got = await resolveBib(meta, { fresh: !quiet });
+      if (got !== meta && (got.year || got.doi)) found = got;
+    } else {
+      const r = await y.cite.lookup(meta.doi);
+      if (r?.ok) found = CN().fromCrossref(r.value, meta); else error = r?.error || "";
+    }
+    lookupBtn.disabled = false; lookupBtn.textContent = "서지 다시 찾기";
+    if (!found) {
+      if (!quiet) status.textContent = error || "Crossref·OpenAlex·국립중앙도서관에서 이 문서를 찾지 못했습니다. 위 칸에서 서지를 직접 고칠 수 있습니다.";
+      return;
+    }
     // 자동 조회가 늦게 오는 동안 사용자가 서지 줄을 고쳤으면 덮지 않는다(Codex 검토)
     if (quiet && edited) return;
-    looked = CN().fromCrossref(r.value, meta);
+    looked = found;
     line.value = CN().apaCitation(looked);
     store(key, null);
     draw();
     const roman = (looked.authors || []).some((a) => /[A-Za-z]/.test(a.family || a.name || "")) && /[가-힣]/.test(looked.title || "");
-    status.textContent = roman ? "Crossref에는 저자 이름이 영문으로만 있습니다. 한글 이름이 필요하면 위 칸에서 고치십시오(이 문서에 기억합니다)." : "DOI로 서지를 채웠습니다. 틀린 곳은 위 칸에서 고칠 수 있습니다.";
+    const from = /^AI/.test(looked.source || "") ? "AI가 알려 준 서지라 목록에서 확인하지 못했습니다. 맞는지 꼭 보십시오." : `${(looked.source || "Crossref").split(" ")[0]}에서 서지를 찾았습니다. 틀린 곳은 위 칸에서 고칠 수 있습니다.`;
+    status.textContent = roman ? "찾은 서지에는 저자 이름이 영문으로만 있습니다. 한글 이름이 필요하면 위 칸에서 고치십시오(이 문서에 기억합니다)." : from;
   }
 
   line.addEventListener("input", () => { edited = true; store(key, line.value.trim() ? line.value : null); draw(); });
@@ -174,6 +215,6 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
   copy.focus();
   if (openNotion && toNotion && !toNotion.disabled) toNotion.click();
   else if (openNotion && toNotion) status.textContent = "노션으로 보낼 형광펜·밑줄이 아직 없습니다. 문서에서 문장을 칠한 뒤 다시 누르십시오.";
-  // 서지 줄을 고친 적이 없고 DOI가 있으면 바로 채운다
-  if (!store(key) && meta.doi) lookup(true);
+  // 서지 줄을 고친 적이 없으면 바로 찾아 채운다(DOI가 없어도 파일 이름·제목으로, 1.38.2)
+  if (!store(key)) lookup(true);
 }

@@ -1,3 +1,5 @@
+import { gutters, columnOf } from "./columns.js";
+
 // 끄는 손을 뗀 자리의 글자 사이(1.26.12, 사용자 “드래그한 만큼만 골라지지 않고 그 뒤까지”, 모든 기기).
 // pdf.js 글자 층은 조각(span)을 절대 위치로 늘어놓아서, 줄 사이·줄 끝 바깥 빈 곳을 짚으면 브라우저가
 // 엉뚱한 줄(앞 문단이나 다음 문장)의 글자를 돌려준다. 그래서 짚은 높이의 줄을 직접 찾는다:
@@ -5,7 +7,12 @@
 
 /** x,y 아래의 글자 사이 Range 또는 null. hide: 잠깐 끌 입력 층(있으면) */
 /** strict: 시작점처럼 줄 위(또는 줄 옆 가까이)를 짚었을 때만 */
-export function caretNear(x, y, root, hide = null, strict = false) {
+/**
+ * toward: 끈 반대쪽 끝 [x, y](1.38.2, 사용자 “하이라이트가 우측 면까지 되어 버린다”).
+ * 단 사이처럼 양옆에 글이 있는 빈 곳이면 그쪽 글을 고르고, 같은 높이의 옆 단까지 손이 넘어갔으면(앞으로 끌며 아래·옆으로,
+ * 뒤로 끌며 위·옆으로) 누른 단의 그 줄에서 멈춘다. 다음 단 위쪽으로 이어 고르는 것은 그대로 둔다
+ */
+export function caretNear(x, y, root, hide = null, strict = false, toward = null) {
   const prev = hide?.style.pointerEvents;
   if (hide) hide.style.pointerEvents = "none";
   try {
@@ -24,6 +31,16 @@ export function caretNear(x, y, root, hide = null, strict = false) {
     // 짚은 높이를 덮는 줄, 없으면 바로 위 줄(줄 사이 빈 곳), 그것도 없으면 가장 가까운 줄
     const covers = spans.filter((s) => y >= s.b.top - 1 && y <= s.b.bottom + 1);
     let row = covers;
+    if (toward && row.length) {
+      const gs = gutters(spans.map((s) => [s.b.left, s.b.top, s.b.right, s.b.bottom]), y, y);
+      const ca = columnOf(toward[0], gs), cp = columnOf(x, gs);
+      if (gs.length && ca !== cp) {
+        const h = row[0].b.height;
+        const over = cp > ca ? y >= toward[1] - 0.5 * h : y <= toward[1] + 0.5 * h;
+        const own = row.filter((s) => columnOf((s.b.left + s.b.right) / 2, gs) === ca);
+        if (over && own.length) row = own;
+      }
+    }
     if (!row.length && strict) return null;
     if (!row.length) {
       const above = spans.filter((s) => s.b.bottom <= y);
@@ -38,6 +55,11 @@ export function caretNear(x, y, root, hide = null, strict = false) {
       if (d < bestD) { bestD = d; best = s; }
     }
     if (!best) return null;
+    if (bestD > 0 && toward) {
+      const left = row.filter((s) => s.b.right <= x).sort((a, b) => b.b.right - a.b.right)[0];
+      const right = row.filter((s) => s.b.left >= x).sort((a, b) => a.b.left - b.b.left)[0];
+      if (left && right) { best = toward[0] < x ? left : right; bestD = toward[0] < x ? x - left.b.right : right.b.left - x; }
+    }
     if (strict && bestD > 2 * best.b.height) return null;
     const r = document.createRange();
     if (x <= best.b.left) { r.setStart(best.t, 0); return r; }

@@ -392,6 +392,16 @@ class Card {
     // 굵게·기울임 단축키(1.21.22, 사용자 요청 “메모에서도 Ctrl+B·⌘B로 볼드”): 고른 글을 **…**·*…*로 싸고, 이미 싸여 있으면 푼다
     this.textarea.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
+      // 엔터 = 메모 끝내기(1.38.2, 사용자 “메모 쓰고 엔터 치면 메모에서 나오게”). 줄바꿈은 Shift+엔터.
+      // 한글 조합 중 엔터는 글자를 끝내는 키라 건드리지 않는다. ``` 도식 블록 안에서는 엔터가 줄바꿈이다
+      if ((e.key === "Enter" || e.key === "Escape") && !e.isComposing && e.keyCode !== 229 && !mod && !e.altKey && !e.shiftKey) {
+        const before = this.textarea.value.slice(0, this.textarea.selectionStart);
+        if (e.key === "Enter" && (before.match(/```/g) || []).length % 2 === 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.textarea.blur();
+        return;
+      }
       const key = /^Key[BI]$/.test(e.code || "") ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
       if (!mod || e.altKey || e.shiftKey || (key !== "b" && key !== "i")) return;
       e.preventDefault();

@@ -5,6 +5,7 @@ import { popMenu } from "./rail.js";
 import { renderAnswer, startAI, providerLabel } from "./lib/ai.js";
 import "./lib/projects.js";
 import "./lib/citenote.js";
+import { resolveBib } from "./citenote-ui.js";
 import { indexDocs, allFiles, forgetFiles } from "./lib/projectindex.js";
 
 const P = () => globalThis.FolaneProjects;
@@ -308,14 +309,23 @@ export async function memoPanel(body, getFiles, v, { title }) {
   draw();
 }
 
-function citeOf(groups, docs) {
-  return groups.groups.map((grp) => {
+// 서지(1.38.2): 파일 이름에서 읽은 저자·연도에, 인용 노트에서 찾아 둔 서지가 있으면 그것을 쓴다. 보낼 때는 없으면 찾는다
+function metaOfDoc(grp, d) {
+  const fm = CN().fileNameMeta?.(d?.name) || null;
+  return { title: fm?.title || grp.title, authors: fm?.authors || [], year: fm?.year || null, journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null, name: d?.name, path: d?.path, docId: d?.path };
+}
+function citeOf(groups, docs, metas = null) {
+  return groups.groups.map((grp, i) => {
     const d = docs.find((x) => x.key === grp.key);
-    return CN().build({ title: grp.title, name: d?.name, path: d?.path }, grp.items, { labels: d?.labels || [], memos: true });
+    return CN().build(metas?.[i] || metaOfDoc(grp, d), grp.items, { labels: d?.labels || [], memos: true });
   });
 }
+async function citeOfResolved(groups, docs) {
+  const metas = await Promise.all(groups.groups.map((grp) => { const d = docs.find((x) => x.key === grp.key); return resolveBib(metaOfDoc(grp, d)).catch(() => metaOfDoc(grp, d)); }));
+  return citeOf(groups, docs, metas);
+}
 async function copyMemos(groups, docs, title) {
-  const parts = citeOf(groups, docs);
+  const parts = await citeOfResolved(groups, docs);
   const md = [`# ${title}`, "", ...parts.map((b) => b.markdown)].join("\n");
   const html = `<meta charset="utf-8"><h1>${title.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</h1>${parts.map((b) => b.html.replace(/^<meta charset="utf-8">/, "")).join("")}`;
   try {
@@ -329,7 +339,7 @@ async function sendNotion(btn, groups, docs) {
   if (!st?.connected || !st.parent) { y.notion.openSettings?.(st?.connected ? "dest" : "connect"); ctx.toast("노션 설정에서 API 토큰과 보낼 곳을 먼저 정하십시오."); return; }
   btn.disabled = true;
   try {
-    const parts = citeOf(groups, docs);
+    const parts = await citeOfResolved(groups, docs);
     const today = new Date().toISOString().slice(0, 10);
     let sent = 0, added = 0;
     for (let i = 0; i < parts.length; i++) {

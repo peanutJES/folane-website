@@ -426,7 +426,71 @@ function teamSection() {
     el("div.members", {}, boxes),
     el("label", {}, merge, "설명·풀이·질문에 함께 쓴 AI의 답을 합치기"),
     el("div.row", {}, el("span", { text: "정리 맡을 AI " }), editor),
-    el("p", { text: "함께 물으면 고른 AI 수만큼 요청이 나가서 유료 AI는 그만큼 요금이 늘고, 답도 조금 늦게 옵니다." }));
+    el("p", { text: "함께 물으면 고른 AI 수만큼 요청이 나가서 유료 AI는 그만큼 요금이 늘고, 답도 조금 늦게 옵니다." }),
+    teamHow(st, t, ready));
+}
+
+/**
+ * 함께 쓰는 원리(1.38.2, 사용자 “여러 AI 쓸 때 밑에 원리를 설명해 주면 좋겠음… 인터랙티브하게”).
+ * 고른 AI가 줄마다 보이고 ‘질문 보내 보기’를 누르면 보내기 → 따로 답하기 → 견주기 → 답 하나를 차례로 보여 준다.
+ * 실제로 묻지 않는 보기다(요금 없음). 설명은 ai.js askAuto·mergeNote가 실제로 하는 일만 적는다
+ */
+let howTimer = null;
+function teamHow(st, t, ready) {
+  clearTimeout(howTimer);
+  const short = (id) => st.providers[id]?.short ?? id;
+  const lanes = t.members.length >= 2 ? t.members : ready.length >= 2 ? ready : null;
+  const editor = lanes ? (lanes.includes(t.editor) ? t.editor : lanes[0]) : null;
+  const names = lanes ? lanes.map(short) : ["AI 1", "AI 2"];
+  const ed = editor ? short(editor) : "정리 맡은 AI";
+  const joined = names.length > 1 ? `${names.slice(0, -1).join("·")}와 ${names[names.length - 1]}` : names[0];
+  const lead = !lanes ? "AI를 둘 넘게 연결해 고르면 아래처럼 함께 답합니다."
+    : !t.merge ? `지금은 답을 합치지 않아서 ${short(st.provider) || ed} 하나만 답합니다. 위에서 답을 합치기를 켜면 아래처럼 바뀝니다.`
+    : `질문 하나를 ${joined}에 동시에 따로 보냅니다. 답이 다 오면 ${ed}가 답들을 견줘 하나로 다시 씁니다.`;
+  const STEPS = [
+    ["보내기", "같은 질문과 본문을 고른 AI마다 따로 보냅니다. 차례를 기다리지 않고 한꺼번에 보내므로, 기다리는 시간은 가장 늦게 답하는 AI 하나만큼입니다."],
+    ["따로 답하기", "AI끼리는 서로의 답을 보지 못한 채 씁니다. 한 AI가 본문에 없는 연도나 이름을 지어내면 다른 AI의 답과 어긋나서, 정리하는 단계에서 걸러집니다."],
+    ["견주기", `${ed}가 답들을 나란히 놓고 봅니다. 서로 다른 곳은 본문에 근거가 있는 쪽을 따르고, 근거를 찾지 못하면 확실하지 않다고 적습니다.`],
+    ["답 하나", "화면에는 정리한 답 하나만 나옵니다. 답 아래 모델 이름 옆에 함께 답한 AI가 적힙니다."],
+  ];
+  const lane = (name, k) => el("div.th-lane", { style: { "--d": `${0.9 + ((k * 37) % 5) * 0.22}s` } },
+    el("span.th-name", { text: name }), el("span.th-bar", {}, el("i")), el("span.th-done", { text: "답 도착" }));
+  const diagram = el("div.th-diagram", { "data-step": "0", "aria-hidden": "true" },
+    el("div.th-node.th-q", {}, el("b", { text: "내 질문" })),
+    el("div.th-arrow"),
+    el("div.th-lanes", {}, names.map(lane)),
+    el("div.th-arrow"),
+    el("div.th-node.th-ed", {}, el("b", { text: ed }), el("small", { text: "견주고 정리" })),
+    el("div.th-arrow"),
+    el("div.th-node.th-ans", {}, el("b", { text: "답 하나" })));
+  const say = el("p.th-say", { role: "status" });
+  const tabs = el("div.th-steps", { role: "tablist", "aria-label": "함께 답하는 순서" });
+  const show = (i) => {
+    diagram.dataset.step = String(i + 1);
+    for (const [k, b] of [...tabs.children].entries()) { b.classList.toggle("on", k === i); b.setAttribute("aria-selected", String(k === i)); }
+    say.textContent = STEPS[i][1];
+  };
+  STEPS.forEach(([name], i) => tabs.append(el("button.th-step", { type: "button", role: "tab", "aria-selected": "false", onclick: () => { clearTimeout(howTimer); play.textContent = "질문 보내 보기"; show(i); } },
+    el("span.th-num", { text: String(i + 1) }), name)));
+  const play = el("button.btn.th-play", { type: "button", text: "질문 보내 보기", disabled: !lanes });
+  play.addEventListener("click", () => {
+    clearTimeout(howTimer);
+    play.textContent = "다시 보기";
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let i = 0;
+    const next = () => { show(i); if (++i < STEPS.length) howTimer = setTimeout(next, still ? 1400 : 2200); };
+    diagram.dataset.step = "0";
+    requestAnimationFrame(next);
+  });
+  say.textContent = "아래 단계를 누르거나 ‘질문 보내 보기’를 누르면 차례대로 보여 줍니다.";
+  return el("div.team-how", {},
+    el("h3", { text: "함께 쓰면 이렇게 답합니다" }),
+    el("p", { text: lead }),
+    diagram, tabs, say,
+    el("div.row.th-row", {}, play, el("span.th-free", { text: "실제로 보내지 않는 보기라서 요금이 들지 않습니다." })),
+    el("div.th-more", {},
+      el("div", {}, el("b", { text: "어느 AI가 답하지 못하면" }), el("p", { text: "그 AI만 빼고 나머지 답으로 정리합니다. 정리 맡은 AI가 답하지 못하면 답한 AI 가운데 하나가 대신 정리합니다." })),
+      el("div", {}, el("b", { text: "문서 번역은 다르게 나눕니다" }), el("p", { text: "번역 창에서 쪽 범위를 AI마다 나눠 맡깁니다. 같은 쪽을 두 번 옮기지 않고, 여러 AI가 동시에 옮겨서 한 AI가 다 옮길 때보다 빨리 끝납니다." }))));
 }
 
 await load();
