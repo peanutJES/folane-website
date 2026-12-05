@@ -37,7 +37,7 @@ const LABEL = {
   select: "선택", highlight: "하이라이트", underline: "밑줄", strike: "취소선", pen: "펜", note: "메모", eraser: "지우개", text: "글자",
   color: "색", record: "음성 메모", dictate: "말로 메모", hide: "표시 숨기기", insert: "그림·서명", ruler: "자",
   translate: "문서 번역", ocr: "글자 인식", margin: "메모 칸", spread: "두 쪽 보기", zoomOut: "축소", zoomIn: "확대", fit: "폭 맞춤",
-  back: "뒤로", forward: "앞으로", speak: "소리로 읽기", open: "열기", print: "인쇄", obsidian: "문헌 노트", citenote: "인용 노트", notion: "노션", folder: "폴더에 넣기",
+  back: "뒤로", forward: "앞으로", speak: "소리로 읽기", open: "열기", print: "인쇄", obsidian: "문헌 노트", citenote: "인용 노트", notion: "노션", notionSettings: "노션 설정", folder: "폴더에 넣기",
 };
 
 /** 툴바에 없던 일(예전엔 ⋯ 메뉴 안) — 이 툴바에서 새로 단추로 꺼낸다 */
@@ -45,7 +45,9 @@ function extras(reader) {
   const y = window.yeobaek;
   const b = (id, icon, label, title, run) => ({ id, label, node: el("button.icon-btn", { type: "button", title, "aria-label": title, onclick: run }, iconEl(icon)) });
   return [
-    b("addPage", "add", "쪽 넣기", "끝에 빈 쪽 더하기 · 메모나 필기를 이어 씁니다", () => reader.addNotePage()),
+    b("addPage", "add", "페이지 추가", "끝에 빈 페이지 추가 · 메모나 필기를 이어 씁니다", () => reader.addNotePage()),
+    b("deletePage", "pageDelete", "페이지 삭제", "지금 보는 페이지 삭제 · 왼쪽 쪽 그림을 오른쪽 클릭하거나 길게 눌러도 됩니다", () => reader.deletePage()),
+    b("movePage", "pageMove", "페이지 이동", "지금 보는 페이지를 다른 자리로 · 왼쪽 쪽 그림을 끌어 놓아도 됩니다", () => reader.askMovePage()),
     b("papers", "docSearch", "관련 문헌", "이 쪽과 관련된 논문·책 찾기 (Ctrl+Shift+D)", () => reader.findPapersForPage()),
     b("aiSettings", "settings", "AI 설정", "AI 설정 · 쓸 AI와 키, 함께 묻기, 개인정보", () => y.ai.openSettings()),
     ...(y.openLocalAI ? [b("localAI", "desktop", "내 컴퓨터 AI", "내 컴퓨터 AI 받기 · 인터넷 없이 이 컴퓨터에서 도는 AI", () => y.openLocalAI())] : []),
@@ -59,10 +61,10 @@ function extras(reader) {
 /** 분류마다 묶음(배열) 안의 단추 id. t:는 그리기 도구 묶음의 도구, 없는 id는 건너뛴다 */
 const TABS = [
   { id: "mark", label: "표시", groups: [["t:select"], ["t:highlight", "t:underline", "t:strike", "t:pen", "t:eraser"], ["color"], ["t:note", "record", "dictate"], ["hide"]] },
-  { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage"], ["ruler"]] },
+  { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage", "deletePage", "movePage"], ["ruler"]] },
   { id: "ai", label: "AI·번역", groups: [["translate", "ocr"], ["papers"], ["aiSettings", "localAI"]] },
   { id: "view", label: "보기", groups: [["margin"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
-  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "citenote", "obsidian"], ["library"]] },
+  { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "citenote", "obsidian", "notionSettings"], ["library"]] },
 ];
 /** 툴바에서 뺀 단추(분류 탭 툴바, 1.38.3). 처음이면 예전 한 줄 툴바에서 뺀 것을 이어받는다 */
 export function ribbonHidden() {

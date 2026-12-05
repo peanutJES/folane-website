@@ -2,6 +2,7 @@
 import { el, iconEl, viewportRect } from "./lib/util.js";
 import { css, strongColor } from "./lib/colors.js";
 import { PAGED } from "./lib/util.js";
+import { attachThumb } from "./pageops.js";
 
 const MODES = [
   { key: "thumbs", title: "쪽", icon: "grid" },
@@ -83,15 +84,29 @@ export class Sidebar {
     for (let i = 0; i < reader.pdf.numPages; i++) {
       const canvas = el("canvas", { width: "130", height: "180" });
       const count = reader.marksOnPage(i).length;
-      const node = el(`div.thumb${i === current ? ".on" : ""}`, { onclick: () => reader.goToPage(i) },
+      const node = el(`div.thumb${i === current ? ".on" : ""}`, { onclick: () => { if (!this.justDragged) reader.goToPage(i); } },
         el("div.frame", {}, canvas),
         el("div.label", { text: count ? `${i + 1} · 표시 ${count}` : `${i + 1}` }));
       node.dataset.index = String(i);
+      // 1.38.8: 오른쪽 클릭·길게 누르기 메뉴(삭제·이동), 끌어 놓아 순서 바꾸기
+      attachThumb(this, node, i);
       this.thumbCells.push({ node, canvas, drawn: false, stale: false });
       wrap.append(node);
       this.observer.observe(node);
     }
     this.content.append(wrap);
+  }
+
+  /** 옮기거나 더한 페이지를 잠깐 빛내 어디로 갔는지 보이게 한다(1.38.8) */
+  flash(index) {
+    if (this.mode !== "thumbs") return;
+    const node = this.thumbCells[index]?.node;
+    if (!node) return;
+    node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    node.classList.remove("flash");
+    void node.offsetWidth;
+    node.classList.add("flash");
+    setTimeout(() => node.classList.remove("flash"), 900);
   }
 
   refreshVisibleThumbs() {

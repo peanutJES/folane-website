@@ -44,7 +44,7 @@ export async function resolveBib(meta, { ai = true, fresh = false } = {}) {
   const paper = r?.ok ? r.value : null;
   if (!paper) { if (id && r?.ok) store(bibKey(id), JSON.stringify({ miss: Date.now() })); return meta; }
   const out = CN().fromPaper(paper, meta);
-  const keep = ["title", "authors", "year", "journal", "publisher", "volume", "issue", "pages", "doi", "source"];
+  const keep = ["type", "title", "authors", "year", "journal", "publisher", "volume", "issue", "pages", "doi", "source", "bookTitle", "institution"];
   if (id) store(bibKey(id), JSON.stringify({ found: Object.fromEntries(keep.map((k) => [k, out[k] ?? null])) }));
   return out;
 }
@@ -55,6 +55,46 @@ export async function openNotion(reader) {
   const st = await y?.notion?.state?.().catch(() => null);
   if (st && y.notion.openSettings && (!st.connected || !st.parent)) { y.notion.openSettings(st.connected ? "dest" : "connect"); return; }
   return openCiteNote(reader);
+}
+
+// ---------- 서지 칸(1.38.8): 자료 종류마다 필요한 칸만. w = 넓은 화면 6칸 격자에서 차지하는 칸 수 ----------
+const FIELD = {
+  authors: { label: "저자", w: 4, ph: "예: 홍길동, 김영희 · Jane Doe", note: "여러 명은 쉼표로 나눕니다" },
+  year: { label: "연도", w: 2, ph: "예: 2024", mode: "numeric" },
+  date: { label: "게시일", w: 2, ph: "예: 2024-03-15" },
+  title: { label: "제목", w: 6 },
+  journal: { label: "학술지", w: 6, ph: "예: 한국언론학보" },
+  volume: { label: "권", w: 2, mode: "numeric" }, issue: { label: "호", w: 2 }, pages: { label: "쪽", w: 2, ph: "예: 12-34" },
+  doi: { label: "DOI", w: 6, ph: "예: 10.1000/xyz123" },
+  publisher: { label: "출판사", w: 3 }, place: { label: "출판 도시", w: 3, ph: "예: 서울" }, edition: { label: "판", w: 2, ph: "예: 2" },
+  bookTitle: { label: "책 제목", w: 6 }, editors: { label: "엮은이", w: 4, ph: "쉼표로 나눕니다" },
+  institution: { label: "기관", w: 4 }, degree: { label: "학위", w: 2, select: [["phd", "박사"], ["ma", "석사"]] },
+  number: { label: "번호", w: 2 }, site: { label: "사이트·매체", w: 3, ph: "예: 연합뉴스" },
+  accessed: { label: "검색일", w: 3, ph: "예: 2026-12-06" }, url: { label: "URL", w: 6, ph: "https://" },
+};
+const LAYOUT = {
+  article: ["authors", "year", "title", "journal", "volume", "issue", "pages", "doi"],
+  book: ["authors", "year", "title", "publisher", "place", "edition", ["doi", 4]],
+  chapter: ["authors", "year", "title", "bookTitle", "editors", "pages", "publisher", ["doi", 3]],
+  thesis: ["authors", "year", "title", ["institution", 4, "학교"], "degree", "url"],
+  report: ["authors", "year", "title", ["institution", 4, "발행 기관"], ["number", 2, "보고서 번호"], "url"],
+  web: ["authors", "date", "title", "site", "accessed", "url"],
+  document: ["authors", "year", "title", ["institution", 4, "기관·부서"], ["number", 2, "문서 번호"], "url"],
+};
+const listText = (v) => (Array.isArray(v) ? v.map(asName).filter(Boolean).join(", ") : String(v ?? ""));
+
+/** 인용 노트 창 안의 작은 메뉴(종류·스타일·내보내기). up이면 단추 위로 연다 */
+function chipMenu(btn, items, { up = false } = {}) {
+  popMenu({ stopPropagation() {}, currentTarget: btn }, items);
+  const m = document.querySelector(".menu-pop");
+  if (!m) return;
+  m.classList.add("cn-menu");
+  const r = btn.getBoundingClientRect();
+  if (up) { m.style.top = `${Math.max(8, r.top - m.offsetHeight - 6)}px`; m.style.transformOrigin = "bottom left"; }
+  btn.setAttribute("aria-expanded", "true");
+  const mo = new MutationObserver(() => { if (!m.isConnected) { btn.setAttribute("aria-expanded", "false"); mo.disconnect(); } });
+  mo.observe(document.body, { childList: true });
+  (m.querySelector('[aria-checked="true"]') || m.querySelector("button"))?.focus();
 }
 
 const MARK_COLORS = { yellow: "#ffcc00", green: "#34c759", blue: "#0a84ff", red: "#ff3b30", purple: "#af52de", pink: "#ff2d55", orange: "#ff9500", gray: "#8e8e93", brown: "#a2845e" };
@@ -71,13 +111,20 @@ export async function openCiteNote(reader) {
   const docId = await docIdOf(reader).catch(() => meta.docId);
   const labels = await reader.pageLabels().catch(() => []);
   const key = `folane.citeLine.${docId}`;
-  let looked = meta;
+  // 인용 스타일은 모든 문서에 같이, 칸에서 고친 서지는 문서마다(1.38.8)
+  const metaKey = `folane.bibMeta.${docId}`;
+  let style = CN().STYLES.some((x) => x.id === store("folane.citeStyle")) ? store("folane.citeStyle") : "apa";
+  let over = (() => { try { const o = JSON.parse(store(metaKey) || "null"); return o && typeof o === "object" ? o : {}; } catch { return {}; } })();
+  let found = meta;
+  const cur = () => ({ ...found, ...over });
+  const typeNow = () => CN().guessType(cur());
+  const cite = () => CN().formatCitation(cur(), style);
   let memos = store("folane.citeMemos") !== "0";
   let edited = false;
   const sendAI = () => store("folane.notionAI") !== "0";
 
   const line = el("textarea.cn-cite", { rows: 1, spellcheck: false, "aria-label": "참고문헌", title: "눌러서 고칠 수 있습니다. 고친 서지는 이 문서에 기억합니다" });
-  line.value = store(key) || CN().apaCitation(meta);
+  line.value = store(key) || cite();
   const canFind = !!(y?.cite?.resolve || (meta.doi && y?.cite?.lookup));
   const findBtn = el("button.cn-find", { type: "button", hidden: !canFind, title: "Crossref·OpenAlex·국립중앙도서관에서 서지를 다시 찾습니다. 못 찾으면 연결한 AI에게 묻습니다" },
     el("span.cn-find-ic", { "aria-hidden": "true", text: "↻" }), el("span.cn-find-t", { text: "다시 찾기" }));
@@ -87,7 +134,68 @@ export async function openCiteNote(reader) {
   const list = el("div.cn-list", { tabindex: "0", "aria-label": "인용문 미리 보기" });
   const count = el("span.cn-count");
   const banner = el("div.cn-banner", { role: "status", hidden: true });
-  const built = () => CN().build({ ...looked, docId, path: meta.path }, reader.marks, { labels, memos, citation: line.value, ai: sendAI() });
+  const built = () => CN().build({ ...cur(), docId, path: meta.path }, reader.marks, { labels, memos, citation: line.value, style, ai: sendAI() });
+
+  // 종류·스타일 단추
+  const chip = (cap, title) => el("button.cn-chip", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false", title },
+    el("small", { text: cap }), el("span.cn-chip-v"), iconEl("chevronDown", "cn-chev"));
+  const typeChip = chip("종류", "자료 종류: 책·보고서·사내 문서도 고를 수 있습니다");
+  const styleChip = chip("스타일", "인용 스타일: APA·MLA·Chicago·국내 인문·사회 등");
+  const syncChips = () => {
+    typeChip.querySelector(".cn-chip-v").textContent = CN().TYPES.find((t) => t.id === typeNow())?.name || "기타 문서";
+    styleChip.querySelector(".cn-chip-v").textContent = CN().STYLES.find((t) => t.id === style)?.name || "APA 7판";
+  };
+  /** 서지 줄을 칸·스타일에서 다시 만든다. swap이면 바뀐 것이 보이게 살짝 움직인다 */
+  function regen({ swap = false, why = "" } = {}) {
+    if (store(key)) { store(key, null); edited = false; }
+    line.value = cite();
+    fit(); syncChips(); draw();
+    if (swap) { line.classList.remove("swap"); void line.offsetWidth; line.classList.add("swap"); }
+    if (why) setBib(why);
+  }
+  typeChip.addEventListener("click", () => chipMenu(typeChip, CN().TYPES.map((t) => ({ label: t.name, hint: t.hint, checked: t.id === typeNow(),
+    run: () => { over.type = t.id; saveOver(); regen({ swap: true, why: `‘${t.name}’ 형식으로 바꿨습니다. 빈 칸은 아래에서 채우십시오.` }); openEdit(true); } }))));
+  styleChip.addEventListener("click", () => chipMenu(styleChip, CN().STYLES.map((t) => ({ label: t.name, hint: t.hint, checked: t.id === style,
+    run: () => { style = t.id; store("folane.citeStyle", style); regen({ swap: true, why: `‘${t.name}’ 스타일로 바꿨습니다. 다른 문서에도 이 스타일을 씁니다.` }); } }))));
+
+  // 칸별로 고치기(접고 펴기)
+  const saveOver = () => store(metaKey, Object.keys(over).length ? JSON.stringify(over) : null);
+  const form = el("div.cn-form");
+  const resetBtn = el("button.cn-link.cn-reset", { type: "button", text: "찾은 서지로 되돌리기" });
+  const edit = el("div.cn-edit", { "aria-hidden": "true" }, el("div.cn-edit-in", {}, form, el("div.cn-edit-foot", {},
+    el("small", { text: "저자를 비우면 기관이 저자 자리에 들어갑니다." }), resetBtn)));
+  const editBtn = el("button.cn-editbtn", { type: "button", "aria-expanded": "false" }, iconEl("textEdit"), el("span", { text: "칸별로 고치기" }), iconEl("chevronDown", "cn-chev"));
+  function renderForm() {
+    const t = typeNow();
+    const c = cur();
+    let i = 0;
+    form.replaceChildren(...LAYOUT[t].map((spec) => {
+      const [k, w, label] = Array.isArray(spec) ? spec : [spec];
+      const f = FIELD[k];
+      const v = k === "authors" || k === "editors" ? listText(c[k]) : String(c[k] ?? "");
+      const input = f.select
+        ? el("select", {}, ...f.select.map(([val, name]) => el("option", { value: val, text: name, selected: (/석사|master|ma\b/i.test(v) ? "ma" : "phd") === val })))
+        : el("input", { type: "text", value: v, placeholder: f.ph || "", spellcheck: false, autocomplete: "off", ...(f.mode ? { inputmode: f.mode } : {}) });
+      input.addEventListener(f.select ? "change" : "input", () => {
+        const val = input.value.trim();
+        over[k] = k === "authors" || k === "editors" ? val.split(/\s*[,;\n]\s*/).filter(Boolean) : val;
+        if (k === "date" && /^\d{4}/.test(val)) over.year = val.slice(0, 4);
+        saveOver(); regen({ why: "칸에서 고친 서지입니다. 이 문서에 기억합니다." });
+        resetBtn.hidden = false;
+      });
+      return el(`label.cn-f.w${w || f.w}`, { style: `--i: ${i++}` }, el("span", { text: label || f.label }), input, ...(f.note ? [el("small", { text: f.note })] : []));
+    }));
+    resetBtn.hidden = !Object.keys(over).length;
+  }
+  function openEdit(on = !edit.classList.contains("open")) {
+    if (on) renderForm();
+    edit.classList.toggle("open", on);
+    edit.setAttribute("aria-hidden", String(!on));
+    editBtn.setAttribute("aria-expanded", String(on));
+    for (const n of form.querySelectorAll("input, select")) n.tabIndex = on ? 0 : -1;
+  }
+  editBtn.addEventListener("click", () => { openEdit(); if (edit.classList.contains("open")) setTimeout(() => form.querySelector("input")?.focus({ preventScroll: true }), 120); });
+  resetBtn.addEventListener("click", () => { over = {}; saveOver(); regen({ swap: true, why: "찾은 서지로 되돌렸습니다." }); renderForm(); });
 
   const copy = el("button.btn.primary.cn-copy", { type: "button" }, el("span.cn-copy-t", { text: "복사" }));
   const exportBtn = el("button.btn.cn-export", { type: "button", "aria-haspopup": "menu", "aria-expanded": "false" }, iconEl("share"), el("span", { text: "내보내기" }), iconEl("chevronDown", "cn-chev"));
@@ -129,20 +237,23 @@ export async function openCiteNote(reader) {
   async function lookup(quiet) {
     if (!canFind) return;
     findBtn.disabled = true; findBtn.classList.add("busy"); findBtn.lastChild.textContent = "찾는 중…";
-    let found = null, error = "";
+    let hit = null, error = "";
     if (y.cite.resolve) {
       const got = await resolveBib(meta, { fresh: !quiet });
-      if (got !== meta && (got.year || got.doi)) found = got;
+      if (got !== meta && (got.year || got.doi)) hit = got;
     } else {
       const r = await y.cite.lookup(meta.doi);
-      if (r?.ok) found = CN().fromCrossref(r.value, meta); else error = r?.error || "";
+      if (r?.ok) hit = CN().fromCrossref(r.value, meta); else error = r?.error || "";
     }
     findBtn.disabled = false; findBtn.classList.remove("busy"); findBtn.lastChild.textContent = "다시 찾기";
-    if (!found) { if (error) setBib(error, true); else if (!quiet || bibNote.hidden) fallbackNote(true); return; }
+    if (!hit) { if (error) setBib(error, true); else if (!quiet || bibNote.hidden) fallbackNote(true); return; }
     // 자동 조회가 늦게 오는 동안 사용자가 서지 줄을 고쳤으면 덮지 않는다(Codex 검토)
+    found = hit;
+    if (edit.classList.contains("open")) renderForm();
+    syncChips();
     if (quiet && edited) return;
-    looked = found;
-    line.value = CN().apaCitation(looked);
+    const looked = cur();
+    line.value = cite();
     fit();
     store(key, null);
     draw();
@@ -169,7 +280,7 @@ export async function openCiteNote(reader) {
   });
   const saveFile = async () => {
     const b = built();
-    const r = await y.cite.save({ name: looked.title || meta.name, markdown: b.markdown, text: b.text, html: b.html });
+    const r = await y.cite.save({ name: cur().title || meta.name, markdown: b.markdown, text: b.text, html: b.html });
     if (r?.ok && r.value) say("ok", `‘${String(r.value).split(/[\\/]/).pop()}’로 저장했습니다.`, y.showInFolder ? { label: "폴더에서 보기", run: () => y.showInFolder(r.value) } : null);
     else if (!r?.ok) say("warn", r?.error || "저장하지 못했습니다.");
   };
@@ -194,7 +305,7 @@ export async function openCiteNote(reader) {
     say("ok", text, v.url ? { label: "노션에서 열기", run: () => y.notion.openUrl(v.url) } : null);
   }
 
-  exportBtn.addEventListener("click", async (e) => {
+  exportBtn.addEventListener("click", async () => {
     const items = [];
     if (y?.cite?.save) items.push({ label: "파일로 저장…", run: saveFile });
     if (y?.notion) {
@@ -204,17 +315,25 @@ export async function openCiteNote(reader) {
         ? { label: sent ? "노션에 새로 칠한 문장 보내기" : `노션 ‘${st.parent.title}’에 보내기`, run: sendNotion }
         : { label: "노션으로 보내기…", run: () => y.notion.openSettings?.(st?.connected ? "dest" : "connect") });
     }
+    if (y?.notion?.openSettings) items.push({ sep: true }, { label: "노션 설정…", run: async () => { const st = await y.notion.state().catch(() => null); y.notion.openSettings(st?.connected ? (st.parent ? undefined : "dest") : "connect"); } });
     if (!items.length) items.push({ label: "이 기기에서는 복사만 됩니다", disabled: true });
-    popMenu({ stopPropagation() {}, currentTarget: exportBtn, clientX: e.clientX, clientY: e.clientY }, items);
-    const m = document.querySelector(".menu-pop");
     // 아래 줄에 붙은 단추라 메뉴는 위로 연다
-    if (m) {
-      const r = exportBtn.getBoundingClientRect(); m.style.top = `${Math.max(8, r.top - m.offsetHeight - 6)}px`; m.classList.add("cn-menu");
-      exportBtn.setAttribute("aria-expanded", "true");
-      const mo = new MutationObserver(() => { if (!m.isConnected) { exportBtn.setAttribute("aria-expanded", "false"); mo.disconnect(); } });
-      mo.observe(document.body, { childList: true });
-      m.querySelector("button")?.focus();
-    }
+    chipMenu(exportBtn, items, { up: true });
+  });
+
+  // 쓰는 법(1.38.8, 사용자 “gif 잘 넣어서 설명이 빠르게 납득”): 처음 열 때는 단추에 점을 찍어 알리고, 누르면 안내 그림이 펼쳐진다
+  const howtoSeen = store("folane.citeHowto") === "1";
+  const helpBtn = el(`button.cn-help${howtoSeen ? "" : ".new"}`, { type: "button", "aria-expanded": "false", title: "책·사내 문서·다른 인용 스타일을 쓰는 법" }, el("span", { text: "쓰는 법" }));
+  const howto = el("div.cn-howto", { "aria-hidden": "true" }, el("div.cn-howto-in", {},
+    el("figure", {}, el("img", { alt: "인용 노트에서 종류를 책으로 바꿔 출판사·연도를 채우고, 스타일을 국내 인문·사회로 바꾸고, 사내 문서를 기타 문서로 정리하는 안내 그림", width: 840, height: 520 }),
+      el("figcaption", { text: "책·보고서·사내 문서는 ‘종류’에서, APA 말고 다른 형식은 ‘스타일’에서 고릅니다. 빈 칸은 ‘칸별로 고치기’에서 채웁니다." }))));
+  helpBtn.addEventListener("click", () => {
+    const on = !howto.classList.contains("open");
+    const img = howto.querySelector("img");
+    if (on && !img.src) img.src = "assets/citenote-types.gif";
+    howto.classList.toggle("open", on); howto.setAttribute("aria-hidden", String(!on));
+    helpBtn.setAttribute("aria-expanded", String(on)); helpBtn.classList.remove("new");
+    store("folane.citeHowto", "1");
   });
 
   const close = () => { overlay.classList.add("leaving"); setTimeout(() => overlay.remove(), 150); document.removeEventListener("keydown", onKey, true); document.querySelectorAll(".menu-pop").forEach((n) => n.remove()); };
@@ -226,11 +345,14 @@ export async function openCiteNote(reader) {
   document.addEventListener("keydown", onKey, true);
   const overlay = el("div.sig-overlay.cn-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
     el("div.sig-dialog.tr-dialog.flyout.cn-dialog", { role: "dialog", "aria-label": "인용 노트" },
-      el("div.cn-head", {}, el("h3", { text: "인용 노트" }), count),
+      el("div.cn-head", {}, el("h3", { text: "인용 노트" }), count, el("span.cn-gap"), helpBtn),
       el("p.cn-lead", { text: "칠한 문장을 쪽 번호와 함께 모아 복사하거나 파일·노션으로 내보냅니다." }),
+      howto,
       el("div.cn-card", {},
-        el("div.cn-card-top", {}, el("span.cn-cap", { text: "참고문헌 · APA" }), findBtn),
-        line, bibNote,
+        el("div.cn-card-top", {}, el("div.cn-chips", {}, typeChip, styleChip), findBtn),
+        line,
+        el("div.cn-bibrow", {}, bibNote, editBtn),
+        edit,
         list),
       el("div.cn-foot", {}, el("label.cn-check", {}, memoBox, el("span", { text: "메모 포함" })), el("span.cn-hint", { text: "쪽 번호는 인쇄된 쪽수, 없으면 PDF 순서입니다." })),
       banner,
@@ -238,7 +360,10 @@ export async function openCiteNote(reader) {
   reader.root.append(overlay);
   bibNote.hidden = true;
   if (store(key)) setBib("직접 고친 서지입니다. 이 문서에 기억합니다."); else fallbackNote(false);
+  syncChips();
+  if (Object.keys(over).length && !store(key)) setBib("칸에서 고친 서지입니다. 이 문서에 기억합니다.");
   draw();
+  openEdit(false);
   requestAnimationFrame(fit);
   copy.focus();
   // 서지 줄을 고친 적이 없으면 바로 찾아 채운다(DOI가 없어도 파일 이름·제목으로, 1.38.2)

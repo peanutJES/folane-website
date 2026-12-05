@@ -25,6 +25,7 @@ import { openCiteNote } from "./citenote-ui.js";
 import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
+import { remapMarks, confirmPage, askMoveTarget } from "./pageops.js";
 import { Ribbon, ribbonMode, aiStar, ribbonCatalog, ribbonHidden, setRibbonHidden } from "./ribbon.js";
 import { Guide } from "./guide.js";
 import { readableText } from "./lib/readable.js";
@@ -302,6 +303,11 @@ export class Reader {
       { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 쪽 번호와 함께 모아 복사·파일·노션으로", () => openCiteNote(this)) },
       // 1.38.3: 따로 있던 ‘노션’ 단추는 인용 노트와 같은 창을 열어 하나로 합쳤다(지인 “중복 기능 같아서, 기능을 내세우고 연결은 뒤로”).
       // 노션으로 보내기는 인용 노트 창 안, 연결은 메뉴 ‘노션 설정…’과 그 창의 ‘노션 설정 열기’에서
+      // 1.38.8 사용자 “노션 설정하는 거 버튼은 왜 없니?”: 노션 연결·보낼 곳 설정 창을 따로 여는 단추(보내기는 인용 노트 → 내보내기)
+      ...(window.yeobaek.notion?.openSettings ? [{ id: "notionSettings", label: "노션 설정", icon: "notion", node: iconButton("notion", "노션 설정 · 노션 연결(API 토큰)과 인용을 보낼 페이지를 정합니다", async () => {
+        const st = await window.yeobaek.notion.state().catch(() => null);
+        window.yeobaek.notion.openSettings(st?.connected ? (st.parent ? undefined : "dest") : "connect");
+      }) }] : []),
       { id: "folder", label: "라이브러리 폴더 연결", icon: "folder", node: this.folderLink.button },
     ];
     const toolbar = el("header.toolbar", { oncontextmenu: (e) => { if (e.target.closest("input")) return; e.preventDefault(); openCustomize(this); } });
@@ -486,10 +492,13 @@ export class Reader {
     window.yeobaek.setTitle(`${this.doc.name} — Folane`);
   }
 
-  toast(text, ms = 3200) {
-    const t = el("div.toast.flyout", { text });
+  toast(text, ms = 3200, action = null) {
+    this.stage.querySelectorAll(".toast.has-action").forEach((n) => n.remove());
+    const t = el(`div.toast.flyout${action ? ".has-action" : ""}`, { role: "status" }, el("span", { text }));
+    // 1.38.8: ‘되돌리기’ 같은 단추 하나를 붙일 수 있다
+    if (action) t.append(el("button.toast-act", { type: "button", text: action.label, onclick: () => { t.remove(); action.run(); } }));
     this.stage.append(t);
-    setTimeout(() => t.remove(), ms);
+    setTimeout(() => { t.classList.add("leaving"); setTimeout(() => t.remove(), 180); }, ms);
   }
 
   // ---------- PDF 보기 ----------
@@ -770,26 +779,99 @@ export class Reader {
     if (!on) { this.noteAddRow?.remove(); return; }
     if (!this.noteAddRow) {
       this.noteAddRow = el("div.note-add-row", {},
-        el("button.btn", { type: "button", onclick: () => this.addNotePage() }, iconEl("add"), "쪽 더하기"));
+        el("button.btn", { type: "button", onclick: () => this.addNotePage() }, iconEl("add"), "페이지 추가"));
     }
     this.container.append(this.noteAddRow);
   }
 
-  /** 노트(또는 PDF) 끝에 같은 종이 한 쪽을 더한다. 되돌리기는 지우개처럼 원본 맞바꾸기 */
-  async addNotePage() {
-    if (!this.pdf || !window.yeobaek.appendPages || this.addingPage) return;
+  /** 노트(또는 PDF) 끝에(after가 있으면 그 페이지 뒤에) 같은 종이 한 페이지를 더한다. 되돌리기는 지우개처럼 원본 맞바꾸기 */
+  async addNotePage({ after = null } = {}) {
+    if (!this.pdf || !window.yeobaek.appendPages || this.addingPage || this.pageBusy) return;
     this.addingPage = true;
     try {
-      const r = await window.yeobaek.appendPages(1);
-      if (!r?.ok) { this.toast(r?.error || "쪽을 더하지 못했습니다"); return; }
-      this.undoStack.push({ base: r.token });
+      const n = this.pdf.numPages;
+      const at = Number.isInteger(after) && after < n - 1 ? after + 1 : null;
+      const before = at == null ? null : this.snapshot();
+      const ocr = at == null ? null : [...this.ocrText];
+      const r = await window.yeobaek.appendPages(1, at);
+      if (!r?.ok) { this.toast(r?.error || "페이지를 추가하지 못했습니다"); return; }
+      if (at != null) {
+        // 뒤 페이지의 표시는 한 칸씩 밀린다
+        const map = new Map(Array.from({ length: n }, (_, i) => [i, i < at ? i : i + 1]));
+        this.marks = remapMarks(this.marks, map);
+        this.ocrText = new Map([...this.ocrText].map(([i, t]) => [map.get(i), t]));
+      }
+      this.undoStack.push(at == null ? { base: r.token } : { base: r.token, marks: before, ocr });
       this.redoStack = [];
       await this.loadPdf(r.bytes, true);
       this.changed();
-      setTimeout(() => this.goToPage(this.pdf.numPages - 1), 250);
+      const target = at ?? this.pdf.numPages - 1;
+      setTimeout(() => this.goToPage(target), 250);
+      this.toast(`${target + 1}페이지에 빈 페이지를 추가했습니다`, 4200, { label: "되돌리기", run: () => this.undo() });
     } finally {
       this.addingPage = false;
     }
+  }
+
+  /**
+   * 페이지 삭제·이동(1.38.8). order = 새 문서에 들어갈 옛 페이지 번호(0부터) 차례, 빠진 번호는 지운 페이지.
+   * 표시·글자 인식 결과도 같은 차례로 옮기고, 되돌리기 한 번에 PDF와 표시가 함께 돌아온다
+   */
+  async reorderPages(order, { focus = 0, done = "" } = {}) {
+    if (!this.pdf || !window.yeobaek.reorderPages || this.pageBusy) return false;
+    this.pageBusy = true;
+    document.body.classList.add("page-busy");
+    try {
+      const before = this.snapshot();
+      const ocr = [...this.ocrText];
+      const r = await window.yeobaek.reorderPages(order);
+      if (!r?.ok) { this.toast(r?.error || "페이지를 바꾸지 못했습니다"); return false; }
+      const map = new Map(order.map((old, k) => [old, k]));
+      this.marks = remapMarks(this.marks, map);
+      this.ocrText = new Map([...this.ocrText].filter(([i]) => map.has(i)).map(([i, t]) => [map.get(i), t]));
+      this.undoStack.push({ base: r.token, marks: before, ocr });
+      this.redoStack = [];
+      this.memoSession = null;
+      this.hideBar?.();
+      await this.loadPdf(r.bytes, true);
+      this.changed();
+      const go = Math.max(0, Math.min(focus, this.pdf.numPages - 1));
+      setTimeout(() => { this.goToPage(go); this.sidebar.flash?.(go); }, 120);
+      if (done) this.toast(done, 4200, { label: "되돌리기", run: () => this.undo() });
+      return true;
+    } finally {
+      this.pageBusy = false;
+      document.body.classList.remove("page-busy");
+    }
+  }
+
+  /** index 페이지를 지운다(묻고 나서). 한 페이지뿐이면 지우지 않는다 */
+  async deletePage(index = this.viewer.currentPageNumber - 1, { ask = true } = {}) {
+    const n = this.pdf?.numPages ?? 0;
+    if (n < 2) { this.toast("한 페이지뿐이라 삭제할 수 없습니다"); return false; }
+    const count = this.marksOnPage(index).length;
+    if (ask && !(await confirmPage(`${index + 1}페이지를 삭제하겠습니까?`,
+      count ? `이 페이지에 있는 표시와 메모 ${count}개도 함께 지워집니다. 삭제한 뒤 ‘되돌리기’로 다시 살릴 수 있습니다.` : "삭제한 뒤 ‘되돌리기’로 다시 살릴 수 있습니다.",
+      "삭제", true))) return false;
+    const order = Array.from({ length: n }, (_, i) => i).filter((i) => i !== index);
+    return this.reorderPages(order, { focus: Math.min(index, n - 2), done: `${index + 1}페이지를 삭제했습니다` });
+  }
+
+  /** from 페이지를 to 자리로(둘 다 0부터) */
+  async movePage(from, to) {
+    const n = this.pdf?.numPages ?? 0;
+    if (from === to || from < 0 || to < 0 || from >= n || to >= n) return false;
+    const order = Array.from({ length: n }, (_, i) => i);
+    order.splice(from, 1);
+    order.splice(to, 0, from);
+    return this.reorderPages(order, { focus: to, done: `${from + 1}페이지를 ${to + 1}번째 자리로 옮겼습니다` });
+  }
+
+  async askMovePage(from = this.viewer.currentPageNumber - 1) {
+    const n = this.pdf?.numPages ?? 0;
+    if (n < 2) { this.toast("한 페이지뿐이라 옮길 자리가 없습니다"); return; }
+    const to = await askMoveTarget(from, n);
+    if (to != null) await this.movePage(from, to);
   }
 
   pageView(index) {
@@ -1198,6 +1280,7 @@ export class Reader {
     const top = this.undoStack[this.undoStack.length - 1];
     if (typeof top === "object" && top?.base != null) {
       this.undoStack.pop();
+      this.swapPageState(top);
       this.redoStack.push(top);
       return this.swapBase(top.base);
     }
@@ -1212,12 +1295,24 @@ export class Reader {
     const top = this.redoStack[this.redoStack.length - 1];
     if (typeof top === "object" && top?.base != null) {
       this.redoStack.pop();
+      this.swapPageState(top);
       this.undoStack.push(top);
       return this.swapBase(top.base);
     }
     this.undoStack.push(this.snapshot());
     this.marks = JSON.parse(this.redoStack.pop());
     this.changed();
+  }
+
+  /** 페이지 삭제·이동의 되돌리기: 원본과 함께 표시·글자 인식 결과도 맞바꾼다(1.38.8) */
+  swapPageState(entry) {
+    if (entry.marks == null) return;
+    const marks = this.snapshot(), ocr = [...this.ocrText];
+    this.marks = JSON.parse(entry.marks);
+    this.ocrText = new Map(entry.ocr || []);
+    entry.marks = marks;
+    entry.ocr = ocr;
+    this.memoSession = null;
   }
 
   mark(id) {
@@ -1938,7 +2033,16 @@ export class Reader {
           box.append(customColorMenu(el("button.swatch-btn", { type: "button", title, "aria-label": title, onclick: () => this.barColor(c.key) },
             el(`span.swatch${current === c.key ? ".on" : ""}`, { style: { background: css(c.base) } })), c.key, () => this.hideBar()));
         }
-        box.append(addColorButton((key) => this.barColor(key)));
+        // 색 고르기 창이 떠 있는 동안 휴대폰에서 고른 글이 풀려 막대가 닫혀도, 연 때의 막대로 칠한다(1.38.8)
+        let snap = null;
+        const addBtn = addColorButton((key) => {
+          if (this.bar) return this.barColor(key);
+          if (!snap) return;
+          if (snap.type === "mark") { this.setColor(snap.id, key); return; }
+          this.bar = snap; this.barColor(key);
+        });
+        addBtn.addEventListener("click", () => { snap = this.bar; }, true);
+        box.append(addBtn);
         if (m?.kind === "ink") box.append(el("span.sep"), widthButtons(m.width || PEN.standard, m.color, (w) => this.setWidth(m.id, w)));
         // 칠한 표시는 하이라이트·밑줄·취소선 가운데 다른 것으로 바꾼다(1.32.1, 사용자 “이 창에서 하이라이트로 바꿀지 밑줄로 바꿀지 선택”)
         if (m && ["highlight", "underline", "strike"].includes(m.kind)) {

@@ -135,8 +135,8 @@ function destTab() {
     link.value = state.linkDraft;
     link.addEventListener("input", () => { state.linkDraft = link.value; });
     box.append(
-      el("p.af-note", { text: "Folane 연결을 더한 노션 페이지만 아래에 보입니다. 페이지 안에 ‘Folane 문헌’ 데이터베이스를 만들면 논문마다 한 줄씩 제목·저자·연도·학술지·DOI·읽은 날짜·상태·인용 수가 채워집니다." }),
-      el("figure.cn-guide", {}, el("img", { src: "assets/notion-library.gif", alt: "도구의 노션을 눌러 목록에서 페이지를 고르고 Folane 문헌 데이터베이스를 만든 뒤 보내면 노션 표에 논문 한 줄과 색이 칠해진 인용이 생기고, 다시 보내면 새로 칠한 문장만 덧붙는 안내 그림" })),
+      el("p.af-note", { text: "Folane 연결을 더한 노션 페이지만 아래에 보입니다. 페이지 안에 ‘Folane 문헌’ 데이터베이스를 만들면 자료마다 한 줄씩 제목·종류·저자·연도·학술지·DOI·읽은 날짜·상태·인용 수가 채워집니다. 보내기는 도구 › 인용 노트 › 내보내기에서 합니다." }),
+      el("figure.cn-guide", {}, el("img", { src: "assets/notion-library.gif", alt: "도구의 인용 노트를 열어 내보내기에서 노션 Folane 문헌에 보내면 노션 표에 논문 한 줄과 색이 칠해진 인용이 생기고, 다시 보내면 새로 칠한 문장만 덧붙는 안내 그림" })),
       list,
       el("div.row.wrap", {},
         el("button.btn.primary", { type: "button", text: "이 곳으로 보내기", disabled: !state.chosen || state.busy, onclick: () => run(() => api.setParent(state.chosen.id), "보낼 곳을 정했습니다.") }),

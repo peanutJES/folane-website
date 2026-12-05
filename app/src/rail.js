@@ -818,7 +818,8 @@ export function popMenu(event, items) {
       // 고른 것 표시(있는 메뉴만, 1.38.3)
       "checked" in item ? el("span.menu-check", { text: item.checked ? "✓" : "", "aria-hidden": "true" }) : null,
       item.swatch ? el("span.swatch", { style: { background: item.swatch, width: "12px", height: "12px" } }) : null,
-      item.label));
+      // 짧은 설명 한 줄(1.38.8 인용 스타일·자료 종류)
+      item.hint ? el("span.menu-lab", {}, el("span", { text: item.label }), el("small.menu-hint", { text: item.hint })) : item.label));
   }
   document.body.append(menu);
   const r = event.currentTarget?.getBoundingClientRect?.() ?? { left: event.clientX, bottom: event.clientY };

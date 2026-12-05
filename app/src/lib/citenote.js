@@ -63,6 +63,352 @@
     return parts.filter(Boolean).join(" ");
   }
 
+  // ---------- 자료 종류·인용 스타일(1.38.8, 사용자 “인용 노트는 논문만 되는 거야? 책, 학술지, 기타 문서는… 사무용일 수도”,
+  // “APA 말고 다른 스타일도 선택할 수 있게”). 맥(JavaScriptCore)·윈도우·안드로이드·웹이 이 한 곳을 쓴다 ----------
+  const TYPES = [
+    { id: "article", name: "학술지 논문", hint: "학술지·학회지에 실린 글" },
+    { id: "book", name: "책", hint: "단행본·번역서·교재" },
+    { id: "chapter", name: "책의 한 장", hint: "엮은 책에 실린 글 한 편" },
+    { id: "thesis", name: "학위논문", hint: "석사·박사 학위논문" },
+    { id: "report", name: "보고서", hint: "연구 보고서·정책 자료·백서" },
+    { id: "web", name: "웹 문서·기사", hint: "누리집 글·신문·잡지 기사" },
+    { id: "document", name: "기타 문서", hint: "회의 자료·사내 문서·제안서·매뉴얼" },
+  ];
+  const STYLES = [
+    { id: "apa", name: "APA 7판", hint: "심리학·교육학·사회과학" },
+    { id: "mla", name: "MLA 9판", hint: "어문학·인문학" },
+    { id: "chicago", name: "Chicago 저자-연도", hint: "사회과학·역사" },
+    { id: "chicago-note", name: "Chicago 각주식", hint: "역사·예술·인문학 참고문헌" },
+    { id: "harvard", name: "Harvard", hint: "경영·영국식 보고서" },
+    { id: "ieee", name: "IEEE", hint: "공학·컴퓨터" },
+    { id: "vancouver", name: "Vancouver", hint: "의학·보건" },
+    { id: "kr", name: "국내 인문·사회", hint: "「논문」 『책·학술지』, 쪽" },
+  ];
+  /** 종류를 정하지 않았으면 들어 있는 칸으로 짐작한다 */
+  function guessType(meta) {
+    if (!meta) return "document";
+    if (TYPES.some((t) => t.id === meta.type)) return meta.type;
+    if (meta.journal) return "article";
+    if (meta.bookTitle) return "chapter";
+    if (meta.degree) return "thesis";
+    if (meta.number) return "report";
+    if (meta.url && !meta.publisher) return "web";
+    if (meta.publisher) return "book";
+    return "document";
+  }
+  const doiOf = (meta) => (meta.doi ? String(meta.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, "") : "");
+  const linkOf = (meta) => (doiOf(meta) ? `https://doi.org/${doiOf(meta)}` : clean(meta.url));
+  const dash = (p) => String(p || "").replace(/\s*[-–~]\s*/g, "–");
+  const endDot = (t) => (t && !/[.?!。」』”"]$/.test(t) ? `${t}.` : t);
+  const noDot = (t) => String(t || "").replace(/[.。]+$/, "");
+  const join = (...a) => a.filter((x) => x != null && String(x).trim() !== "").join(" ");
+  // 영어 제목은 MLA·Chicago·IEEE(책)에서 머리글자를 크게(headline style, agy 검토 1.38.8). 한글 제목·약어·iPhone 같은 낱말은 그대로
+  const SMALL = new Set("a an the and but or nor for so yet as at by in of on to up via per vs from with into onto over than off out".split(" "));
+  function headline(t) {
+    if (!t || hangul(t) || !/[A-Za-z]/.test(t)) return t;
+    const w = t.split(/(\s+)/);
+    const real = w.map((x, i) => (/\S/.test(x) ? i : -1)).filter((i) => i >= 0);
+    const first = real[0], last = real[real.length - 1];
+    let start = true;
+    return w.map((x, i) => {
+      if (!/\S/.test(x)) return x;
+      const force = start || i === first || i === last;
+      start = /[:?!—]$/.test(x);
+      if (/[A-Z]/.test(x.slice(1)) || !/[a-z]/i.test(x) || /^(https?:|www\.|\d)/.test(x)) return x;
+      if (!force && SMALL.has(x.toLowerCase().replace(/[^a-z]/g, ""))) return x.toLowerCase();
+      return x.split("-").map((part) => part.replace(/^([^A-Za-z]*)([a-z])/, (m, a, b) => a + b.toUpperCase())).join("-");
+    }).join("");
+  }
+  /** 쪽 범위 줄이기: MLA·Chicago 147–54(두 자리 이상), Vancouver 147-54·123-8(바뀐 자리만, 붙임표) */
+  function elide(p, min, hy = "–") {
+    const m = /^(\d+)\s*[–-]\s*(\d+)$/.exec(String(p || "").trim());
+    if (!m) return p ? String(p).replace(/\s*[-–~]\s*/g, hy) : p;
+    const [a, b] = [m[1], m[2]];
+    if (a.length !== b.length || a.length < 3 || (min === 2 && Number(a) % 100 === 0)) return `${a}${hy}${b}`;
+    let k = 0; while (k < a.length && a[k] === b[k]) k++;
+    const keep = Math.max(a.length - k, min);
+    return `${a}${hy}${b.slice(b.length - keep)}`;
+  }
+  const noScheme = (u) => String(u || "").replace(/^https?:\/\//i, "");
+  /** 이름 하나 → { family, given, korean, org }. 문자열이면 ‘성, 이름’·‘이름 성’·한글 이름·기관명을 가린다 */
+  function personOf(a) {
+    if (!a) return null;
+    if (typeof a === "object") {
+      // 기관 저자(UI의 ‘기관이 저자’): 이름을 나누지 않는다
+      if (a.org) return { family: clean(a.name || a.family), given: "", korean: hangul(a.name || a.family), whole: true, org: true };
+      const family = clean(a.family), given = clean(a.given);
+      if (!family && !given) return a.name ? personOf(String(a.name)) : null;
+      return { family, given, korean: hangul(family + given) };
+    }
+    const t = clean(a);
+    if (!t) return null;
+    if (hangul(t)) return { family: t, given: "", korean: true, whole: true };
+    const m = /^([^,]+),\s*(.+)$/.exec(t);
+    if (m) return { family: m[1].trim(), given: m[2].trim(), korean: false };
+    const w = t.split(/\s+/);
+    // ‘TBM Korea’·‘OECD’처럼 대문자 약어가 든 이름이나 기관 낱말이 든 이름은 기관으로 본다
+    if (w.some((x) => /^[A-Z0-9&]{2,}$/.test(x)) || /\b(Inc|Ltd|LLC|Corp|Co|Company|University|Institute|Association|Society|Ministry|Department|Agency|Council|Foundation|Center|Centre|Organization|Organisation|Team|Group|Office|Bank|Committee|Press)\b\.?/i.test(t)) return { family: t, given: "", korean: false, whole: true, org: true };
+    if (w.length >= 2 && w.length <= 4 && w.every((x) => /^[\p{Lu}][\p{L}.'’-]*$/u.test(x))) return { family: w[w.length - 1], given: w.slice(0, -1).join(" "), korean: false };
+    return { family: t, given: "", korean: false, whole: true }; // 기관명 등
+  }
+  const initials = (given, sep = " ", dot = ".") => given.split(/[\s.-]+/).filter(Boolean).map((g) => `${g[0].toUpperCase()}${dot}`).join(sep);
+  const kname = (p) => (p.korean ? `${p.family}${p.given}` : null);
+  /** 저자 줄을 스타일마다 */
+  function authorsFor(style, list) {
+    const ps = (list || []).map(personOf).filter(Boolean);
+    if (!ps.length) return "";
+    const allKo = ps.every((p) => p.korean);
+    if (allKo) {
+      const names = ps.map(kname);
+      if (style === "kr") return names.length > 3 ? `${names[0]} 외` : names.join("·");
+      if (style === "ieee" || style === "vancouver") return (names.length > 6 ? [...names.slice(0, 6), "외"] : names).join(", ");
+      if (style === "mla") return names.length > 2 ? `${names[0]} 외` : names.join(" and ");
+      // Chicago·Harvard·IEEE는 마지막 사람 앞에 and(agy 검토)
+      if (["chicago", "chicago-note", "harvard", "ieee"].includes(style) && names.length > 1) return names.length === 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+      return names.join(", ");
+    }
+    const inv = (p) => (p.whole ? p.family : p.given ? `${p.family}, ${p.given}` : p.family);
+    const nat = (p) => (p.whole || !p.given ? p.family : `${p.given} ${p.family}`);
+    switch (style) {
+      case "mla":
+        if (ps.length === 1) return inv(ps[0]);
+        if (ps.length === 2) return `${inv(ps[0])}, and ${nat(ps[1])}`;
+        return `${inv(ps[0])}, et al.`;
+      case "chicago": case "chicago-note":
+        if (ps.length === 1) return inv(ps[0]);
+        if (ps.length > 10) return `${[inv(ps[0]), ...ps.slice(1, 7).map(nat)].join(", ")}, et al.`;
+        return `${[inv(ps[0]), ...ps.slice(1, -1).map(nat)].join(", ")}, and ${nat(ps[ps.length - 1])}`;
+      case "harvard": {
+        const h = (p) => (p.whole || !p.given ? p.family : `${p.family}, ${initials(p.given, "", ".")}`);
+        if (ps.length === 1) return h(ps[0]);
+        if (ps.length > 3) return `${h(ps[0])} et al.`;
+        return `${ps.slice(0, -1).map(h).join(", ")} and ${h(ps[ps.length - 1])}`;
+      }
+      case "ieee": {
+        const i = (p) => (p.whole || !p.given ? p.family : `${initials(p.given, " ", ".")} ${p.family}`);
+        if (ps.length > 6) return `${i(ps[0])} et al.`;
+        if (ps.length === 1) return i(ps[0]);
+        if (ps.length === 2) return `${i(ps[0])} and ${i(ps[1])}`;
+        return `${ps.slice(0, -1).map(i).join(", ")}, and ${i(ps[ps.length - 1])}`;
+      }
+      case "vancouver": {
+        const v = (p) => (p.whole || !p.given ? p.family : `${p.family} ${initials(p.given, "", "")}`);
+        return ps.length > 6 ? `${ps.slice(0, 6).map(v).join(", ")}, et al` : ps.map(v).join(", ");
+      }
+      case "kr": {
+        const names = ps.map((p) => kname(p) || nat(p));
+        return names.length > 3 ? `${names[0]} et al.` : names.join("·");
+      }
+      default: { // apa
+        const a = ps.map((p) => kname(p) || (p.whole || !p.given ? p.family : `${p.family}, ${initials(p.given)}`));
+        if (a.length === 1) return a[0];
+        if (a.length > 20) return `${a.slice(0, 19).join(", ")}, … ${a[a.length - 1]}`;
+        return `${a.slice(0, -1).join(", ")}, & ${a[a.length - 1]}`;
+      }
+    }
+  }
+  /** 엮은이(책의 한 장) */
+  function editorsFor(style, list) {
+    const ps = (list || []).map(personOf).filter(Boolean);
+    if (!ps.length) return "";
+    const nat = (p) => kname(p) || (p.whole || !p.given ? p.family : `${p.given} ${p.family}`);
+    const many = ps.length > 1;
+    if (style === "kr") return `${ps.map(nat).join("·")} 엮음`;
+    if (ps.every((p) => p.korean) && style === "apa") return `${ps.map(nat).join(", ")} (편)`;
+    if (style === "apa") {
+      const a = ps.map((p) => kname(p) || (p.whole || !p.given ? p.family : `${initials(p.given)} ${p.family}`));
+      return `${a.length > 1 ? `${a.slice(0, -1).join(", ")}${a.length > 2 ? "," : ""} & ${a[a.length - 1]}` : a[0]} (${many ? "Eds." : "Ed."})`;
+    }
+    if (style === "harvard") return `${ps.map((p) => kname(p) || (p.whole || !p.given ? p.family : `${p.family}, ${initials(p.given, "", ".")}`)).join(" and ")} (${many ? "eds" : "ed."})`;
+    if (style === "vancouver") return `${ps.map((p) => kname(p) || (p.whole || !p.given ? p.family : `${p.family} ${initials(p.given, "", "")}`)).join(", ")}, ${many ? "editors" : "editor"}`;
+    if (style === "ieee") {
+      const a = ps.map((p) => kname(p) || (p.whole || !p.given ? p.family : `${initials(p.given, " ", ".")} ${p.family}`));
+      return `${a.length > 2 ? `${a.slice(0, -1).join(", ")}, and ${a[a.length - 1]}` : a.join(" and ")}, ${many ? "Eds." : "Ed."}`;
+    }
+    return ps.map(nat).join(" and ");
+  }
+  const DEGREE = { phd: { ko: "박사학위논문", apa: "Doctoral dissertation", mla: "PhD dissertation", chi: "PhD diss.", ieee: "Ph.D. dissertation" }, ma: { ko: "석사학위논문", apa: "Master's thesis", mla: "MA thesis", chi: "Master's thesis", ieee: "M.S. thesis" } };
+  const degreeOf = (meta) => DEGREE[/석사|master|ma\b|m\.s/i.test(String(meta.degree || "")) ? "ma" : "phd"];
+  const MON = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const MON3 = ["Jan.", "Feb.", "Mar.", "Apr.", "May", "June", "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec."];
+  const MON_IEEE = ["Jan.", "Feb.", "Mar.", "Apr.", "May", "Jun.", "Jul.", "Aug.", "Sep.", "Oct.", "Nov.", "Dec."];
+  const MON_NLM = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function dateParts(d) {
+    const m = /^(\d{4})(?:[-./](\d{1,2})(?:[-./](\d{1,2}))?)?/.exec(String(d || "").trim());
+    return m ? { y: m[1], m: m[2] ? Number(m[2]) : null, d: m[3] ? Number(m[3]) : null } : null;
+  }
+  /** 날짜를 스타일마다: apa ‘2025, March 4’, mla ‘4 Mar. 2025’, kr ‘2025. 3. 4.’ */
+  function dateFor(style, d) {
+    const p = dateParts(d);
+    if (!p) return "";
+    if (style === "kr") return [p.y, p.m, p.d].filter(Boolean).join(". ") + ".";
+    if (style === "mla") return [p.d, p.m ? MON3[p.m - 1] : null, p.y].filter(Boolean).join(" ");
+    if (style === "apa") return p.m ? `${p.y}, ${MON[p.m - 1]}${p.d ? ` ${p.d}` : ""}` : p.y;
+    if (style === "ieee") return p.m ? `${MON_IEEE[p.m - 1]} ${p.d ? `${p.d}, ` : ""}${p.y}` : p.y;
+    if (style === "vancouver") return [p.y, p.m ? MON_NLM[p.m - 1] : null, p.m && p.d ? p.d : null].filter(Boolean).join(" ");
+    if (style === "harvard") return [p.d, p.m ? MON[p.m - 1] : null, p.y].filter(Boolean).join(" ");
+    return p.m ? `${MON[p.m - 1]} ${p.d ? `${p.d}, ` : ""}${p.y}` : p.y;
+  }
+  const yearOf = (meta) => (meta.year ? String(meta.year) : dateParts(meta.date)?.y || "");
+
+  /**
+   * 서지 한 줄. style: apa·mla·chicago·chicago-note·harvard·ieee·vancouver·kr. 모르는 값은 비워 둔다(지어내지 않는다)
+   * meta: { type, title, authors[], year, date, journal, volume, issue, pages, doi, url, accessed, publisher, place,
+   *         edition, bookTitle, editors[], institution, degree, number, site, name }
+   */
+  function formatCitation(meta, style = "apa") {
+    // 제목이 ?·!로 끝나면 뒤에 붙는 쉼표·마침표는 뺀다(‘오라!, 2판’ → ‘오라! 2판’, agy 검토)
+    return formatRaw(meta, style).replace(/([!?])[,.](?=[\s”’」』)]|$)/g, "$1");
+  }
+  function formatRaw(meta, style) {
+    meta = meta || {};
+    if (style === "apa" && !meta.type && !meta.bookTitle && !meta.degree && !meta.number && !meta.url) return apaCitation(meta);
+    const type = guessType(meta);
+    const ko = hangul(meta.title) || (meta.authors || []).some((a) => hangul(typeof a === "string" ? a : `${a.family || ""}${a.given || ""}${a.name || ""}`));
+    const who = authorsFor(style, meta.authors);
+    const org = clean(meta.institution || meta.publisher);
+    const author = who || (type === "report" || type === "document" || type === "web" ? org : "");
+    const year = yearOf(meta);
+    const title = noDot(clean(meta.title || tidyName(meta.name) || ""));
+    const journal = clean(meta.journal), vol = clean(meta.volume), iss = clean(meta.issue), pages = dash(meta.pages);
+    const pub = clean(meta.publisher), place = clean(meta.place), ed = clean(meta.edition);
+    const book = noDot(clean(meta.bookTitle)), eds = editorsFor(style, meta.editors);
+    const inst = clean(meta.institution || meta.publisher), num = clean(meta.number), site = clean(meta.site || meta.journal);
+    const link = linkOf(meta), doi = doiOf(meta);
+    const deg = degreeOf(meta);
+    const pubSame = (!!pub && author === pub) || (!!inst && author === inst); // 기관이 저자이자 발행처면 발행처는 한 번만
+    // 한글 문헌은 ‘2판’, 아니면 ‘2nd’
+    const edN = ed ? (/^\d+$/.test(ed) ? (ko ? `${ed}판` : `${ed}${["th", "st", "nd", "rd"][(ed % 100 > 10 && ed % 100 < 14) ? 0 : Math.min(ed % 10, 4) % 4] || "th"}`) : ed) : "";
+    const edTxt = (suffix) => (!ed ? "" : /판$/.test(edN) ? edN : `${edN} ${suffix}`);
+
+    if (style === "kr") {
+      const q = (t) => (hangul(t) ? `「${t}」` : `“${t}”`), b = (t) => (hangul(t) ? `『${t}』` : t);
+      const pg = pages ? (hangul(title) ? `${pages}쪽` : `pp. ${pages}`) : "";
+      const vi = vol ? `${vol}${iss ? `(${iss})` : ""}` : iss ? `(${iss})` : "";
+      const parts = {
+        article: [author, title && q(title), journal && join(b(journal), vi), year, pg],
+        book: [author, title && b(title), ed && (hangul(title) ? `${ed}${/판$/.test(ed) ? "" : "판"}` : `${/^\d+$/.test(ed) ? `${ed}${["th", "st", "nd", "rd"][Math.min(ed % 10, 4) % 4] || "th"}` : ed} ed.`), pub, year],
+        chapter: [author, title && q(title), eds, book && b(book), pub, year, pg],
+        thesis: [author, title && q(title), join(inst, deg.ko), year],
+        report: [author, title && b(title), num, !pubSame && inst, year, link],
+        web: [author, title && q(title), site && b(site), dateFor("kr", meta.date) || year, link],
+        document: [author, title && q(title), !pubSame && inst, num, year, link],
+      }[type];
+      const line = endDot(parts.filter(Boolean).join(", "));
+      return type === "web" && meta.accessed ? `${line.replace(/\.$/, "")} (검색일: ${dateFor("kr", meta.accessed)}).` : line;
+    }
+    const t = type;
+    if (style === "mla") {
+      // MLA 9: 제목 머리글자 크게, 쪽 줄이기(147–54), DOI·URL은 쉼표 뒤(URL은 https:// 뺌), 출간 안 된 학위논문·문서 제목은 따옴표(agy 검토)
+      const T = headline(title), B = headline(book), P = elide(pages, 2);
+      const q = `“${T}.”`;
+      const loc = doi ? `https://doi.org/${doi}` : /doi\.org\//i.test(link) ? link : noScheme(link);
+      const cont = (...a) => a.filter(Boolean).join(", ");
+      const out = {
+        article: [endDot(author), title && q, endDot(cont(journal, vol && `vol. ${vol}`, iss && `no. ${iss}`, year, P && `pp. ${P}`, loc))],
+        book: [endDot(author), title && endDot(T), endDot(cont(ed && edTxt("ed."), pub, year, loc))],
+        chapter: [endDot(author), title && q, endDot(cont(B, eds && `edited by ${eds}`, pub, year, P && `pp. ${P}`, loc))],
+        thesis: [endDot(author), title && (loc ? endDot(T) : q), year && endDot(year), endDot(cont(inst, deg.mla, loc))],
+        report: [endDot(author), title && endDot(T), endDot(cont(num, !pubSame && inst, year, loc))],
+        web: [endDot(author), title && q, endDot(cont(site, dateFor("mla", meta.date) || year, loc)), meta.accessed && `Accessed ${dateFor("mla", meta.accessed)}.`],
+        document: [endDot(author), title && q, endDot(cont(num, !pubSame && inst, year, loc))],
+      }[t];
+      return out.filter(Boolean).join(" ");
+    }
+    if (style === "chicago" || style === "chicago-note") {
+      const ad = style === "chicago";
+      // 제목 머리글자 크게·쪽 줄이기(CMOS 8.159·9.61), 문서 제목은 따옴표(agy 검토)
+      const T = headline(title), BK = headline(book), PG = elide(pages, 2);
+      const q = `“${T}.”`;
+      const pp = place && pub ? `${place}: ${pub}` : pub || place;
+      const out = {
+        article: ad
+          ? [endDot(author), year && endDot(year), title && q, endDot(join(journal, vol, iss && `(${iss})`) + (PG ? `: ${PG}` : "")), link && endDot(link)]
+          : [endDot(author), title && q, endDot(join(journal, vol, iss && `, no. ${iss}`).replace(" ,", ",") + (year ? ` (${year})` : "") + (PG ? `: ${PG}` : "")), link && endDot(link)],
+        book: ad ? [endDot(author), year && endDot(year), title && endDot(T), ed && endDot(edTxt("ed.")), pp && endDot(pp)]
+          : [endDot(author), title && endDot(T), ed && endDot(edTxt("ed.")), endDot([pp, year].filter(Boolean).join(", "))],
+        chapter: ad ? [endDot(author), year && endDot(year), title && q, endDot(["In " + BK, eds && `edited by ${eds}`, PG].filter(Boolean).join(", ")), pp && endDot(pp)]
+          : [endDot(author), title && q, endDot(["In " + BK, eds && `edited by ${eds}`, PG].filter(Boolean).join(", ")), endDot([pp, year].filter(Boolean).join(", "))],
+        thesis: ad ? [endDot(author), year && endDot(year), title && q, endDot([deg.chi, inst].filter(Boolean).join(", "))]
+          : [endDot(author), title && q, endDot([deg.chi, inst, year].filter(Boolean).join(", "))],
+        report: ad ? [endDot(author), year && endDot(year), title && endDot(T), num && endDot(num), !pubSame && pp && endDot(pp), link && endDot(link)]
+          : [endDot(author), title && endDot(T), ...(!pubSame && pp ? [num && endDot(num), endDot([pp, year].join(", "))] : [endDot([num, year].filter(Boolean).join(", "))]), link && endDot(link)],
+        web: ad ? [endDot(author), year && endDot(year), title && q, site && endDot(site), meta.date && endDot(dateFor("chicago", meta.date)), link && endDot(link)]
+          : [endDot(author), title && q, site && endDot(site), endDot(meta.date ? dateFor("chicago", meta.date) : year), link && endDot(link)],
+        document: ad ? [endDot(author), year && endDot(year), title && q, endDot([num, !pubSame && inst].filter(Boolean).join(". "))]
+          : [endDot(author), title && q, endDot([num, !pubSame && inst, year].filter(Boolean).join(", "))],
+      }[t];
+      return out.filter(Boolean).join(" ");
+    }
+    if (style === "harvard") {
+      const y = `(${year || "n.d."})`.replace("(n.d.)", "");
+      const pp = place && pub ? `${place}: ${pub}` : pub || place;
+      const out = {
+        article: [join(author, y), `‘${title}’,`, join(journal + ",", vol && `${vol}${iss ? `(${iss})` : ""}${pages ? "," : "."}`, pages && `pp. ${pages}.`), link && `Available at: ${link}.`],
+        book: [join(author, y), title && endDot(title), ed && endDot(edTxt("edn.")), pp && endDot(pp)],
+        chapter: [join(author, y), `‘${title}’,`, `in ${join(eds, book)}.`, endDot([pp, pages && `pp. ${pages}`].filter(Boolean).join(", "))],
+        thesis: [join(author, y), title && endDot(title), endDot(deg.chi.replace("diss.", "thesis")), inst && endDot(inst)],
+        report: [join(author, y), title && endDot(title), num && endDot(num), !pubSame && pp && endDot(pp), link && `Available at: ${link}.`],
+        // 날짜가 있는 기사·글: ‘제목’, 매체, 4 March.(Cite Them Right, agy 검토)
+        web: meta.date && site
+          ? [join(author, y), `‘${title}’,`, `${site},`, endDot(dateFor("harvard", meta.date).replace(/\s\d{4}$/, "")), link && `Available at: ${link}`,
+            meta.accessed && `(Accessed: ${dateFor("harvard", meta.accessed)}).`]
+          : [join(author, y), title && endDot(title), site && endDot(site), link && `Available at: ${link}`, meta.accessed && `(Accessed: ${(() => { const p = dateParts(meta.accessed); return p ? [p.d, p.m ? MON[p.m - 1] : null, p.y].filter(Boolean).join(" ") : ""; })()}).`],
+        document: [join(author, y), title && endDot(title), num && endDot(num), !pubSame && inst && endDot(inst)],
+      }[t];
+      return out.filter(Boolean).join(" ").replace(/,\s*$/, ".");
+    }
+    if (style === "ieee") {
+      const q = `“${title},”`;
+      const pp = place && pub ? `${place}: ${pub}` : pub || place;
+      const BT = headline(title), BK = headline(book), rep = num.replace(/^(rep(ort)?\.?|no\.?)\s*/i, "");
+      const ol = doi ? `doi: ${doi}` : "";
+      const out = {
+        article: [author && `${author},`, q, endDot([journal, vol && `vol. ${vol}`, iss && `no. ${iss}`, pages && `pp. ${pages}`, year, doi && `doi: ${doi}`].filter(Boolean).join(", "))],
+        book: [author && `${author},`, title && endDot(ed ? `${BT}, ${edTxt("ed")}` : BT), endDot([pp, year, ol].filter(Boolean).join(", "))],
+        chapter: [author && `${author},`, q, endDot([`in ${BK}`, eds].filter(Boolean).join(", ")), endDot([pp, year, pages && `pp. ${pages}`, ol].filter(Boolean).join(", "))],
+        thesis: [author && `${author},`, q, endDot([deg.ieee, inst, place, year].filter(Boolean).join(", "))],
+        report: [author && `${author},`, q, endDot([!pubSame && inst, place, rep && `Rep. ${rep}`, year, ol].filter(Boolean).join(", ")), !ol && link && `[Online]. Available: ${link}`],
+        web: [author && `${author},`, q, endDot([site, meta.date && dateFor("ieee", meta.date)].filter(Boolean).join(", ")), meta.accessed && `Accessed: ${dateFor("ieee", meta.accessed)}.`, link && `[Online]. Available: ${link}`],
+        document: [author && `${author},`, q, endDot([!pubSame && inst, num, year].filter(Boolean).join(", "))],
+      }[t];
+      return out.filter(Boolean).join(" ");
+    }
+    if (style === "vancouver") {
+      // NLM: ‘Stanford (CA)’, 쪽은 붙임표로 줄여 147-54, 보고서 번호 ‘Report No.:’, 날짜 ‘2025 Mar 4’, 발행처는 저자와 같아도 적는다(agy 검토)
+      const pl = place.replace(/^(.+?),\s*([A-Z]{2})$/, "$1 ($2)");
+      const pp = pl && pub ? `${pl}: ${pub}` : pub || pl;
+      const PV = elide(pages, 1, "-");
+      const rep = num.replace(/^(report\s*no\.?:?|rep\.?|no\.?)\s*/i, "");
+      const out = {
+        article: [author && endDot(author), title && endDot(title), journal && endDot(journal), `${year}${vol ? `;${vol}` : ""}${iss ? `(${iss})` : ""}${PV ? `:${PV}` : ""}.`.replace(/^\.$/, ""), doi && `doi:${doi}`],
+        book: [author && endDot(author), title && endDot(title), ed && endDot(edTxt("ed.")), endDot([pp, year].filter(Boolean).join("; "))],
+        chapter: [author && endDot(author), title && endDot(title), `In: ${eds ? `${eds}. ` : ""}${endDot(book)}`, endDot([pp, year].filter(Boolean).join("; ")), PV && `p. ${PV}.`],
+        thesis: [author && endDot(author), title && `${title} [${deg === DEGREE.ma ? "master's thesis" : "dissertation"}].`, endDot([place && inst ? `${place}: ${inst}` : inst, year].filter(Boolean).join("; "))],
+        report: [author && endDot(author), title && endDot(title), endDot([pp || inst, year].filter(Boolean).join("; ")), rep && `Report No.: ${rep}.`, link && `Available from: ${link}`],
+        web: [author && endDot(author), title && `${title} [Internet].`, endDot([site, `${meta.date ? dateFor("vancouver", meta.date) : year}${meta.accessed ? ` [cited ${dateFor("vancouver", meta.accessed)}]` : ""}`].filter(Boolean).join("; ")), link && `Available from: ${link}`],
+        document: [author && endDot(author), title && endDot(num ? `${title} [${num}]` : title), endDot([inst, year].filter(Boolean).join("; ")), link && `Available from: ${link}`],
+      }[t];
+      return out.filter(Boolean).join(" ");
+    }
+    // APA 7판
+    const y = year ? `(${t === "web" && meta.date ? dateFor("apa", meta.date) : year}).` : null;
+    const pp = pub && !pubSame ? endDot(noDot(pub)) : null;
+    const out = {
+      article: [author && endDot(noDot(author)), y, title && endDot(title), endDot([journal, vol ? `${vol}${iss ? `(${iss})` : ""}` : iss && `(${iss})`, pages].filter(Boolean).join(", ")), link],
+      book: [author && endDot(noDot(author)), y, title && endDot(ed ? `${title} (${edTxt("ed.")})` : title), pp, link],
+      chapter: [author && endDot(noDot(author)), y, title && endDot(title), endDot(`${ko ? "" : "In "}${eds ? `${eds}, ` : ""}${book}${pages ? ` (pp. ${pages})` : ""}`), pp, link],
+      // 저장소 주소가 있으면 [학위, 학교]. 주소, 없으면 [미간행 학위]. 학교.(APA 10.6, agy 검토)
+      thesis: link
+        ? [author && endDot(noDot(author)), y, title && `${title} [${ko ? deg.ko : deg.apa}${inst ? `, ${inst}` : ""}].`, link]
+        : [author && endDot(noDot(author)), y, title && `${title} [${ko ? `미간행 ${deg.ko}` : `Unpublished ${deg.apa.replace(/^D/, "d").replace(/^M/, "m")}`}].`, inst && endDot(inst)],
+      report: [author && endDot(noDot(author)), y, title && endDot(num ? `${title} (${num})` : title), pp, link],
+      web: [author && endDot(noDot(author)), y, title && endDot(title), site && site !== author && endDot(site), link],
+      document: [author && endDot(noDot(author)), y, title && endDot(num ? `${title} [${num}]` : title), inst && !pubSame && endDot(inst), link],
+    }[t];
+    return out.filter(Boolean).join(" ");
+  }
+
   /** 노트에 담을 표시: 글이 있는 형광펜·밑줄·구절, 그리고 (켜면) 메모 */
   function pick(marks, opts) {
     const memos = opts.memos !== false;
@@ -84,7 +430,7 @@
   function build(meta, marks, opts = {}) {
     const labels = opts.labels || [];
     const label = (i) => String(labels[i] ?? i + 1);
-    const citation = clean(opts.citation) || apaCitation(meta || {});
+    const citation = clean(opts.citation) || formatCitation(meta || {}, opts.style || "apa");
     const items = pick(marks, opts).map((m) => {
       const note = m.kind === "note" || m.kind === "textbox";
       const it = { page: label(pageOf(m)), text: note ? "" : joinBreaks(clean(m.text)), memo: opts.memos === false ? "" : clean(note ? (m.memo || m.text) : m.memo) };
@@ -110,7 +456,8 @@
     const names = ((meta && meta.authors) || []).map(apaAuthor).filter(Boolean);
     const paper = {
       title: clean((meta && (meta.title || tidyName(meta.name))) || ""), authors: names.join(", "),
-      year: meta && meta.year ? String(meta.year) : "", journal: clean(meta && meta.journal), doi: meta && meta.doi ? String(meta.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, "") : "",
+      year: meta && meta.year ? String(meta.year) : "", journal: clean(meta && (meta.journal || meta.bookTitle || meta.site || meta.publisher || meta.institution)),
+      type: (TYPES.find((t) => t.id === guessType(meta)) || {}).name || "", doi: meta && meta.doi ? String(meta.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, "") : "",
       link: meta && (meta.docId || meta.path) ? folaneLink(meta, null, null) : null,
     };
     return {
@@ -243,8 +590,10 @@
       pages: p.pages && !/쪽/.test(p.pages) ? p.pages : base.pages || null,
       doi: doi ? decodeURIComponent(doi) : base.doi || null,
       source: p.source || "",
+      ...(p.book ? { type: "book" } : base.type ? {} : p.publication ? { type: "article" } : {}),
     };
   }
+  const CROSSREF_TYPE = { "journal-article": "article", "proceedings-article": "article", book: "book", monograph: "book", "edited-book": "book", "reference-book": "book", "book-chapter": "chapter", "book-section": "chapter", "book-part": "chapter", dissertation: "thesis", report: "report", "report-component": "report", standard: "report", "posted-content": "web" };
 
   /** Crossref 응답(message)을 meta로. 없는 값은 비워 둔다(지어내지 않는다) */
   function fromCrossref(msg, base = {}) {
@@ -262,6 +611,9 @@
       issue: msg.issue || base.issue || null,
       pages: msg.page || base.pages || null,
       doi: msg.DOI || base.doi || null,
+      ...(CROSSREF_TYPE[msg.type] ? { type: CROSSREF_TYPE[msg.type] } : {}),
+      ...(/book|monograph|chapter|report|dissertation/.test(msg.type || "") && msg.publisher ? { [msg.type === "dissertation" || /report/.test(msg.type) ? "institution" : "publisher"]: clean(msg.publisher) } : {}),
+      ...(msg.type === "book-chapter" && msg["container-title"]?.[0] ? { bookTitle: clean(msg["container-title"][0]), journal: base.journal || null } : {}),
     };
   }
 
@@ -313,6 +665,7 @@
     return {
       "제목": { title: {} }, "저자": { rich_text: {} }, "연도": { number: { format: "number" } }, "학술지": { rich_text: {} },
       "DOI": { url: {} }, "읽은 날짜": { date: {} },
+      "종류": { select: { options: TYPES.map((t) => ({ name: t.name, color: "default" })) } },
       "상태": { select: { options: [{ name: "읽는 중", color: "blue" }, { name: "다 읽음", color: "green" }] } },
       "태그": { multi_select: { options: [] } }, "인용 수": { number: { format: "number" } }, "Folane": { url: {} },
     };
@@ -328,6 +681,7 @@
     if (first && has("저자", "rich_text") && pp.authors) p["저자"] = { rich_text: nText(pp.authors) };
     if (first && has("연도", "number") && Number(pp.year)) p["연도"] = { number: Number(pp.year) };
     if (first && has("학술지", "rich_text") && pp.journal) p["학술지"] = { rich_text: nText(pp.journal) };
+    if (first && has("종류", "select") && pp.type) p["종류"] = { select: { name: pp.type } };
     if (first && has("DOI", "url") && pp.doi) p["DOI"] = { url: `https://doi.org/${pp.doi}` };
     if (first && has("상태", "select")) p["상태"] = { select: { name: "읽는 중" } };
     if (first && has("Folane", "url") && pp.link) p["Folane"] = { url: pp.link };
@@ -336,7 +690,7 @@
     return p;
   }
 
-  const api = { build, apaCitation, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, joinLines, fixSpacedParticles, firstPageMeta, tidyName, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
+  const api = { build, apaCitation, formatCitation, guessType, TYPES, STYLES, personOf, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, joinLines, fixSpacedParticles, firstPageMeta, tidyName, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
   root.FolaneCiteNote = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

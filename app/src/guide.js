@@ -83,6 +83,24 @@ const GUIDES = [
       { target: (r) => r.ribbon?.node("library") ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 창 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "완료" },
     ],
   },
+  // 1.38.8(사용자 “gif 잘 넣어서 설명이 빠르게 납득시켜주셈”): 단계마다 움직이는 그림을 말풍선에 넣는다
+  {
+    version: "1.38.8",
+    title: "1.38.8에서 새로 생긴 것",
+    summary: "페이지 삭제·이동, 책·사내 문서까지 정리하는 인용 노트와 인용 스타일 고르기, 내 색, 노션 설정 단추를 움직이는 그림과 함께 짚어 봅니다. 1분쯤 걸립니다.",
+    steps: [
+      { enter: (r) => { if (!r.showSidebar) r.setSidebar(true); if (r.sidebar?.mode !== "thumbs") r.sidebar?.setMode("thumbs"); },
+        target: (r) => (r.showSidebar && r.sidebarEl) || r.sidebarButton, gif: "assets/page-ops.gif", gifAlt: "쪽 그림을 오른쪽 클릭해 페이지를 삭제하고, 끌어서 순서를 바꾸는 모습",
+        title: "페이지 삭제·이동", text: "쪽 그림을 오른쪽 클릭하면(휴대폰은 길게 누르기) ‘페이지 추가·페이지 삭제·페이지 이동’이 나옵니다. 쪽 그림을 끌어 놓으면 순서가 바뀝니다. 잘못했으면 알림의 ‘되돌리기’를 누르십시오.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("citenote") ?? r.moreButton, gif: "assets/citenote-types.gif", gifAlt: "인용 노트에서 종류를 책으로, 스타일을 국내 인문·사회로 바꾸는 모습",
+        title: "책·사내 문서도 인용 노트로", text: "인용 노트 위 ‘종류’에서 학술지 논문·책·책의 한 장·학위논문·보고서·웹 문서·기타 문서를 고릅니다. ‘스타일’에서는 APA·MLA·시카고·하버드·IEEE·밴쿠버·국내 인문·사회 가운데 고릅니다. 빈 칸은 ‘칸별로 고치기’에서 채웁니다.",
+        act: { label: "인용 노트 열기", run: (r) => import("./citenote-ui.js").then((m) => m.openCiteNote(r)) }, next: "다음" },
+      { enter: (r) => { [...document.querySelectorAll(".cn-overlay button")].find((b) => b.textContent.trim() === "닫기")?.click(); r.ribbon?.setTab("mark"); if (!["highlight", "underline", "strike", "pen"].includes(r.tool)) r.setTool("highlight"); },
+        target: (r) => document.querySelector(".add-color") ?? r.ribbon?.tabsEl, title: "내 색 더하기", text: "색 줄 끝 ＋를 누르면 색 바퀴가 열립니다. 바퀴와 밝기 막대로 색을 고르고 ‘이 색 더하기’를 누르면 색 줄에 남습니다. 내 색은 길게 누르거나 오른쪽 클릭하면 뺍니다.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("notionSettings") ?? r.ribbon?.node("citenote") ?? r.moreButton, gif: "assets/notion-library.gif", gifAlt: "인용 노트의 내보내기에서 노션 Folane 문헌 표로 보내는 모습",
+        title: "노션 설정은 따로 한 단추", text: "‘노션 설정’ 단추에서 노션 연결과 보낼 페이지를 정합니다. 연결한 뒤에는 인용 노트 › 내보내기 › ‘노션 Folane 문헌에 보내기’로 자료마다 한 줄씩 쌓입니다. 다시 보내면 새로 칠한 문장만 더합니다.", next: "완료" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];
@@ -170,6 +188,7 @@ export class Guide {
       el("div.guide-step", { text: `${k + 1} / ${guide.steps.length}` }),
       el("strong", { text: step.title }),
       el("p", { text: step.text }),
+      step.gif ? el("img.guide-gif", { src: step.gif, alt: step.gifAlt ?? "", width: 840, height: 520, decoding: "async", onload: () => this.place() }) : null,
       actions);
     this.place();
     // 대상이 움직이거나(막대·창) 나중에 뜨면 따라간다
@@ -183,7 +202,7 @@ export class Guide {
     const t = guide.steps[k].target(this.reader);
     const r = t?.isConnected ? t.getBoundingClientRect() : null;
     const vw = window.innerWidth, vh = window.innerHeight;
-    const bw = Math.min(340, vw - 24);
+    const bw = Math.min(guide.steps[k].gif ? 400 : 340, vw - 24);
     bubble.style.width = `${bw}px`;
     if (!r || !r.width) {
       ring.classList.add("gone");
@@ -194,10 +213,21 @@ export class Guide {
     ring.classList.remove("gone");
     const pad = 6;
     // 화면 전체를 덮는 큰 대상(문서 칸)은 테두리를 안쪽으로 둔다
-    const big = r.width > vw * 0.6 && r.height > vh * 0.4;
+    // 세로로 긴 좁은 대상(쪽 목록)은 위아래가 아니라 옆에, 자리가 없으면 화면 아래에 둔다(가리지 않게)
+    const tall = r.height > vh * 0.4 && r.width < Math.min(vw * 0.9, Math.max(vw * 0.45, 320));
+    const big = !tall && r.width > vw * 0.6 && r.height > vh * 0.4;
     const inset = big ? 10 : -pad;
     Object.assign(ring.style, { left: `${r.left + inset}px`, top: `${r.top + inset}px`, width: `${r.width - inset * 2}px`, height: `${r.height - inset * 2}px` });
     const bh = bubble.offsetHeight;
+    if (tall && (vw - r.right - 14 >= bw + 12 || r.left - 14 >= bw + 12)) {
+      const right = vw - r.right - 14 >= bw + 12;
+      const left = right ? r.right + 14 : r.left - 14 - bw;
+      const top = Math.min(Math.max(12, r.top + 24), Math.max(12, vh - bh - 12));
+      Object.assign(bubble.style, { left: `${left}px`, top: `${top}px` });
+      return;
+    }
+    // 옆에 자리가 없으면(휴대폰) 화면 아래에 붙여 대상의 윗부분이 보이게
+    if (tall) { Object.assign(bubble.style, { left: `${(vw - bw) / 2}px`, top: `${Math.max(12, vh - bh - 12)}px` }); return; }
     const below = r.bottom + 14 + bh < vh || big;
     const top = big ? Math.min(vh - bh - 16, r.top + 24) : below ? r.bottom + 14 : Math.max(12, r.top - bh - 14);
     const left = Math.min(Math.max(12, r.left + r.width / 2 - bw / 2), vw - bw - 12);

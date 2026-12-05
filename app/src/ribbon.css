@@ -171,3 +171,22 @@ html.platform-android .penbar.in-ribbon { position: static; left: auto; right: a
 /* 내 색 더하기 ＋(1.38.5) */
 .rb-swatch.add-color { position: relative; background: radial-gradient(circle, var(--rb-bg, var(--surface)) 0 50%, transparent 53%), conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30); box-shadow: none; }
 .rb-swatch.add-color::after { content: "+"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 600; line-height: 1; color: var(--rb-copy); }
+
+/* 1.38.8(사용자 “찾기 공유 더보기 버튼도 지금 겹쳐있고 … 폴드 8 펼쳐쓸 때랑 안 펼쳤을 때”):
+   오른쪽 단추 칸은 늘 제 너비(max-content)를 차지하고, 모자라면 문서 이름 칸이 줄어든다. 탭은 남는 자리에서만 가운데로 */
+.toolbar.ribbon .rb-top { grid-template-columns: auto minmax(0, 1fr) auto minmax(max-content, 1fr); }
+.toolbar.ribbon .title { min-width: 0; overflow: hidden; }
+.toolbar.ribbon .title .name, .toolbar.ribbon .title .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 폴드 펼침·좁은 창(700~1059px): 오른쪽 단추는 아이콘만, AI는 동그란 단추 */
+@media (max-width: 1059px) {
+  .toolbar.ribbon .rb-quick .rb-label { display: none; }
+  .toolbar.ribbon .rb-quick .icon-btn.rb-btn { min-width: 40px; width: 40px; height: 40px; padding: 0; }
+  .toolbar.ribbon .ai-btn.ai-pill { width: 38px; height: 38px; padding: 0; margin-left: 4px; border-radius: 50%; justify-content: center; }
+  .toolbar.ribbon .ai-pill-text { display: none; }
+  .toolbar.ribbon > .rb-top { column-gap: 8px; }
+  .toolbar.ribbon .rb-tab { padding: 7px 12px; }
+}
+@media (max-width: 799px) and (min-width: 700px) {
+  .toolbar.ribbon .rb-tab { padding: 7px 9px; }
+  .toolbar.ribbon .title .sub { display: none; }
+}
