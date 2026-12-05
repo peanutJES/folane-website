@@ -74,12 +74,12 @@ const GUIDES = [
   {
     version: "1.38.3",
     title: "1.38에서 새로 생긴 것",
-    summary: "분류 탭 툴바에서 단추 빼기, 메모 칸 ▾, 인용 노트의 노션·옵시디언 보내기, 라이브러리의 Google Drive 칸을 짚어 봅니다. 30초쯤 걸립니다.",
+    summary: "분류 탭 툴바에서 단추 빼기, 메모 칸 ▾, 인용 노트·문헌 노트, 라이브러리의 Google Drive 칸을 짚어 봅니다. 30초쯤 걸립니다.",
     steps: [
       { target: (r) => r.ribbon?.tabsEl ?? r.toolbarEl, title: "분류 탭 툴바", text: "단추가 표시·삽입·AI·번역·보기·도구 다섯 분류로 나뉘어 있습니다. 분류를 누르면 아랫줄 단추가 바뀌고, 펜이나 형광펜을 고르면 아래에 색과 굵기 줄이 붙습니다.", next: "다음" },
       { target: (r) => r.ribbon?.toolsEl ?? r.toolbarEl, title: "안 쓰는 단추는 빼 두기", text: "단추를 오른쪽 클릭해 ‘툴바에서 빼기’를 누르면 그 단추가 빠집니다. 툴바 꾸미기 창에서는 분류마다 스위치로 켜고 끄고, 뺀 단추를 다시 넣습니다.", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() }, next: "다음" },
       { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); r.ribbon?.setTab("view"); }, target: (r) => document.querySelector(".rb-split-more") ?? r.moreButton, title: "메모 놓는 방식은 메모 칸 ▾에서", text: "따로 있던 ‘메모 놓는 곳’ 단추가 메모 칸 옆 ▾로 들어왔습니다. 메모를 메모 칸 위에서부터 차곡차곡 놓을지, 문서의 표시 옆에 맞춰 놓을지 여기서 고릅니다.", next: "다음" },
-      { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("citenote") ?? r.moreButton, title: "인용 노트에서 노션·옵시디언으로", text: "칠한 문장을 ‘(쪽) 인용문’으로 모으고, 맨 위 서지 줄은 DOI·파일 이름·KCI에서 찾아 채웁니다. 같은 창 아래 단추로 노션 페이지나 옵시디언 노트에 보냅니다.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("citenote") ?? r.moreButton, title: "인용 노트와 문헌 노트", text: "인용 노트는 칠한 문장을 ‘(쪽) 인용문’으로 모으고, 맨 위 서지 줄은 DOI·파일 이름·KCI에서 찾아 채웁니다. 창 아래 ‘내보내기’로 파일이나 노션에 보냅니다. 옵시디언 문헌 노트는 옆의 ‘문헌 노트’ 단추로 만듭니다.", next: "다음" },
       { target: (r) => r.ribbon?.node("library") ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 창 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "완료" },
     ],
   },
@@ -147,7 +147,7 @@ export class Guide {
   finish() {
     const r = this.reader;
     this.stop();
-    r.toast("다 해 봤습니다. 다시 보려면 ⋯ 메뉴의 ‘새 기능 따라 하기’를 누릅니다.", 4200);
+    r.toast("다 해 봤습니다. 다시 보려면 ⋯ › 도움말 › ‘새 기능 따라 하기’를 누릅니다.", 4200);
   }
 
   show() {

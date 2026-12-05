@@ -25,7 +25,7 @@ import { openCiteNote } from "./citenote-ui.js";
 import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
-import { Ribbon, ribbonMode, aiStar } from "./ribbon.js";
+import { Ribbon, ribbonMode, aiStar, ribbonCatalog, ribbonHidden, setRibbonHidden } from "./ribbon.js";
 import { Guide } from "./guide.js";
 import { readableText } from "./lib/readable.js";
 import { brandIcon, brandIcons } from "./lib/ai.js";
@@ -261,7 +261,8 @@ export class Reader {
     this.titleSub = el("div.sub");
     // 툴바(1.15): 사용자가 단추를 숨기고 자리를 옮긴다(toolbarlayout.js). 사이드바·문서 이름·⋯은 늘 같은 자리
     const sep = () => el("div.sep");
-    this.moreButton = iconButton("more", "더 보기 (녹음·도구·보기·툴바 꾸미기·열기·사용 방법)", () => window.yeobaek.moreMenu());
+    // 1.38.7: 툴바에서 뺀 단추를 ⋯ 맨 위 ‘툴바에 다시 넣기’로 보여 준다(맥과 같다)
+    this.moreButton = iconButton("more", "더 보기 · 최근 파일·연결 설정·툴바 꾸미기·도움말", () => window.yeobaek.moreMenu({ hidden: this.hiddenRibbon(), ribbon: !!this.ribbon }));
     // 빈 칸(spacer)은 이제 찾기 칸 뒤에 둔다(applyLayout). 문서 이름 뒤에 두면 도구가 모두 오른쪽 구석으로 몰렸다(1.21.2)
     this.toolbarLead = [this.sidebarButton, el("div.title", {}, this.titleName, this.titleSub)];
     this.toolbarSpacer = el("div.spacer");
@@ -296,9 +297,9 @@ export class Reader {
       { id: "dictate", label: "말로 메모 쓰기 (받아쓰기)", icon: "dictate", node: this.dictateButton },
       { id: "ai", label: "인공지능에 물어보기", icon: "chatSparkle", node: this.aiButton },
       // 옵시디언으로 보내기(1.26.1, 사용자 요청 “도구 창에도 있어야”): 맥·윈도우만(휴대폰은 볼트에 못 쓴다)
-      ...(window.yeobaek.obsidian ? [{ id: "obsidian", label: "옵시디언으로 보내기", icon: "obsidian", node: iconButton("obsidian", "옵시디언으로 보내기 · 표시·메모를 연구 노트로 모으기 (Ctrl+Shift+O)", () => openObsidianSheet(this)) }] : []),
+      ...(window.yeobaek.obsidian ? [{ id: "obsidian", label: "문헌 노트", icon: "obsidian", node: iconButton("obsidian", "옵시디언 문헌 노트 · 표시·메모·AI 설명을 옵시디언 노트 하나로 모읍니다 (Ctrl+Shift+O)", () => openObsidianSheet(this)) }] : []),
       // 인용 노트(1.36.3): 칠한 문장을 ‘(쪽) 인용문’으로 모아 복사·저장·노션으로
-      { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 (쪽) 인용문으로 모아 노션·워드·한글로", () => openCiteNote(this)) },
+      { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 쪽 번호와 함께 모아 복사·파일·노션으로", () => openCiteNote(this)) },
       // 1.38.3: 따로 있던 ‘노션’ 단추는 인용 노트와 같은 창을 열어 하나로 합쳤다(지인 “중복 기능 같아서, 기능을 내세우고 연결은 뒤로”).
       // 노션으로 보내기는 인용 노트 창 안, 연결은 메뉴 ‘노션 설정…’과 그 창의 ‘노션 설정 열기’에서
       { id: "folder", label: "라이브러리 폴더 연결", icon: "folder", node: this.folderLink.button },
@@ -1516,8 +1517,8 @@ export class Reader {
   selectionInfo({ fast = false } = {}) {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-    const text = cleanText(sel.toString());
-    if (!text) return null;
+    const raw = sel.toString();
+    if (!cleanText(raw)) return null;
     const range = sel.getRangeAt(0);
     if (!this.container.contains(range.commonAncestorContainer)) return null;
     const rects = glyphRects(range);
@@ -1538,7 +1539,10 @@ export class Reader {
       return { page, rects: fast ? merged : this.trimToInk(page, merged) };
     }).filter((p) => p.rects.length);
     if (!parts.length) return null;
-    const kept = drop.size ? cleanText(this.rangeTextWithout(range, drop)) : text;
+    // 줄바꿈 자리: 낱말 가운데서 바뀐 한글 줄은 붙이고 나머지는 띄운다(1.38.7, citenote.js joinLines)
+    const join = (t) => cleanText(globalThis.FolaneCiteNote?.joinLines ? globalThis.FolaneCiteNote.joinLines(t, this.pageTextNow(parts[0].page)) : t);
+    const text = join(raw);
+    const kept = drop.size ? join(this.rangeTextWithout(range, drop)) : text;
     return { text: kept || text, parts };
   }
 
@@ -2540,12 +2544,21 @@ export class Reader {
   }
 
   /** 툴바 스피커 단추의 메뉴(1.18) */
+  /** 툴바에서 뺀 분류 탭 단추 [{ id, label }](이 화면에 실제로 있는 것만) */
+  hiddenRibbon() {
+    if (!this.ribbon) return [];
+    const names = new Map(ribbonCatalog(this).flatMap((t) => t.items.map((it) => [it.id, it.label])));
+    return ribbonHidden().filter((id) => names.has(id)).map((id) => ({ id, label: names.get(id) }));
+  }
+
   speakMenu(event) {
     const i = this.viewer.currentPageNumber ?? 1;
     popMenu(event, [
       { label: `이 쪽(${i}쪽) 읽기`, run: () => this.speakPage() },
       { label: `${i}쪽부터 끝까지 읽기`, run: () => this.speakDocument() },
       { label: "읽을 범위 고르기…", run: () => this.openSpeakRange() },
+      // 1.38.7: ⋯ › 도구에만 있던 것을 소리로 읽기 메뉴로(⋯에서 툴바와 겹치는 묶음을 뺐다)
+      ...(window.yeobaek.ai?.speechSettings ? [{ label: "읽은 소리를 파일로 저장…", run: () => this.saveSpeech() }] : []),
       { sep: true },
       { label: `${voice.speakFollow() ? "✓ " : ""}읽는 곳 따라가기(문서에 칠하기)`, run: () => { voice.setSpeakFollow(!voice.speakFollow()); this.toast(voice.speakFollow() ? "읽는 문장을 문서에 칠하며 따라갑니다" : "문서에 칠하지 않고 소리만 읽습니다"); } },
     ]);
@@ -4081,6 +4094,8 @@ export class Reader {
     });
     y.on("ui:voice-note", (dictate) => this.voiceNoteHere(dictate));
     y.on("ui:toolbar-customize", () => openCustomize(this));
+    y.on("ui:ribbon-show", (id) => { setRibbonHidden(ribbonHidden().filter((x) => x !== id)); this.ribbon?.renderTools(); });
+    y.on("ui:obsidian-settings", () => openObsidianSheet(this, { settingsOnly: true }));
     y.on("ui:guide", () => this.guide.start());
     y.on("ui:rail-align", () => {
       this.rail.setPacked(!this.rail.packed);

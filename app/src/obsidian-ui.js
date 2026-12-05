@@ -52,8 +52,12 @@ export async function metaOf(reader) {
   const usefulTitle = title && !/^(untitled|microsoft word|제목 없음)/i.test(title) && !/\.(docx?|pdf|hwpx?)$/i.test(title) ? title : "";
   // 파일 이름을 APA 꼴로 저장해 둔 경우(1.38.2): 저자·연도·제목·학술지를 거기서 읽는다
   const fm = globalThis.FolaneCiteNote?.fileNameMeta?.(reader.doc.name) || null;
+  // 문서 정보·파일 이름에 제목이 없으면 첫 쪽 맨 위 제목·저자 줄(1.38.7, 사용자 “서지를 못 찾으면 파일 이름이 밑줄째 들어감”)
+  let fp = null;
+  if (!usefulTitle && !fm?.title) { try { fp = globalThis.FolaneCiteNote?.firstPageMeta?.(await reader.readablePageText(0)) || null; } catch { /* 없음 */ } }
+  const tidy = globalThis.FolaneCiteNote?.tidyName?.(reader.doc.name) || reader.doc.name.replace(/\.pdf$/i, "");
   return {
-    title: usefulTitle || fm?.title || reader.doc.name.replace(/\.pdf$/i, ""), authors: fm?.authors?.length ? fm.authors : authors, year: fm?.year || null, doi,
+    title: usefulTitle || fm?.title || fp?.title || tidy, titleFrom: usefulTitle ? "pdf" : fm?.title ? "fileName" : fp?.title ? "firstPage" : "fileName", authors: fm?.authors?.length ? fm.authors : authors.length ? authors : (fp?.authors || []), year: fm?.year || null, doi,
     journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null,
     path: reader.doc.path, name: reader.doc.name, pageCount: reader.pdf.numPages, docId: await docIdOf(reader),
   };
@@ -217,7 +221,7 @@ function introBox(installed, openFirst) {
     el("div.ob-intro-body", {},
       el("p", { text: "옵시디언(Obsidian)은 내 컴퓨터 폴더에 마크다운 노트를 쌓아 두는 무료 노트 앱입니다. 노트끼리 [[노트 이름]]으로 이어 쓰면 생각이 그물처럼 연결돼서, 논문을 많이 읽는 사람들이 연구 노트장으로 씁니다. 조테로(Zotero) 사용자들은 플러그인으로 ‘논문 하이라이트 → 옵시디언 노트’를 만들어 쓰는데, Folane은 그 일을 단추 하나로 합니다. 옵시디언 유료 동기화(Sync)는 필요 없습니다. 다른 기기에서도 보려면 볼트를 구글 드라이브 같은 동기화 폴더에 두면 됩니다." }),
       // 2026-12-05 사용자 “옵시디언처럼 어려운 것도 GIF로”(scripts/guide-gif/obsidian-send.html)
-      el("figure.ob-guide", {}, el("img", { src: "assets/obsidian-send.gif", alt: "PDF를 칠한 뒤 도구의 옵시디언을 눌러 볼트를 고르고 보내면 옵시디언에 문헌 노트가 생기는 안내 그림" })),
+      el("figure.ob-guide", {}, el("img", { src: "assets/obsidian-send.gif", alt: "PDF를 칠한 뒤 도구의 문헌 노트를 눌러 볼트를 고르고 보내면 옵시디언에 문헌 노트가 생기는 안내 그림" })),
       el("div.ob-steps", {},
         step("1", "Folane에서 읽기", "PDF에 형광펜·밑줄·메모를 남기고 모르는 말은 AI에 묻습니다"),
         arrow(),
@@ -233,8 +237,8 @@ function introBox(installed, openFirst) {
   return box;
 }
 
-/** 보내기 창 */
-export async function openObsidianSheet(reader) {
+/** 보내기 창. settingsOnly면 보내기·미리 보기 없이 설정만(1.38.7, 사용자 “설정 열기가 단독으로 있었어야”) */
+export async function openObsidianSheet(reader, { settingsOnly = false } = {}) {
   if (!reader.pdf || !api()) return;
   let s = await api().state();
   let busy = false;
@@ -294,6 +298,7 @@ export async function openObsidianSheet(reader) {
   async function refresh() {
     const my = ++seq;
     const ok = !!s.settings.vault;
+    if (settingsOnly) { status.textContent = ok ? "" : (s.installed ? "보낼 볼트를 고르십시오." : "이 컴퓨터에서 옵시디언 볼트를 찾지 못했습니다. ‘다른 폴더 고르기…’로 볼트 폴더를 고르십시오."); return; }
     send.disabled = sendOpen.disabled = !ok || busy;
     overlay.classList.toggle("novault", !ok);
     if (!ok) {
@@ -331,10 +336,11 @@ export async function openObsidianSheet(reader) {
   sendOpen.addEventListener("click", () => go(true));
 
   const overlay = el("div.sig-overlay.ob-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },
-    el("div.sig-dialog.tr-dialog.flyout.ob-dialog", { role: "dialog", "aria-label": "옵시디언으로 보내기" },
-      el("div.ob-head", {}, gem(), el("div", {}, el("h3", { text: "옵시디언으로 보내기" }),
-        el("p.sig-lead", { text: "이 PDF의 형광펜·메모·AI 설명을 문헌 노트 하나로 모읍니다. 표시마다 Folane의 그 쪽으로 돌아오는 링크가 붙고, 다시 보내도 노트에 직접 쓴 글은 그대로입니다." }))),
-      introBox(s.installed && s.vaults.length > 0, (() => { try { return localStorage.getItem("folane.obIntroSeen") !== "1"; } catch { return true; } })() || !s.vaults.length),
+    el(`div.sig-dialog.tr-dialog.flyout.ob-dialog${settingsOnly ? ".ob-settings" : ""}`, { role: "dialog", "aria-label": settingsOnly ? "옵시디언 설정" : "옵시디언 문헌 노트" },
+      el("div.ob-head", {}, gem(), el("div", {}, el("h3", { text: settingsOnly ? "옵시디언 설정" : "옵시디언 문헌 노트" }),
+        el("p.sig-lead", { text: settingsOnly ? "문헌 노트를 남길 볼트·폴더와 남길 것을 정합니다. 모든 문서에 같이 적용됩니다."
+          : "이 PDF의 형광펜·메모·AI 설명을 문헌 노트 하나로 모읍니다. 표시마다 Folane의 그 쪽으로 돌아오는 링크가 붙고, 다시 보내도 노트에 직접 쓴 글은 그대로입니다." }))),
+      introBox(s.installed && s.vaults.length > 0, !settingsOnly && ((() => { try { return localStorage.getItem("folane.obIntroSeen") !== "1"; } catch { return true; } })() || !s.vaults.length)),
       el("div.ob-body", {},
         el("div.ob-form", {},
           el("label.ob-field", {}, el("span", { text: "볼트" }), vaultSel),
@@ -349,11 +355,12 @@ export async function openObsidianSheet(reader) {
           check("auto", "보낸 문서는 저장할 때마다 고치기", "한 번 보낸 문서는 Folane에서 저장하면 노트도 따라 바뀝니다"),
           check("daily", "오늘 연구 일지에 남기기", "일간 노트의 ‘읽은 문헌’ 아래에 한 줄(같은 날은 한 줄로 고칩니다)"),
           check("base", "서재 표 만들기", "‘Folane 서재.base’에 읽은 문헌을 표로 모읍니다(옵시디언 Bases)")),
-        el("div.ob-side", {}, el("div.ob-side-top", {}, where, modeSeg), preview)),
+        settingsOnly ? null : el("div.ob-side", {}, el("div.ob-side-top", {}, where, modeSeg), preview)),
       status,
-      el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), sendOpen, send)));
+      settingsOnly ? el("div.sig-row.end", {}, el("button.btn.primary", { type: "button", text: "완료", onclick: close }))
+        : el("div.sig-row.end", {}, el("button.btn", { type: "button", text: "닫기", onclick: close }), sendOpen, send)));
   reader.root.append(overlay);
   refresh();
-  send.focus();
+  (settingsOnly ? vaultSel : send).focus();
 }
 

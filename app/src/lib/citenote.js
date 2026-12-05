@@ -49,7 +49,7 @@
     else if (names.length > 1) who = `${names.slice(0, -1).join(", ")}, & ${names[names.length - 1]}`;
     // 연도를 끝내 못 찾으면 ‘(n.d.)’(no date, 연도 없음)를 넣지 않고 비운다(1.38.2, 사용자 “n.d 표시 안 뜨게”)
     const year = meta.year ? `(${meta.year}).` : null;
-    const title = clean(meta.title || meta.name || "");
+    const title = clean(meta.title || tidyName(meta.name) || "");
     const parts = [who ? `${who.replace(/\.$/, "")}.` : null, year, title ? `${title.replace(/[.。]$/, "")}.` : null];
     if (meta.journal) {
       let src = clean(meta.journal);
@@ -109,7 +109,7 @@
     }
     const names = ((meta && meta.authors) || []).map(apaAuthor).filter(Boolean);
     const paper = {
-      title: clean((meta && (meta.title || meta.name)) || "").replace(/\.pdf$/i, ""), authors: names.join(", "),
+      title: clean((meta && (meta.title || tidyName(meta.name))) || ""), authors: names.join(", "),
       year: meta && meta.year ? String(meta.year) : "", journal: clean(meta && meta.journal), doi: meta && meta.doi ? String(meta.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, "") : "",
       link: meta && (meta.docId || meta.path) ? folaneLink(meta, null, null) : null,
     };
@@ -123,7 +123,71 @@
 
   /** 줄 끝 하이픈으로 나뉜 낱말을 잇는다(‘unprece- dented’ → ‘unprecedented’) */
   function joinBreaks(s) {
-    return String(s).replace(/(\p{Ll})[-\u00AD]\s+(\p{Ll})/gu, "$1$2");
+    return fixSpacedParticles(String(s).replace(/(\p{Ll})[-\u00AD]\s+(\p{Ll})/gu, "$1$2"));
+  }
+
+  // \uD55C\uAE00 \uC904\uBC14\uAFC8(1.38.7, \uC0AC\uC6A9\uC790 \u201C\uBBF8\uB798\uC640 \uC758 \uD611\uC0C1\u201D). \uD55C\uAE00 \uBB38\uC11C\uB294 \uB0B1\uB9D0 \uAC00\uC6B4\uB370\uC11C\uB3C4 \uC904\uC744 \uBC14\uAFB8\uB294\uB370,
+  // PDF\uC5D0\uB294 \uC904 \uB05D\uC774 \uB744\uC5B4\uC4F0\uAE30\uC600\uB294\uC9C0 \uB0B1\uB9D0 \uAC00\uC6B4\uB370\uC600\uB294\uC9C0 \uD45C\uC2DC\uAC00 \uC5C6\uB2E4(pdf.js\u00B7PDFKit \uBAA8\uB450 \uC904 \uB05D \uBE48\uCE78 \uC5C6\uC74C, \uC624\uB978\uCABD \uB05D\uB3C4 \uAC19\uC74C).
+  // \uADF8\uB798\uC11C \uB2E4\uC74C \uC904\uC774 \uC870\uC0AC\uB85C \uC2DC\uC791\uD558\uAC70\uB098, \uBD99\uC778 \uAF34\uC774 \uAC19\uC740 \uCABD\uC758 \uB2E4\uB978 \uACF3\uC5D0 \uB098\uC62C \uB54C\uB9CC \uBD99\uC774\uACE0 \uB098\uBA38\uC9C0\uB294 \uB744\uC6B4\uB2E4.
+  const PARTICLE = "\uC758|\uC744|\uB97C|\uC740|\uB294|\uC5D0\uC11C|\uC5D0\uAC8C|\uC5D0\uB294|\uC5D0\uB3C4|\uC5D0|\uC640|\uACFC|\uC73C\uB85C\uC11C|\uC73C\uB85C\uC368|\uC73C\uB85C|\uB85C\uC11C|\uB85C\uC368|\uB85C|\uAE4C\uC9C0|\uBD80\uD130|\uCC98\uB7FC|\uBCF4\uB2E4|\uC774\uB2E4|\uC774\uBA70|\uC774\uACE0|\uC774\uB77C\uB294|\uB77C\uB294";
+  const PARTICLE_START = new RegExp(`^(?:${PARTICLE})(?=$|[\\s.,\u00B7\u2026)\\]\u2019\u201D'"!?:;])`);
+  const SPACED = /([\uAC00-\uD7A3]) ((?:\uC758|\uC744|\uB97C|\uC740|\uB294|\uC5D0\uC11C|\uC5D0\uAC8C|\uC5D0|\uC640|\uACFC|\uC73C\uB85C|\uB85C|\uAE4C\uC9C0|\uBD80\uD130)(?=$|[\s.,\u00B7\u2026)\]\u2019\u201D'"!?:;]))/g;
+  /** \uC774\uBBF8 \uB744\uC5B4 \uC800\uC7A5\uB41C \uAE00: \uD640\uB85C \uB5A8\uC5B4\uC9C4 \uC870\uC0AC(\u2018\uBBF8\uB798\uC640 \uC758\u2019)\uB9CC \uC55E\uB9D0\uC5D0 \uBD99\uC778\uB2E4 */
+  function fixSpacedParticles(s) {
+    return String(s).replace(SPACED, "$1$2");
+  }
+  // 줄 앞말이 이 글자로 끝나면 낱말이 끝났다고 본다(조사·어미·관형형). 한 글자짜리 앞말은 낱말 조각으로 본다(‘비|롯한’, ‘지|속적’).
+  // cn.pdf 1~4쪽 한글 줄바꿈 89곳을 손으로 맞춰 보고 정함(1.38.7): 예전 규칙은 근거가 없으면 띄워 ‘비 롯한’·‘캐 스팅’이 남았다.
+  // 다른 논문 세 편(줄바꿈 240여 곳)으로 다시 맞춰 보고 더함: ‘AI가|필요한’(영문·숫자 뒤 한 글자는 조사), ‘수|있게’, ‘촬영|및’
+  const WORD_END = /[를을은는이가에의와과도만로서고며면다지게한된인할될던운적들러자기여듯나진터른긴]$/;
+  function koreanGlue(a, b, cur, page, before) {
+    if (PARTICLE_START.test(cur) || /^다(?=[.,!?)\]’”"'])/.test(cur)) return "";
+    if (page && (a + b).length >= 3 && page.includes(a + b)) return "";
+    if (/^(?:있|없)/.test(b) || /^(?:및|또는|등)(?=\s|$)/.test(cur)) return " ";
+    if (before && /[0-9A-Za-z%)\]’”"']$/.test(before)) return " ";
+    // ‘그|서비스’는 띄우고 ‘그|러나’·‘그|리고’·‘그|것’은 붙인다
+    if (a === "그") return /^(?:러|리|런|래|렇|럼|것|대|동|룹|림|녀|들|때|간|날|만|외|밖|뒤|곳|쪽|분|저|중)/.test(b) ? "" : " ";
+    if (a.length === 1) return /^[될할등]$/.test(a) ? " " : "";
+    return WORD_END.test(a) ? " " : "";
+  }
+  /** \uACE0\uB978 \uAE00(\uC904\uBC14\uAFC8 \n \uD3EC\uD568)\uC744 \uD55C \uC904\uB85C. pageText: \uAC19\uC740 \uCABD \uAE00(\uBD99\uC778 \uAF34\uC774 \uB2E4\uB978 \uACF3\uC5D0 \uC788\uB294\uC9C0 \uBCF4\uB294 \uB370\uB9CC \uC4F4\uB2E4) */
+  function joinLines(raw, pageText) {
+    const lines = String(raw || "").replace(/\r/g, "").split(/[ \t]*\n[ \t]*/);
+    const page = pageText ? String(pageText).replace(/[ \t]*\n[ \t]*/g, "\n") : "";
+    let out = "";
+    for (const ln of lines) {
+      const cur = ln.replace(/\s+/g, " ").trim();
+      if (!cur) continue;
+      if (!out) { out = cur; continue; }
+      const a = /([\uAC00-\uD7A3]+)$/.exec(out)?.[1], b = /^([\uAC00-\uD7A3]+)/.exec(cur)?.[1];
+      let glue = " ";
+      if (/\p{Ll}[-\u00AD]$/u.test(out) && /^\p{Ll}/u.test(cur)) { out = out.slice(0, -1); glue = ""; }
+      else if (a && b) glue = koreanGlue(a, b, cur, page, out.slice(0, out.length - a.length));
+      out += glue + cur;
+    }
+    return out;
+  }
+
+  /**
+   * \uC11C\uC9C0\uB97C \uB05D\uB0B4 \uBABB \uCC3E\uC558\uC744 \uB54C 1\uCABD \uAE00\uC5D0\uC11C \uC81C\uBAA9\u00B7\uC800\uC790\uB97C \uC77D\uB294\uB2E4(1.38.7, \uC0AC\uC6A9\uC790 \u201C\uD30C\uC77C \uC774\uB984\uC774 \uC11C\uC9C0 \uC904\uC5D0 \uB4E4\uC5B4\uAC04\uB2E4\u201D).
+   * \uCCAB \uC904 = \uC81C\uBAA9, \uB2E4\uC74C \uC904\uC774 \uC774\uB984\uCC98\uB7FC \uC0DD\uACBC\uC73C\uBA74 \uC800\uC790. \uD559\uC220\uC9C0 \uBA38\uB9AC\uAE00\u00B7\uC8FC\uC18C\uCC98\uB7FC \uBCF4\uC774\uBA74 \uAC74\uB108\uB6F4\uB2E4. \uBABB \uCC3E\uC73C\uBA74 null
+   */
+  function firstPageMeta(text) {
+    const lines = String(text || "").split(/\n/).map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 8);
+    const junk = /https?:|www\.|doi|issn|vol\.|pp\.|\u00A9|copyright|^\d+$|^\d+\s*[/|]\s*\d+$|\uD559\uD68C|\uD559\uC220\uC9C0|\uB17C\uBB38\uC9D1|\uC800\uB110|journal/i;
+    const i = lines.findIndex((l) => !junk.test(l) && [...l].length >= 6 && [...l].length <= 120 && /[\p{L}]/u.test(l) && !/[.\u3002]$/.test(l));
+    if (i < 0) return null;
+    const title = lines[i];
+    const next = lines[i + 1] || "";
+    const kor = /^[\uAC00-\uD7A3]{2,4}(\s*[,\u00B7]\s*[\uAC00-\uD7A3]{2,4}){0,5}$/.test(next);
+    const lat = /^\p{Lu}[\p{L}'\u2019-]+(\s+\p{Lu}\.?)*(\s+\p{Lu}[\p{L}'\u2019-]+)+(\s*(,|and|&)\s*\p{Lu}[\p{L}'\u2019.-]+(\s+\p{Lu}[\p{L}'\u2019.-]+)+)*$/u.test(next);
+    const authors = kor ? next.split(/\s*[,\u00B7]\s*/) : lat ? next.split(/\s*(?:,|\band\b|&)\s*/).filter(Boolean) : [];
+    return { title, authors };
+  }
+
+  /** \uD30C\uC77C \uC774\uB984\uC744 \uC11C\uC9C0 \uC904\uC5D0 \uC4F8 \uB54C: \uD655\uC7A5\uC790\u00B7\uBC11\uC904\uC744 \uAC77\uB294\uB2E4 */
+  function tidyName(name) {
+    return String(name || "").replace(/\.pdf$/i, "").replace(/[_]+/g, " ").replace(/\s+/g, " ").trim();
   }
 
   /**
@@ -272,7 +336,7 @@
     return p;
   }
 
-  const api = { build, apaCitation, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
+  const api = { build, apaCitation, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, joinLines, fixSpacedParticles, firstPageMeta, tidyName, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
   root.FolaneCiteNote = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
