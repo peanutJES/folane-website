@@ -41,11 +41,11 @@ async function put(key, value) {
 const mem = new Map(); // IndexedDB를 못 쓰는 곳(시험 창 등)에서 이번만
 
 /** 쪽 번호·제목(+원하면 본문). bytes가 없으면 null */
-async function readPdf(path, body, signal) {
-  const r = await lib().readFile(path);
-  if (!r?.ok) return null;
+async function readPdf(path, body, signal, given = null) {
+  let data = given;
+  if (!data) { const r = await lib().readFile(path); if (!r?.ok) return null; data = r.value; }
   if (signal?.aborted) throw new DOMException("멈춤", "AbortError");
-  const task = pdfjsLib.getDocument({ data: r.value, ...PDF_RESOURCES });
+  const task = pdfjsLib.getDocument({ data, ...PDF_RESOURCES });
   try {
     const pdf = await task.promise;
     const labels = (await pdf.getPageLabels().catch(() => null)) || null;
@@ -88,10 +88,18 @@ export async function indexDocs(files, opts = {}) {
     const fresh = !!e && !e.error && e.size === f.size && e.modified === f.modified;
     if (!fresh || (opts.body && !Array.isArray(e.text))) {
       try {
-        const m = fresh ? { ok: true, value: { marks: e.rawMarks } } : await lib().marksOf(f.path);
+        // 1.38.1(agy 검수 “PDF를 두 번 읽는다”): 표시와 파일 바이트를 한 번에 받아 쪽 번호·본문도 그 바이트로 읽는다.
+        // 안드로이드는 파일을 base64로 넘기므로 두 번 읽으면 큰 PDF에서 느렸다
+        let m, bytes = null;
+        if (fresh) m = { ok: true, value: { marks: e.rawMarks } };
+        else if (lib().indexFile) {
+          const r = await lib().indexFile(f.path);
+          m = r?.ok ? { ok: true, value: { marks: r.value.marks } } : r;
+          bytes = r?.ok ? r.value.bytes : null;
+        } else m = await lib().marksOf(f.path);
         // 쪽 번호·본문을 못 읽어도(글자 층 없음·손상) 칠한 문장은 남긴다
         let info = null;
-        try { info = await readPdf(f.path, !!opts.body, opts.signal); } catch (err) { if (err?.name === "AbortError") throw err; console.warn("projectindex", f.name, err); globalThis.__projectIndexError = String(err?.message || err); }
+        try { info = await readPdf(f.path, !!opts.body, opts.signal, bytes); } catch (err) { if (err?.name === "AbortError") throw err; console.warn("projectindex", f.name, err); globalThis.__projectIndexError = String(err?.message || err); }
         const raw = m?.ok ? m.value.marks : [];
         const prev = fresh ? e : null;
         e = {
