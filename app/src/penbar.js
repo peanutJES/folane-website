@@ -2,6 +2,7 @@
 // 펜을 고르면 문서 위쪽에 펜 막대(색 + 굵기)가 뜬다. 맥판 PenBar.swift와 같은 구성.
 import { el, iconEl, store, save } from "./lib/util.js";
 import { COLORS, PEN, colorByKey, inkColor, css } from "./lib/colors.js";
+import { addColorButton, customColorMenu } from "./colorpick.js";
 
 /** 단계 단추 줄. onPick(굵기) */
 export function widthButtons(current, rgb, onPick) {
@@ -56,8 +57,9 @@ export class PenBar {
     if (!show) return;
     if (minimized() && !this.node.classList.contains("in-ribbon")) return foldedBar(this, el("span.swatch.on", { style: { background: css(inkColor(colorByKey(r.colorKey))) } }), "색·굵기 막대");
     this.node.classList.remove("folded");
-    const colors = COLORS.map((c) => el(`button.swatch-btn`, { type: "button", title: `${c.name} 펜`, "aria-label": `${c.name} 펜`, onclick: () => r.setColorKey(c.key) },
-      el(`span.swatch${c.key === r.colorKey ? ".on" : ""}`, { style: { background: css(inkColor(c)) } })));
+    const colors = COLORS.map((c) => customColorMenu(el(`button.swatch-btn`, { type: "button", title: `${c.name} 펜`, "aria-label": `${c.name} 펜`, onclick: () => r.setColorKey(c.key) },
+      el(`span.swatch${c.key === r.colorKey ? ".on" : ""}`, { style: { background: css(inkColor(c)) } })), c.key, () => r.setColorKey(r.colorKey)));
+    colors.push(addColorButton((key) => r.setColorKey(key)));
     this.node.replaceChildren(iconEl("pen"), ...colors, el("span.sep"), widthControl(r), collapseBtn(this));
   }
 }

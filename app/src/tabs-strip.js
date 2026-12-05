@@ -3,8 +3,26 @@ const strip = document.getElementById("strip");
 let state = { tabs: [], active: null };
 let drag = null;
 
+// 1.38.5(사용자 지인 “라이브러리 창을 닫으면 논문 창에서 못 돌아감, 라이브러리 탭을 고정해 두면”): 탭 줄 맨 왼쪽에 늘 있는 라이브러리 탭
+const LIB_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" aria-hidden="true" viewBox="0 0 20 20"><path d="M2 3.5C2 2.67 2.67 2 3.5 2h1C5.33 2 6 2.67 6 3.5v12.98c0 .83-.67 1.5-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5zM3.5 3a.5.5 0 0 0-.5.5v12.98c0 .28.22.5.5.5h1a.5.5 0 0 0 .5-.5V3.5a.5.5 0 0 0-.5-.5zm3.5.5C7 2.67 7.67 2 8.5 2h1c.83 0 1.5.67 1.5 1.5v12.98c0 .83-.67 1.5-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5zM8.5 3a.5.5 0 0 0-.5.5v12.98c0 .28.22.5.5.5h1a.5.5 0 0 0 .5-.5V3.5a.5.5 0 0 0-.5-.5zm7.22 3.16a1.5 1.5 0 0 0-1.87-1.1l-.75.2A1.5 1.5 0 0 0 12.04 7l2 9.8c.18.84 1.02 1.36 1.84 1.15l.99-.25c.79-.2 1.27-1 1.1-1.78zM14.12 6a.5.5 0 0 1 .62.37L17 16.14a.5.5 0 0 1-.37.6l-.98.25a.5.5 0 0 1-.61-.39l-2-9.8a.5.5 0 0 1 .35-.58z"/></svg>';
+
+function libraryTab() {
+  const b = document.createElement("button");
+  b.className = "pin";
+  b.title = "라이브러리 열기 (Ctrl+Shift+L)";
+  b.setAttribute("aria-label", "라이브러리 열기");
+  b.innerHTML = LIB_ICON;
+  const t = document.createElement("span");
+  t.textContent = "라이브러리";
+  b.append(t);
+  b.addEventListener("click", () => window.tabs.library());
+  return b;
+}
+
 function render() {
-  strip.replaceChildren();
+  const sep = document.createElement("span");
+  sep.className = "sep";
+  strip.replaceChildren(libraryTab(), sep);
   for (const t of state.tabs) {
     const el = document.createElement("div");
     el.className = "tab" + (t.id === state.active ? " on" : "");

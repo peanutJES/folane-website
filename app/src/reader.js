@@ -24,6 +24,7 @@ import { openObsidianSheet, copyMarkForObsidian, watchSaves, OBSIDIAN_ICON } fro
 import { openCiteNote } from "./citenote-ui.js";
 import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
+import { addColorButton, customColorMenu } from "./colorpick.js";
 import { Ribbon, ribbonMode, aiStar } from "./ribbon.js";
 import { Guide } from "./guide.js";
 import { readableText } from "./lib/readable.js";
@@ -1930,9 +1931,10 @@ export class Reader {
         const box = el("span.swatches");
         for (const c of COLORS) {
           const title = isMark ? `${c.name} 색으로 바꾸기` : `${c.name} 하이라이트`;
-          box.append(el("button.swatch-btn", { type: "button", title, "aria-label": title, onclick: () => this.barColor(c.key) },
-            el(`span.swatch${current === c.key ? ".on" : ""}`, { style: { background: css(c.base) } })));
+          box.append(customColorMenu(el("button.swatch-btn", { type: "button", title, "aria-label": title, onclick: () => this.barColor(c.key) },
+            el(`span.swatch${current === c.key ? ".on" : ""}`, { style: { background: css(c.base) } })), c.key, () => this.hideBar()));
         }
+        box.append(addColorButton((key) => this.barColor(key)));
         if (m?.kind === "ink") box.append(el("span.sep"), widthButtons(m.width || PEN.standard, m.color, (w) => this.setWidth(m.id, w)));
         // 칠한 표시는 하이라이트·밑줄·취소선 가운데 다른 것으로 바꾼다(1.32.1, 사용자 “이 창에서 하이라이트로 바꿀지 밑줄로 바꿀지 선택”)
         if (m && ["highlight", "underline", "strike"].includes(m.kind)) {
@@ -1973,6 +1975,13 @@ export class Reader {
         if (this.brokenLayer === false) { navigator.clipboard.writeText(sel.text); return; }
         this.screenText(sel).then((t) => navigator.clipboard.writeText(t)).catch(() => navigator.clipboard.writeText(sel.text));
       }),
+      // 칠한 표시를 옵시디언 인용으로 복사. 1.38.5부터 막대 꾸미기에서 끌 수 있다(지인 “옵시디언 끄는 기능이 없대”)
+      obsidian: () => {
+        if (!isMark || !window.yeobaek.obsidian) return null;
+        const b = iconButton("copy", "옵시디언 인용 복사 (Folane으로 돌아오는 링크 포함)", () => { const id = this.bar.id; this.hideBar(); copyMarkForObsidian(this, id); });
+        const ic = b.querySelector("svg"); if (ic) ic.replaceWith(el("img.ob-gem", { src: OBSIDIAN_ICON, alt: "", width: 20, height: 20, draggable: "false" }));
+        return b;
+      },
     };
     // 툴바 꾸미기의 ‘고른 글 막대’ 순서대로, 끈 도구는 빼고(1.21)
     const layout = this.layout?.selbar ?? { order: Object.keys(make), hidden: [] };
@@ -1982,11 +1991,6 @@ export class Reader {
       if (Array.isArray(node)) bar.append(...node); else if (node) bar.append(node);
     }
     if (bar.lastElementChild?.classList.contains("sep")) bar.lastElementChild.remove();
-    if (isMark && window.yeobaek.obsidian) {
-      const b = iconButton("copy", "옵시디언 인용 복사 (Folane으로 돌아오는 링크 포함)", () => { const id = this.bar.id; this.hideBar(); copyMarkForObsidian(this, id); });
-      const ic = b.querySelector("svg"); if (ic) ic.replaceWith(el("img.ob-gem", { src: OBSIDIAN_ICON, alt: "", width: 20, height: 20, draggable: "false" }));
-      bar.append(b);
-    }
     if (isMark) bar.append(iconButton("trash", "지우기", () => this.remove(this.bar.id)));
     // 막대 끝의 꾸미기 단추: 이 막대 도구의 자리·보이기를 바로 고친다
     bar.append(iconButton("settings", "막대 꾸미기 (도구 자리 바꾸기·숨기기)", () => { this.hideBar(); openCustomize(this); }));
@@ -4104,10 +4108,10 @@ export class Reader {
   togglePalette() {
     if (this.paletteEl) { this.paletteEl.remove(); this.paletteEl = null; return; }
     const r = this.colorButton.getBoundingClientRect();
-    const swatches = el("div.row", {}, COLORS.map((c) => el(`button.big${c.key === this.colorKey ? ".on" : ""}`, {
+    const swatches = el("div.row", {}, COLORS.map((c) => customColorMenu(el(`button.big${c.key === this.colorKey ? ".on" : ""}`, {
       type: "button", title: c.name, "aria-label": c.name, style: { background: css(c.base) },
       onclick: () => { this.colorKey = c.key; saveSetting("color", c.key); this.refreshChrome(); this.togglePalette(); this.togglePalette(); },
-    })));
+    }), c.key, () => this.setColorKey(this.colorKey))), addColorButton((key) => this.setColorKey(key), { className: "big" }));
     const widths = widthControl(this);
     this.paletteEl = el("div.palette.flyout", { style: { left: `${Math.max(8, r.left - 110)}px`, top: `${r.bottom + 6}px`, position: "fixed" } },
       el("h4", { text: "색" }), swatches, el("h4", { text: "펜 굵기" }), widths,

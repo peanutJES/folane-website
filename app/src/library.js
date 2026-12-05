@@ -133,17 +133,17 @@ function requirePdfImport() {
       const note = el("p.drive-gate-status", { role: "status", text: message });
       const close = () => { dlg.close(); dlg.remove(); };
       const none = el("button.btn", { type: "button", text: "Drive에 PDF가 없습니다", onclick: () => { done(); close(); resolve(true); } });
-      const pick = el("button.btn.primary", { type: "button", text: "Drive에서 PDF 가져오기", onclick: async () => {
+      const pick = el("button.btn.primary", { type: "button", text: "Drive에서 불러오기", onclick: async () => {
         close();
         const r = await drive.pickFiles(driveState?.sub || driveState?.email);
         if (r?.ok) { done(); toast(`PDF ${r.value.count}개를 가져왔습니다. 동기화하면 이 브라우저로 받습니다.`); displayedFiles = ""; resolve(true); return; }
         show(r?.error ? `${r.error} 다시 고르거나, Drive에 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오.` : "PDF를 고르지 않았습니다.");
       } });
-      const dlg = el("dialog.drive-picker.drive-guide-dialog.drive-import-gate", { "aria-label": "Drive에 있던 PDF 가져오기" },
-        el("h2", { text: "Drive에 있던 PDF를 먼저 가져오십시오" }),
+      const dlg = el("dialog.drive-picker.drive-guide-dialog.drive-import-gate", { "aria-label": "Drive에 있던 PDF 불러오기" },
+        el("h2", { text: "Drive에 있던 PDF를 먼저 불러오십시오" }),
         el("p.drive-note", { text: "Google 정책상 Folane은 Drive 웹이나 다른 앱으로 올린 PDF를 바로 볼 수 없습니다. Google 창에서 한 번 골라 주어야 그 PDF가 이 브라우저와 맞춰집니다. 고르지 않은 PDF는 동기화해도 보이지 않습니다." }),
         el("figure.drive-pick-guide", {}, el("img", { src: "assets/drive-web-pdf.gif", alt: "Google 창에서 PDF를 차례로 눌러 고르고 ‘선택’을 누르면 Folane이 받는다는 안내 그림" })),
-        el("p.drive-note", { text: "한 번 가져온 PDF는 다시 고르지 않아도 되고, Folane에서 ‘PDF 넣기’로 넣은 PDF는 고를 필요가 없습니다. Drive에 아직 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오." }),
+        el("p.drive-note", { text: "한 번 불러온 PDF는 다시 고르지 않아도 되고, Folane에서 ‘PDF 불러오기’로 넣은 PDF는 고를 필요가 없습니다. Drive에 아직 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오." }),
         note,
         el("footer.drive-actions.end", {}, none, pick));
       dlg.addEventListener("cancel", (event) => event.preventDefault());
@@ -435,8 +435,8 @@ async function refreshDriveFiles(d, list) {
   }
   if (files.length) list.replaceChildren(...rows);
   else if (d.root && d.connected && drive.pickFiles) {
-    const pick = el("button.btn.primary", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 PDF 가져오기");
-    list.replaceChildren(el("div.drive-empty", {}, el("p.drive-note", { text: "Drive 웹이나 다른 앱으로 올린 PDF는 여기 바로 보이지 않습니다. ‘Drive에서 PDF 가져오기’로 한 번만 가져오면 됩니다." }), pick));
+    const pick = el("button.btn.primary", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 불러오기");
+    list.replaceChildren(el("div.drive-empty", {}, el("p.drive-note", { text: "Drive 웹이나 다른 앱으로 올린 PDF는 여기 바로 보이지 않습니다. ‘Drive에서 불러오기’로 한 번만 불러오면 됩니다." }), pick));
   } else list.replaceChildren(el("p.drive-note", { text: d.root ? "이 폴더에 PDF가 없습니다." : "기기 폴더를 고르면 여기에 PDF가 보입니다." }));
 }
 
@@ -470,16 +470,16 @@ function renderDrive() {
     // 1.36.3(사용자 지인 “매번 액세스 허용을 눌러야 하나?”·“설명이 어렵다”): 맞추는 중에도 가져오기·넣기를 누를 수 있고,
     // 무엇을 왜 한 번만 하는지 세 단계로 풀어 쓴다. Google은 고를 때마다 ‘허용’ 창을 띄우므로(drive.file 고르기 창은 prompt=consent 필수) 그 창은 없앨 수 없다
     drive.pickFiles && d.connected ? (() => {
-      const pick = el("button.btn.drive-connect", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 PDF 가져오기");
+      const pick = el("button.btn.drive-connect", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 불러오기");
       return el("div.drive-pick", {}, pick,
         el("ol.drive-steps", {},
           el("li", { text: "단추를 누르면 브라우저에 Google 창이 열립니다." }),
           el("li", { text: "가져올 논문 PDF를 모두 고릅니다. 여러 개를 한꺼번에 고를 수 있습니다." }),
           el("li", { text: "‘허용’을 누르면 끝입니다. 고른 PDF가 이 기기 폴더로 받아집니다." })),
-        el("p.drive-note", { text: `한 번 가져온 PDF는 다시 고르지 않아도 됩니다. 새로 올린 논문만 가져오면 됩니다.${d.picked ? ` 지금까지 ${d.picked}개를 가져왔습니다.` : ""}` }),
-        el("p.drive-note", { text: "Folane에서 ‘PDF 넣기’로 넣은 PDF는 이렇게 가져오지 않아도 다른 기기에 바로 보입니다. Google이 Folane에 Drive 전체가 아니라 내가 고른 파일만 열어 주기 때문에, Drive 웹이나 다른 앱으로 직접 올린 PDF만 이렇게 가져옵니다." }));
+        el("p.drive-note", { text: `한 번 불러온 PDF는 다시 고르지 않아도 됩니다. 새로 올린 논문만 불러오면 됩니다.${d.picked ? ` 지금까지 ${d.picked}개를 가져왔습니다.` : ""}` }),
+        el("p.drive-note", { text: "Folane에서 ‘PDF 불러오기’로 넣은 PDF는 이렇게 불러오지 않아도 다른 기기에 바로 보입니다. Google이 Folane에 Drive 전체가 아니라 내가 고른 파일만 열어 주기 때문에, Drive 웹이나 다른 앱으로 직접 올린 PDF만 이렇게 불러옵니다." }));
     })() : null,
-    d.root && drive.importFiles ? el("button.btn.drive-connect", { type: "button", text: "PDF 넣기…", onclick: importDriveFiles }) : null));
+    d.root && drive.importFiles ? el("button.btn.drive-connect", { type: "button", text: "PDF 불러오기…", onclick: importDriveFiles }) : null));
   slot.replaceChildren(...items);
   const list = document.querySelector(".drive-files");
   if (list && d?.available) refreshDriveFiles(d, list);
@@ -531,7 +531,7 @@ async function loadLocal() {
   const r = await lib.state();
   if (r.ok) state.local = r.value;
   if (state.place.kind === "local" && state.local?.root && !insideRoot(state.place.path)) state.place = { kind: "local", path: state.local.root };
-  if (state.place.kind === "recent" && state.local?.root && !loadLocal.started) state.place = { kind: "local", path: state.local.root };
+  if (state.place.kind === "recent" && state.local?.root && !loadLocal.started && !loadLocal.restored) state.place = { kind: "local", path: state.local.root };
   loadLocal.started = true;
   if (state.place.kind !== "drive" && driveReady()) await loadDriveFiles();
   await loadFiles();
@@ -680,7 +680,25 @@ async function chooseFiles() {
   if (files.length) addFiles(files);
 }
 
+// 1.38.5(사용자 지인 “라이브러리를 열면 늘 텅 빈 ‘이 기기’, 마지막에 문서를 연 곳에서 시작하게”): 문서를 연 곳을 기억했다가 다음에 그곳부터 보여 준다
+const LAST_PLACE = "yeobaek.library.lastPlace";
+function rememberPlace() {
+  const p = state.place;
+  if (!["local", "drive", "recent"].includes(p.kind)) return;
+  try { localStorage.setItem(LAST_PLACE, JSON.stringify({ kind: p.kind, ...(p.path ? { path: p.path } : {}) })); } catch { /* 못 써도 된다 */ }
+}
+function restorePlace() {
+  try {
+    const p = JSON.parse(localStorage.getItem(LAST_PLACE) || "null");
+    if (!p || !["local", "drive", "recent"].includes(p.kind)) return false;
+    if (p.kind === "drive" && !driveReady()) return false;
+    state.place = p;
+    return true;
+  } catch { return false; }
+}
+
 function open(row) {
+  rememberPlace();
   if (row.drive) libDrive.openFile(row.local).then((r) => { if (r && !r.ok) toast(r.error); });
   else if (row.local) lib.open(row.local);
 }
@@ -864,11 +882,11 @@ function driveDetail(search, sub) {
     const r = await libDrive.pickFiles(libDriveState?.sub || libDriveState?.email);
     pick.disabled = false;
     toast(r?.ok ? `PDF ${r.value.count}개를 가져왔습니다. 이 기기 폴더로 받는 중입니다.` : r?.error || "PDF를 고르지 않았습니다.");
-  } }, iconEl("cloud"), "Drive에서 PDF 가져오기…");
+  } }, iconEl("cloud"), "Drive에서 불러오기…");
   const head = el("div.lib-head", {},
     el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
     el("div.spacer"), search,
-    libDrive.importFiles ? el("button.btn", { type: "button", title: "이 컴퓨터의 PDF를 Google Drive에 넣습니다(복사)", onclick: async () => { const r = await libDrive.importFiles(); if (r && !r.ok) toast(r.error); await loadFiles(); } }, iconEl("open"), "PDF 넣기…") : null,
+    libDrive.importFiles ? el("button.btn", { type: "button", title: "이 컴퓨터의 PDF를 Google Drive에 넣습니다(복사)", onclick: async () => { const r = await libDrive.importFiles(); if (r && !r.ok) toast(r.error); await loadFiles(); } }, iconEl("open"), "PDF 불러오기…") : null,
     libDrive.pickFiles ? pick : null,
     iconButton("settings", "Google Drive 설정·동기화", () => libDrive.open()));
   const body = el("div.lib-content");
@@ -895,7 +913,7 @@ function detail() {
   const head = el("div.lib-head", {},
     el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
     el("div.spacer"), search,
-    el("button.btn", { type: "button", disabled: !canAdd, title: "고른 분류에 PDF를 복사해 넣습니다(원본은 그대로). 탐색기에서 끌어 놓아도 됩니다.", onclick: chooseFiles }, iconEl("open"), "PDF 넣기…"),
+    el("button.btn", { type: "button", disabled: !canAdd, title: "고른 분류에 PDF를 복사해 넣습니다(원본은 그대로). 탐색기에서 끌어 놓아도 됩니다.", onclick: chooseFiles }, iconEl("open"), "PDF 불러오기…"),
     wide ? iconButton("quote", "메모 모아 보기 · 이 분류(하위 포함) 문서에 칠한 문장·메모를 한 화면에", () => select({ kind: "scope", mode: "memos", path: p.path })) : null,
     p.kind === "local" && lib.trash && p.path !== state.local?.root ? iconButton("trash", "이 분류 지우기", () => deleteCategory(p.path)) : null);
   const body = el("div.lib-content");
@@ -926,7 +944,7 @@ function renderList() {
   if (!items.length) {
     const p = state.place;
     list.replaceChildren(el("div.lib-empty", {}, iconEl("pdf", "big"), el("p", {
-      text: p.kind === "drive" ? "아직 받은 PDF가 없습니다. Drive 웹이나 다른 앱으로 올린 PDF는 위의 ‘Drive에서 PDF 가져오기’로 한 번만 골라 주면 여기에 보입니다. 다른 기기의 Folane에서 넣은 PDF는 동기화가 끝나면 저절로 보입니다." : p.kind === "recent" ? "아직 연 문서가 없습니다." : "이 분류에는 아직 PDF가 없습니다. ‘PDF 넣기’를 누르거나 탐색기에서 PDF를 끌어 놓으십시오. 문서 창의 구름 단추로 지금 문서를 넣을 수도 있습니다.",
+      text: p.kind === "drive" ? "아직 받은 PDF가 없습니다. Drive 웹이나 다른 앱으로 올린 PDF는 위의 ‘Drive에서 불러오기’로 한 번만 골라 주면 여기에 보입니다. 다른 기기의 Folane에서 넣은 PDF는 동기화가 끝나면 저절로 보입니다." : p.kind === "recent" ? "아직 연 문서가 없습니다." : "이 분류에는 아직 PDF가 없습니다. ‘PDF 불러오기’를 누르거나 탐색기에서 PDF를 끌어 놓으십시오. 문서 창의 구름 단추로 지금 문서를 넣을 수도 있습니다.",
     })));
     return;
   }
@@ -999,4 +1017,4 @@ initProjects({ select, render, toast, place: () => state.place });
 window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, loadLocal, chooseRoot, connectFolder, deleteRow, deleteCategory };
 
 if (driveView) showDrive();
-else { skeleton(); await loadLocal(); }
+else { loadLocal.restored = restorePlace(); skeleton(); await loadLocal(); }

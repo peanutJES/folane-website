@@ -25,7 +25,73 @@ export const PEN = {
   sample(w) { return Math.min(14, Math.max(1, w * 1.1)); },
 };
 
+// ---------- 내 색(1.38.5, 사용자 “색깔 사용자가 선택해서 저장할 수 있게”) ----------
+// 기본 여섯 색 뒤에 사용자가 고른 색을 붙인다. COLORS 배열 자체에 넣어, 색 줄·가까운 색 찾기·옵시디언 색 이름이 모두 같은 목록을 본다.
+// 열쇠는 "custom:#rrggbb". 이 기기 설정(localStorage)에 저장한다. PDF에는 색 값 자체가 들어가 다른 기기에서도 같은 색으로 보인다.
+export const CUSTOM_MAX = 6;
+const CUSTOM_STORE = "yeobaek.customColors";
+const BUILTIN = COLORS.length;
+
+export function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round((v / 255) * 1000) / 1000);
+}
+
+export function rgbToHex(rgb) {
+  return "#" + rgb.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+function customEntry(hex) {
+  const base = hexToRgb(hex);
+  if (!base) return null;
+  const h = rgbToHex(base);
+  return { key: `custom:${h}`, name: `내 색 ${h.toUpperCase()}`, base, custom: true };
+}
+
+export function isCustom(key) { return String(key).startsWith("custom:"); }
+
+export function customColors() { return COLORS.slice(BUILTIN); }
+
+function persist() {
+  try { localStorage.setItem(CUSTOM_STORE, JSON.stringify(customColors().map((c) => rgbToHex(c.base)))); } catch { /* 저장 못 해도 이번 실행에서는 쓴다 */ }
+}
+
+/** 저장해 둔 내 색을 목록에 다시 넣는다(앱이 켜질 때 한 번) */
+export function loadCustomColors() {
+  COLORS.length = BUILTIN;
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(CUSTOM_STORE) || "[]"); } catch { list = []; }
+  for (const hex of Array.isArray(list) ? list.slice(0, CUSTOM_MAX) : []) {
+    const e = customEntry(hex);
+    if (e && !COLORS.some((c) => c.key === e.key)) COLORS.push(e);
+  }
+}
+
+/** 내 색을 더한다. 이미 있으면 그 색을, 꽉 찼으면 가장 오래된 내 색을 빼고 넣는다. 열쇠를 돌려준다. */
+export function addCustomColor(hex) {
+  const e = customEntry(hex);
+  if (!e) return null;
+  const same = COLORS.find((c) => c.key === e.key);
+  if (same) return same.key;
+  if (customColors().length >= CUSTOM_MAX) COLORS.splice(BUILTIN, 1);
+  COLORS.push(e);
+  persist();
+  return e.key;
+}
+
+export function removeCustomColor(key) {
+  const i = COLORS.findIndex((c) => c.key === key && c.custom);
+  if (i < 0) return;
+  COLORS.splice(i, 1);
+  persist();
+}
+
+if (typeof localStorage !== "undefined") loadCustomColors();
+
 export function colorByKey(key) {
+  if (isCustom(key) && !COLORS.some((c) => c.key === key)) { const e = customEntry(String(key).slice(7)); if (e) return e; }
   return COLORS.find((c) => c.key === key) ?? COLORS[0];
 }
 

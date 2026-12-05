@@ -13,11 +13,11 @@ const GUIDES = [
       { target: (r) => r.toolbarEl, title: "툴바를 내 손에 맞게", text: "툴바의 빈 곳을 마우스 오른쪽 단추로 누르거나(휴대폰은 ⋯ › 툴바 꾸미기) 아래 단추를 눌러 ‘툴바 꾸미기’를 열어 보십시오.", wait: "toolbar:opened", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() } },
       { target: () => document.querySelector(".tb-row .tb-switch"), title: "안 쓰는 단추 빼기", text: "안 쓰는 단추의 스위치를 꺼 보십시오. 바로 툴바에서 빠집니다. 뺀 도구도 단축키와 ⋯ › 도구로 쓸 수 있습니다.", wait: "toolbar:changed" },
       { target: () => document.querySelector(".tb-row .tb-grip"), title: "자리 옮기기", text: "⠿를 잡고 위아래로 끌어 보십시오. ↑↓ 단추를 눌러도 한 칸씩 옮겨집니다.", wait: "toolbar:changed" },
-      { target: () => document.querySelector(".tb-dialog .btn.primary"), title: "다 했으면 닫기", text: "‘다 했습니다’를 눌러 닫으십시오. 처음 배치로 돌아가고 싶으면 ‘처음 배치로 되돌리기’를 누르면 됩니다.", wait: "toolbar:closed" },
+      { target: () => document.querySelector(".tb-dialog .btn.primary"), title: "다 고쳤으면 닫기", text: "‘완료’를 눌러 닫으십시오. 처음 배치로 돌아가고 싶으면 ‘처음 배치로 되돌리기’를 누르면 됩니다.", wait: "toolbar:closed" },
       // 휴대폰은 메모 칸·AI 칸이 문서를 덮어서 막대가 가려지므로 먼저 접는다
       { enter: (r) => { if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오. 고른 글 위에 막대가 뜹니다.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
       { target: (r) => r.barEl?.querySelector('[aria-label^="소리로 읽기"]'), title: "자연스러운 목소리로 듣기", text: "스피커를 누르면 고른 글을 읽습니다. AI 설정의 ‘소리로 읽기 목소리’에서 Gemini나 ChatGPT 목소리를 고르면 사람이 읽듯 들립니다. 요금도 거기 나옵니다.", click: true, act: { label: "AI 설정 열기", run: () => window.yeobaek.ai.openSettings() } },
-      { target: (r) => r.barEl?.querySelector('[aria-label^="음성 메모 녹음"]'), title: "말로 메모 남기기", text: "마이크를 누르면 그 글에 메모를 달고 바로 녹음합니다. 메모 칸 카드의 ‘멈추기’로 끝내고, ‘글로 받아쓰기’로 글로 바꿉니다.", next: "다 했습니다" },
+      { target: (r) => r.barEl?.querySelector('[aria-label^="음성 메모 녹음"]'), title: "말로 메모 남기기", text: "마이크를 누르면 그 글에 메모를 달고 바로 녹음합니다. 메모 칸 카드의 ‘멈추기’로 끝내고, ‘글로 받아쓰기’로 글로 바꿉니다.", next: "완료" },
     ],
   },
   {
@@ -30,7 +30,7 @@ const GUIDES = [
       { target: (r) => r.floatTools?.isConnected ? r.floatTools.querySelector(".tf-grip") : r.toolbarEl, title: "도구 막대를 원하는 곳에", text: "툴바 꾸미기에서 그리기 도구를 ‘떠 있는 막대’로 꺼내면 ⠿를 끌어 화면 어디에나 둘 수 있습니다. ⇄로 가로·세로를 바꾸고 –로 작게 접습니다. 휴대폰은 툴바를 화면 아래로도 옮깁니다.", wait: "toolbar:changed", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() } },
       { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
       { target: (r) => r.barEl?.querySelector('[aria-label^="AI로 번역"]'), title: "번역할 말 고르기", text: "번역 단추를 누르면 메모 카드에 번역이 나오고, 카드의 ‘→ 한국어’ 칸에서 다른 말로 바꾸면 다시 번역합니다. 고른 말은 다음 번역에도 씁니다(AI 설정 › 고른 글 번역).", click: true },
-      { target: (r) => r.railEl, title: "도식은 달라고 할 때만", text: "AI 답 아래 ‘도식으로 보기’·‘예를 들어 줘’·‘더 쉽게’·‘한 줄로’를 누르면 그렇게 다시 풀어 줍니다. 메모는 이제 메모 칸 맨 위부터 차곡차곡 쌓입니다(보기 메뉴에서 바꿉니다).", next: "다 했습니다" },
+      { target: (r) => r.railEl, title: "도식은 달라고 할 때만", text: "AI 답 아래 ‘도식으로 보기’·‘예를 들어 줘’·‘더 쉽게’·‘한 줄로’를 누르면 그렇게 다시 풀어 줍니다. 메모는 이제 메모 칸 맨 위부터 차곡차곡 쌓입니다(보기 메뉴에서 바꿉니다).", next: "완료" },
     ],
   },
   // 1.21.18(사용자 지적 “새 기능 따라 하기가 왜 1.16에서 멈춤?”): 1.17~1.21에서 손에 닿는 것을 모아 한 번에. 앞으로 판이 올라가면 여기에 한 묶음씩 더한다
@@ -44,7 +44,7 @@ const GUIDES = [
       { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "빠르게 듣기", text: "스피커로 읽기 시작하면 위에 뜨는 막대의 ‘1.0×’를 눌러 1배부터 2배까지 0.2배씩 빠르게 듣습니다. 고른 속도는 다음에도 그대로입니다.", next: "다음" },
       { target: (r) => r.moreButton, title: "용량 줄이기·글자 인식", text: "⋯ › 도구에 ‘PDF 용량 줄이기’가 있습니다. 열면 바로 줄여 보고 얼마나 줄었는지 보여 줍니다. 스캔 PDF는 ‘글자 인식’으로 쪽 범위를 골라 글자를 읽히고, 도중에 멈출 수도 있습니다.", next: "다음", act: { label: "용량 줄이기 열기", run: (r) => r.openCompress() } },
       { target: (r) => r.moreButton, title: "문서 번역은 원래 폴더에", text: "⋯ › 도구 › 문서 번역은 어느 단계인지와 방금 옮긴 문단을 보여 주고, 다 되면 원래 PDF가 있던 폴더에 새 PDF로 저장합니다. 학술 용어는 국내에서 쓰는 번역어로 옮깁니다(예: governmentality → 통치성).", next: "다음" },
-      { target: (r) => r.sidebarButton, title: "라이브러리와 새 노트", text: "시작 화면은 라이브러리부터 보여 줍니다. 왼쪽 아래 폴더 단추로 새 분류를 만들고, ‘새 노트’에서 줄·모눈·점 같은 종이를 골라 빈 노트를 엽니다.", next: "다 했습니다" },
+      { target: (r) => r.sidebarButton, title: "라이브러리와 새 노트", text: "시작 화면은 라이브러리부터 보여 줍니다. 왼쪽 아래 폴더 단추로 새 분류를 만들고, ‘새 노트’에서 줄·모눈·점 같은 종이를 골라 빈 노트를 엽니다.", next: "완료" },
     ],
   },
   // 1.25(사용자 요청 “새 기능은 눈으로 볼 수 있게, 테두리를 그리는 식으로 인터랙티브하게”): 1.22~1.25에서 화면에 닿는 것
@@ -56,7 +56,7 @@ const GUIDES = [
       { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "읽는 곳 따라가기", text: "스피커 단추를 눌러 메뉴를 열어 보십시오. 맨 아래 ‘읽는 곳 따라가기’를 켜면 지금 읽는 문장을 문서에 칠하며 따라갑니다. 문헌 표시 ‘(Kim, 2020)’와 겹쳐 적은 원어는 건너뜁니다.", click: true },
       { enter: () => document.querySelectorAll(".menu-pop").forEach((n) => n.remove()), target: (r) => r.railEl, title: "다른 쪽 메모도 남습니다", text: "다른 쪽으로 넘어가도 그 쪽 메모가 ‘12쪽 메모 3개 · 다른 쪽’ 머리줄로 접혀 남습니다. 머리줄을 누르면 펼쳐집니다.", next: "다음" },
       { target: (r) => r.aiButton, title: "고른 부분은 따로 창에서", text: "AI 답에서 글을 골라 ‘이 부분 묻기’를 누르면 따로 창이 뜹니다. 끌어 옮기고 크기를 바꾸고, 그 안에서 더 묻고 메모로 남깁니다. 답의 ‘222쪽’ 같은 쪽수를 누르면 그 쪽으로 가서 근거 구절을 칠합니다.", next: "다음" },
-      { target: (r) => r.aiButton, title: "ChatGPT 구독으로 로그인", text: "AI 설정의 ‘ChatGPT 구독 (로그인)’에서 API 키 없이 내 ChatGPT 플랜으로 답을 받습니다(맥·윈도우). 아래 단추로 그 자리를 열어 보겠습니다.", act: { label: "AI 설정에서 보기", run: () => window.yeobaek.ai.openSettings("chatgpt", "chatgpt") }, next: "다 했습니다" },
+      { target: (r) => r.aiButton, title: "ChatGPT 구독으로 로그인", text: "AI 설정의 ‘ChatGPT 구독 (로그인)’에서 API 키 없이 내 ChatGPT 플랜으로 답을 받습니다(맥·윈도우). 아래 단추로 그 자리를 열어 보겠습니다.", act: { label: "AI 설정에서 보기", run: () => window.yeobaek.ai.openSettings("chatgpt", "chatgpt") }, next: "완료" },
     ],
   },
   {
@@ -66,7 +66,7 @@ const GUIDES = [
     steps: [
       { target: (r) => r.moreButton, title: "옵시디언으로 보내기", text: "더 보기 메뉴의 ‘옵시디언으로 보내기’를 누르면 이 PDF의 표시·메모·AI 설명이 볼트에 문헌 노트로 모입니다. 노트의 링크를 누르면 Folane의 그 쪽으로 돌아옵니다. 아래 단추로 창을 열어 보겠습니다.", act: window.yeobaek?.obsidian ? { label: "보내기 창 열기", run: (r) => import("./obsidian-ui.js").then((m) => m.openObsidianSheet(r)) } : undefined, next: "다음" },
       { target: (r) => r.railEl, title: "표시를 옵시디언 인용으로", text: "형광펜이나 밑줄을 누르면 막대 끝 휴지통 옆에 보석 모양 단추가 생깁니다. 누르면 그 구절을 Folane으로 돌아오는 링크와 함께 복사합니다.", next: "다음" },
-      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "따라가기가 낱말만 칠합니다", text: "소리로 읽기에서 ‘따라가기’를 켜면 이제 읽는 낱말 몇 개만 칠하고 읽는 대로 옮겨 갑니다.", next: "다 했습니다" },
+      { target: (r) => r.speakButton?.isConnected ? r.speakButton : r.moreButton, title: "따라가기가 낱말만 칠합니다", text: "소리로 읽기에서 ‘따라가기’를 켜면 이제 읽는 낱말 몇 개만 칠하고 읽는 대로 옮겨 갑니다.", next: "완료" },
     ],
   },
   // 1.38.3(사용자 “새로 생긴 것 따라 해 보기는 최신 버전으로 유지하는 거 맞지?”): 1.26에서 멈춰 있던 것을 이어 붙인다.
@@ -80,7 +80,7 @@ const GUIDES = [
       { target: (r) => r.ribbon?.toolsEl ?? r.toolbarEl, title: "안 쓰는 단추는 빼 두기", text: "단추를 오른쪽 클릭해 ‘툴바에서 빼기’를 누르면 그 단추가 빠집니다. 툴바 꾸미기 창에서는 분류마다 스위치로 켜고 끄고, 뺀 단추를 다시 넣습니다.", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() }, next: "다음" },
       { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); r.ribbon?.setTab("view"); }, target: (r) => document.querySelector(".rb-split-more") ?? r.moreButton, title: "메모 놓는 방식은 메모 칸 ▾에서", text: "따로 있던 ‘메모 놓는 곳’ 단추가 메모 칸 옆 ▾로 들어왔습니다. 메모를 메모 칸 위에서부터 차곡차곡 놓을지, 문서의 표시 옆에 맞춰 놓을지 여기서 고릅니다.", next: "다음" },
       { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("citenote") ?? r.moreButton, title: "인용 노트에서 노션·옵시디언으로", text: "칠한 문장을 ‘(쪽) 인용문’으로 모으고, 맨 위 서지 줄은 DOI·파일 이름·KCI에서 찾아 채웁니다. 같은 창 아래 단추로 노션 페이지나 옵시디언 노트에 보냅니다.", next: "다음" },
-      { target: (r) => r.ribbon?.node("library") ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 창 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "다 했습니다" },
+      { target: (r) => r.ribbon?.node("library") ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 창 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "완료" },
     ],
   },
 ];

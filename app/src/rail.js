@@ -1,6 +1,7 @@
 // 문서 오른쪽 메모 칸. 메모와 찾아본 내용이 표시한 줄 높이에 맞춰 늘 펼쳐져 있다. 겹치면 아래로 밀어낸다.
 import { el, iconEl, iconButton, store, save as saveSetting } from "./lib/util.js";
 import { COLORS, css, strongColor } from "./lib/colors.js";
+import { pickCustomColor } from "./colorpick.js";
 import { PAGED } from "./lib/util.js";
 import { links } from "./lib/lookup.js";
 import { providerLabel, renderAnswer, brandIcon, richText, styleShortcut, sideAsk, reportAI } from "./lib/ai.js";
@@ -769,6 +770,7 @@ class Card {
     if (!m) return;
     const items = [
       ...COLORS.map((c) => ({ label: `${c.name}`, swatch: css(c.base), run: () => reader.setColor(this.id, c.key) })),
+      { label: "내 색 고르기…", run: () => pickCustomColor((key) => reader.setColor(this.id, key)) },
       { sep: true },
       m.text ? { label: "위키백과에서 다시 찾기", run: () => reader.lookup(this.id) } : null,
       m.lookup ? { label: "찾아본 내용 접기", run: () => reader.removeLookup(this.id) } : null,

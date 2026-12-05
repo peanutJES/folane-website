@@ -167,3 +167,7 @@ html.platform-android .penbar.in-ribbon { position: static; left: auto; right: a
 }
 .toolbar.ribbon .icon-btn.rb-split-more:hover { background: var(--rb-fill); }
 .toolbar.ribbon .icon-btn.rb-split-more .icon { width: 12px; height: 12px; }
+
+/* 내 색 더하기 ＋(1.38.5) */
+.rb-swatch.add-color { position: relative; background: radial-gradient(circle, var(--rb-bg, var(--surface)) 0 50%, transparent 53%), conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30); box-shadow: none; }
+.rb-swatch.add-color::after { content: "+"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 600; line-height: 1; color: var(--rb-copy); }

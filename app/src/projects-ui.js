@@ -247,7 +247,7 @@ async function pickDocs(p) {
       const box = el("input", { type: "checkbox", checked: already || chosen.has(k), disabled: already });
       box.addEventListener("change", () => { if (box.checked) chosen.add(k); else chosen.delete(k); add.disabled = !chosen.size; add.textContent = chosen.size ? `${chosen.size}개 넣기` : "넣기"; });
       return el(`label.pj-pick-row${already ? ".done" : ""}`, {}, box, iconEl("pdf"), el("span.nm", { text: f.name }), el("small", { text: already ? "이미 들어 있음" : `${f.place === "drive" ? "Google Drive › " : ""}${f.rel.split("/").slice(0, -1).join(" › ") || "맨 위"}` }));
-    }) : [el("p.drive-note", { text: all.length ? "찾는 이름의 PDF가 없습니다." : "라이브러리에 PDF가 없습니다. 먼저 ‘PDF 넣기’로 라이브러리에 넣으십시오." })]));
+    }) : [el("p.drive-note", { text: all.length ? "찾는 이름의 PDF가 없습니다." : "라이브러리에 PDF가 없습니다. 먼저 ‘PDF 불러오기’로 라이브러리에 넣으십시오." })]));
   };
   search.addEventListener("input", drawList);
   drawList();

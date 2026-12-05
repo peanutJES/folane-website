@@ -28,6 +28,7 @@ export const SELBAR_ITEMS = [
   { id: "voice", label: "음성 메모 녹음", icon: "mic" },
   { id: "edit", label: "본문 글자 고치기", icon: "textEdit" },
   { id: "copy", label: "복사", icon: "copy" },
+  { id: "obsidian", label: "옵시디언 인용 복사", img: "assets/obsidian.svg" },
 ];
 
 const android = () => document.documentElement.classList.contains("platform-android");
@@ -290,7 +291,7 @@ function row(reader, part, item, rerender) {
   const grip = el("span.tb-grip", { title: "끌어서 자리 옮기기", "aria-hidden": "true", text: "⠿" });
   const node = el("li.tb-row", { "data-id": item.id },
     grip,
-    item.icon ? iconEl(item.icon) : el("span.tb-sep-mark"),
+    item.img ? el("img.ob-gem", { src: item.img, alt: "", width: 18, height: 18, draggable: "false" }) : item.icon ? iconEl(item.icon) : el("span.tb-sep-mark"),
     el("span.tb-label", { text: item.label }),
     el("button.tb-move", { type: "button", title: "위로", "aria-label": `${item.label} 위로`, text: "↑", onclick: () => move(-1) }),
     el("button.tb-move", { type: "button", title: "아래로", "aria-label": `${item.label} 아래로`, text: "↓", onclick: () => move(1) }),
@@ -380,7 +381,8 @@ export function openCustomize(reader) {
     toolsList.replaceChildren(...reader.layout.tools.order.map((id) => row(reader, "tools", t.get(id), render)));
     buttonsList.replaceChildren(...reader.layout.buttons.order.map((id) => row(reader, "buttons", b.get(id), render)));
     const sb = byId(SELBAR_ITEMS);
-    selbarList.replaceChildren(...reader.layout.selbar.order.map((id) => row(reader, "selbar", sb.get(id), render)));
+    // 옵시디언 인용 복사는 옵시디언을 쓰는 판(윈도우·맥)에서만 막대에 나오므로 그때만 보인다
+    selbarList.replaceChildren(...reader.layout.selbar.order.filter((id) => id !== "obsidian" || window.yeobaek?.obsidian).map((id) => row(reader, "selbar", sb.get(id), render)));
     if (focusId) overlay.querySelector(`.tb-row[data-id="${focusId}"]`)?.classList.add("just-moved");
   };
   const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); reader.emitGuide?.("toolbar:closed"); };
@@ -406,7 +408,7 @@ export function openCustomize(reader) {
       el("div.sig-actions", {},
         el("button.btn", { type: "button", text: "처음 배치로 되돌리기", onclick: () => { resetLayout(reader); if (reader.ribbon) { setRibbonHidden([]); reader.ribbon.renderTools(); } render(); } }),
         el("span.spacer"),
-        el("button.btn.primary", { type: "button", text: "다 했습니다", onclick: close }))));
+        el("button.btn.primary", { type: "button", text: "완료", onclick: close }))));
   document.body.append(overlay);
   document.addEventListener("keydown", onKey, true);
   render();
