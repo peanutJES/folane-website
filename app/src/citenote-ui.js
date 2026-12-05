@@ -20,13 +20,20 @@ async function copyNote(built) {
   return true;
 }
 
-// 2026-12-05 사용자 “노션처럼 어려운 것도 GIF로”: 연결 만들기 → 토큰 → 페이지에 연결 더하기 → 링크 붙여 넣고 보내기(scripts/guide-gif/notion-connect.html)
+// 연결 안내 GIF(notion-connect)·보낼 곳 고르기는 1.37.3부터 노션 설정 창(notionsettings.js)에 있다
 // 노션 표시(2026-12-05 사용자 “노션 아이콘도, 공식 말고 직접 만든 그림으로”): 흰 종이 위 굵은 N(assets/notion-mark.svg)
 const notionMark = () => el("img.cn-notion-mark", { src: "assets/notion-mark.svg", alt: "" });
 const notionHead = (text) => el("h3.cn-notion-h", {}, notionMark(), text);
 // 토큰은 각자(2026-12-05 사용자 “각자 넣는다는 안내도 당연히 있어야 함”)
 const notionOwn = () => el("p.cn-note.cn-own", { text: "노션 API 토큰은 각자 자기 노션 계정에서 만들어 넣습니다. 다른 사람의 API 토큰을 넣으면 그 사람 노션에 들어갑니다. 쓰는 기기마다 한 번 넣고, 노션 무료 요금제로도 됩니다." });
-const notionGif = () => el("figure.cn-guide", {}, el("img", { src: "assets/notion-connect.gif", alt: "노션에서 새 연결을 만들고 API 토큰을 Folane에 붙여 넣은 뒤, 노션 페이지에 Folane 연결을 더하고 그 페이지 링크를 붙여 넣어 보내는 안내 그림" }));
+
+/** 도구 → 노션(1.37.3): 연결이나 보낼 곳이 아직이면 노션 설정 창을 열고, 다 되어 있으면 인용 노트를 노션 칸 펼친 채로 */
+export async function openNotion(reader) {
+  const y = window.yeobaek;
+  const st = await y?.notion?.state?.().catch(() => null);
+  if (st && y.notion.openSettings && (!st.connected || !st.parent)) { y.notion.openSettings(st.connected ? "dest" : "connect"); return; }
+  return openCiteNote(reader, { notion: true });
+}
 
 export async function openCiteNote(reader, { notion: openNotion = false } = {}) {
   if (document.querySelector(".cn-overlay")) return;
@@ -98,81 +105,17 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
   const notionBox = el("section.cn-notion", { hidden: true });
   async function drawNotion() {
     const st = await y.notion.state();
-    const tokenIn = el("input.cn-input", { type: "password", placeholder: "ntn_로 시작하는 노션 API 토큰", autocomplete: "off", spellcheck: false });
-    const pageIn = el("input.cn-input", { type: "url", placeholder: "https://www.notion.so/…", spellcheck: false });
     const note = el("p.cn-note");
-    const run = async (btn, fn) => {
-      btn.disabled = true; note.textContent = "확인하는 중…";
-      const r = await fn();
-      btn.disabled = false;
-      if (!r?.ok) { note.textContent = r?.error || "하지 못했습니다."; return; }
-      note.textContent = "";
-      drawNotion();
-    };
-    if (!st.connected) {
-      const ok = el("button.btn.primary", { type: "button", text: "API 토큰 확인" });
-      ok.addEventListener("click", () => run(ok, () => y.notion.setToken(tokenIn.value)));
-      notionBox.replaceChildren(notionHead("노션 연결 (처음 한 번)"), notionOwn(), notionGif(),
-        el("ol.cn-steps", {},
-          el("li", {}, "노션 설정 → ‘연결’ 탭을 엽니다. ", el("button.btn.small", { type: "button", text: "연결 페이지 열기", onclick: () => y.notion.open("tokens") })),
-          el("li", { text: "‘+ 새로 만들기 연결’로 내부 연결을 만들고, 이름은 Folane처럼 적습니다." }),
-          el("li", { text: "만든 연결 옆 ••• → ‘API 토큰 복사’로 복사해 아래 칸에 붙여 넣습니다." })),
-        el("div.cn-row", {}, tokenIn, ok), note,
-        el("p.cn-note", { text: document.documentElement.classList.contains("platform-web")
-          ? "API 토큰은 이 브라우저에만 저장하고, 노션에 보낼 때만 씁니다. 여러 사람이 함께 쓰는 기기에서는 넣지 마십시오. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다."
-          : document.documentElement.classList.contains("platform-android")
-            ? "API 토큰은 이 기기에만 잠가 두고, 노션에 보낼 때만 씁니다. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다."
-            : "API 토큰은 이 컴퓨터에만 암호화해 두고, 노션에 보낼 때만 씁니다. 노션 개인 액세스 토큰도 그대로 넣을 수 있습니다." }));
-      return;
-    }
-    if (!st.parent) {
-      // 보낼 곳 고르기(1.37): Folane 연결이 볼 수 있는 페이지·데이터베이스 목록에서 고른다. 링크 붙여 넣기는 접어 둔다
-      const list = el("div.cn-dest-list", { role: "listbox", "aria-label": "노션 페이지와 데이터베이스" }, el("p.cn-note", { text: "노션에서 찾는 중…" }));
-      let chosen = null;
-      const use = el("button.btn.primary", { type: "button", text: "이 곳으로 보내기", disabled: true });
-      const mkdb = el("button.btn", { type: "button", text: "이 페이지 안에 ‘Folane 문헌’ 데이터베이스 만들기", disabled: true });
-      const again = el("button.btn.small", { type: "button", text: "다시 찾기" });
-      const pick = (d, row) => {
-        chosen = d;
-        for (const n of list.querySelectorAll(".cn-dest")) n.setAttribute("aria-selected", n === row ? "true" : "false");
-        use.disabled = false; mkdb.disabled = d.kind !== "page";
-      };
-      const load = async () => {
-        chosen = null; use.disabled = true; mkdb.disabled = true;
-        list.replaceChildren(el("p.cn-note", { text: "노션에서 찾는 중…" }));
-        const r = await y.notion.search("");
-        if (!r?.ok) { list.replaceChildren(el("p.cn-note", { text: r?.error || "노션 목록을 받지 못했습니다." })); return; }
-        if (!r.value.length) {
-          list.replaceChildren(el("p.cn-note", { text: "Folane 연결이 볼 수 있는 노션 페이지가 없습니다. 노션에서 인용을 모을 페이지를 열고 ••• → ‘더 보기’ → ‘연결 추가’에서 Folane을 고른 뒤 ‘다시 찾기’를 누르십시오." }));
-          return;
-        }
-        list.replaceChildren(...r.value.map((d) => {
-          const row = el("button.cn-dest", { type: "button", role: "option", "aria-selected": "false" },
-            el("span.cn-dest-ic", { text: d.icon || (d.kind === "database" ? "🗂" : "📄") }),
-            el("span.cn-dest-t", { text: d.title }), el("small", { text: d.kind === "database" ? "데이터베이스" : "페이지" }));
-          row.addEventListener("click", () => pick(d, row));
-          return row;
-        }));
-      };
-      use.addEventListener("click", () => run(use, () => y.notion.setParent(chosen.id)));
-      mkdb.addEventListener("click", () => run(mkdb, () => y.notion.createLibrary(chosen.id)));
-      again.addEventListener("click", load);
-      const ok = el("button.btn", { type: "button", text: "이 페이지로" });
-      ok.addEventListener("click", () => run(ok, () => y.notion.setParent(pageIn.value)));
-      notionBox.replaceChildren(notionHead("노션에서 보낼 곳 고르기"),
-        el("p.cn-note", { text: "Folane 연결을 더한 노션 페이지만 아래에 보입니다. 데이터베이스를 만들면 논문마다 한 줄씩 제목·저자·연도·학술지·DOI·읽은 날짜·상태·인용 수가 채워집니다." }),
-        // 1.37.1(사용자 “새 흐름 GIF”): 노션 → 목록에서 고르기 → 문헌 데이터베이스 → 보내기 → 노션 표 → 다시 보내기(scripts/guide-gif/notion-library.html)
-        el("figure.cn-guide", {}, el("img", { src: "assets/notion-library.gif", alt: "도구의 노션을 눌러 목록에서 페이지를 고르고 Folane 문헌 데이터베이스를 만든 뒤 보내면 노션 표에 논문 한 줄과 색이 칠해진 인용이 생기고, 다시 보내면 새로 칠한 문장만 덧붙는 안내 그림" })),
-        list, el("div.cn-row.wrap", {}, use, mkdb, again), note,
-        el("details.cn-more", {}, el("summary", { text: "목록에 없으면: 링크로 고르기" }),
-          notionGif(),
-          el("ol.cn-steps", {},
-            el("li", { text: "노션에서 인용 노트를 모을 페이지(또는 데이터베이스)를 엽니다." }),
-            el("li", { text: "오른쪽 위 ••• → ‘더 보기’ → ‘연결’ 그룹의 ‘연결 추가’에서 방금 만든 연결(Folane)을 고릅니다. 개인 액세스 토큰이면 이 단계는 건너뜁니다." }),
-            el("li", { text: "••• → ‘링크 복사’로 얻은 주소를 아래 칸에 붙여 넣습니다." })),
-          el("div.cn-row", {}, pageIn, ok)),
-        el("button.btn.small", { type: "button", text: "노션 연결 끊기", onclick: async () => { await y.notion.disconnect(); drawNotion(); } }));
-      load();
+    // 1.37.3(사용자 “노션은 누르면 왜 API 입력하는 게 없어? … AI 설정 창처럼”): API 토큰 넣기와 보낼 곳 고르기는 노션 설정 창에서 한다.
+    // 여기서는 무엇이 남았는지 말하고 그 칸을 연다. 설정 창에서 돌아오면(창 포커스) 다시 그린다
+    if (!st.connected || !st.parent) {
+      const tab = st.connected ? "dest" : "connect";
+      notionBox.replaceChildren(notionHead(st.connected ? "노션에서 보낼 곳을 아직 고르지 않았습니다" : "노션에 아직 연결하지 않았습니다"),
+        ...(st.connected ? [] : [notionOwn()]),
+        el("p.cn-note", { text: st.connected
+          ? "노션 설정 → ‘보낼 곳’에서 인용을 모을 페이지를 고르거나 ‘Folane 문헌’ 데이터베이스를 만드십시오. 고른 뒤 이 창으로 돌아오면 바로 보낼 수 있습니다."
+          : "노션 설정 → ‘API 토큰 연결’에서 자기 노션의 API 토큰을 넣고, ‘보낼 곳’에서 페이지를 고르십시오. 끝내고 이 창으로 돌아오면 바로 보낼 수 있습니다." }),
+        el("div.cn-row", {}, el("button.btn.primary", { type: "button", text: "노션 설정 열기", onclick: () => y.notion.openSettings?.(tab) })));
       return;
     }
     const isDb = st.parent.kind === "database";
@@ -207,12 +150,15 @@ export async function openCiteNote(reader, { notion: openNotion = false } = {}) 
       note,
       el("p.cn-note", { text: "인용마다 ‘↗ Folane’ 링크가 붙어, 노션에서 누르면 이 문서의 그 쪽이 열립니다(이 기기에 Folane이 있을 때). 형광펜 색은 노션 글자 바탕색으로 옮깁니다." }));
   }
+  const onBack = () => { if (!notionBox.hidden && document.visibilityState === "visible") drawNotion(); };
+  window.addEventListener("focus", onBack);
+  document.addEventListener("visibilitychange", onBack);
   toNotion?.addEventListener("click", async () => {
     notionBox.hidden = !notionBox.hidden;
     if (!notionBox.hidden) { await drawNotion(); notionBox.scrollIntoView({ block: "start", behavior: "smooth" }); }
   });
 
-  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); window.removeEventListener("focus", onBack); document.removeEventListener("visibilitychange", onBack); };
   const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
   document.addEventListener("keydown", onKey, true);
   const overlay = el("div.sig-overlay.cn-overlay", { onclick: (e) => { if (e.target === overlay) close(); } },

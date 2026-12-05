@@ -20,7 +20,7 @@ import { AIPanel } from "./aipanel.js";
 import { startAI } from "./lib/ai.js";
 import * as voice from "./lib/voice.js";
 import { openObsidianSheet, copyMarkForObsidian, watchSaves, OBSIDIAN_ICON } from "./obsidian-ui.js";
-import { openCiteNote } from "./citenote-ui.js";
+import { openCiteNote, openNotion } from "./citenote-ui.js";
 import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
 import { Ribbon, ribbonMode, aiStar } from "./ribbon.js";
@@ -270,7 +270,7 @@ export class Reader {
       // 인용 노트(1.36.3): 칠한 문장을 ‘(쪽) 인용문’으로 모아 복사·저장·노션으로
       { id: "citenote", label: "인용 노트", icon: "quote", node: iconButton("quote", "인용 노트 · 칠한 문장을 (쪽) 인용문으로 모아 노션·워드·한글로", () => openCiteNote(this)) },
       // 노션(1.37, 사용자 “노션 기능이 어디 있는지 모르겠다”): 인용 노트 창을 노션 칸이 펼쳐진 채로 연다
-      ...(window.yeobaek.notion ? [{ id: "notion", label: "노션으로 보내기", icon: "notion", node: iconButton("notion", "노션으로 보내기 · 칠한 문장을 노션 페이지나 문헌 데이터베이스로", () => openCiteNote(this, { notion: true })) }] : []),
+      ...(window.yeobaek.notion ? [{ id: "notion", label: "노션으로 보내기", icon: "notion", node: iconButton("notion", "노션으로 보내기 · 칠한 문장을 노션 페이지나 문헌 데이터베이스로", () => openNotion(this)) }] : []),
       { id: "folder", label: "라이브러리 폴더 연결", icon: "folder", node: this.folderLink.button },
     ];
     const toolbar = el("header.toolbar", { oncontextmenu: (e) => { if (e.target.closest("input")) return; e.preventDefault(); openCustomize(this); } });
