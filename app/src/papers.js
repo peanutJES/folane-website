@@ -9,7 +9,7 @@ const kindLabel = (p) => p.kind || (p.book ? "책" : p.publication ? "논문" : 
 
 function meta(p) {
   const authors = p.authors.slice(0, 3).join(", ") + (p.authors.length > 3 ? " 외" : "");
-  return [authors, [p.publication, p.issue].filter(Boolean).join(" ") || p.publisher, p.yymm, p.pages].filter(Boolean).join(" · ");
+  return [authors, [p.publication, p.issue].filter(Boolean).join(" ") || p.publisher, /^\d{4}$/.test(String(p.yymm ?? "")) && String(p.issue ?? "").includes(String(p.yymm)) ? null : p.yymm, p.pages].filter(Boolean).join(" · ");
 }
 
 /** 초록(1.20.1): 두세 줄만 보이고 누르면 다 펼친다. 초록이 없으면 그렇다고 적는다. */
@@ -55,7 +55,8 @@ async function renderPdfThumb(url) {
   } finally { task.destroy?.(); }
 }
 function thumbBox(p) {
-  const book = /^책/.test(p.kind ?? "") || p.book || !!p.isbn;
+  // 1.38.10: 잡지 한 호처럼 ISBN 없이 표지 그림만 있는 것도
+  const book = /^책/.test(p.kind ?? "") || p.book || !!p.isbn || !!p.cover;
   const key = thumbKey(p);
   if (!key || (!book && !pdfOf(p))) return null;
   if (thumbs.get(key) === null) return null;
@@ -157,6 +158,7 @@ function hero(c) {
       el("a.hero-title", { href: "#", title: p.link, text: p.title, onclick: openLink(p.link) }),
       el("div.hero-meta", { text: meta(p) }),
       p.inside ? el("div.hero-inside", { text: `「${p.inside}」 수록` }) : null,
+      p.note ? el("div.hero-note", { text: p.note }) : null,
       abstractBox(p),
       el("div.hero-actions", {},
         main ? el("a.pill", { href: "#", text: main.label, onclick: openLink(main.url) }) : null,

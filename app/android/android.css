@@ -169,3 +169,6 @@ html.platform-android .capture { -webkit-user-select: none; user-select: none; }
 .fa-papers .fa-thumb { position: absolute; left: 14px; top: 14px; width: 60px; height: 84px; border-radius: 6px; background: rgba(127,127,127,.12); overflow: hidden; }
 .fa-papers .fa-thumb.on { height: auto; background: none; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
 .fa-papers .fa-thumb img { display: block; width: 60px; height: auto; }
+/* 1.38.10: 책에 실린 글 · 확인하지 못한 점(잡지 한 호는 찾았으나 목차는 못 본 경우) */
+.fa-pinside { font-size: 13px; font-weight: 500; margin-top: 4px; color: var(--p-ink, inherit); }
+.fa-pnote { font-size: 12.5px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; margin-top: 6px; color: var(--p-ink-2, inherit); }

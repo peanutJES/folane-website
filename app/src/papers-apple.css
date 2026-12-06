@@ -120,3 +120,5 @@
 }
 @media (prefers-reduced-motion: reduce) { .papers-win .hero, .papers-win .shimmer { animation: none; } .papers-win .pthumb.big.on { transform: none; } }
 .papers-win .hero-inside { font-size: 13px; color: var(--p-ink); font-weight: 500; }
+/* 1.38.10: 확인하지 못한 점(잡지 한 호는 찾았으나 목차는 못 본 경우) */
+.papers-win .hero-note { font-size: 12.5px; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; color: var(--p-ink-2); }
