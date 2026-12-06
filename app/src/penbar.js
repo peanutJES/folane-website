@@ -30,6 +30,36 @@ export function widthControl(reader) {
 }
 
 /**
+ * 색 줄(1.38.9, 사용자 “나만의 색을 더하면 붓 크기가 옆으로 밀려 가려짐, 어떤 기기에서든 붓 크기는 보여야”).
+ * 색이 많아지면 색 줄만 옆으로 밀리고(양 끝이 흐려져 더 있음을 알린다) 굵기 조절은 늘 제자리에 남는다.
+ * 지금 색은 줄 안에서 보이는 자리로 굴려 둔다.
+ */
+export function colorStrip(children, cls = "") {
+  const strip = el(`div.swatch-strip${cls}`, { role: "group", "aria-label": "색" }, ...children);
+  const edges = () => {
+    const max = strip.scrollWidth - strip.clientWidth;
+    strip.classList.toggle("more-left", strip.scrollLeft > 2);
+    strip.classList.toggle("more-right", max - strip.scrollLeft > 2);
+  };
+  strip.addEventListener("scroll", edges, { passive: true });
+  // 마우스 휠(세로)로도 옆으로 넘긴다
+  strip.addEventListener("wheel", (e) => {
+    if (strip.scrollWidth <= strip.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    strip.scrollLeft += e.deltaY; e.preventDefault();
+  }, { passive: false });
+  new ResizeObserver(edges).observe(strip);
+  requestAnimationFrame(() => {
+    const on = strip.querySelector(".on, [aria-pressed='true']")?.closest("button") ?? strip.querySelector(".on");
+    if (on && strip.scrollWidth > strip.clientWidth) {
+      const a = on.offsetLeft - strip.offsetLeft, b = a + on.offsetWidth;
+      if (a < strip.scrollLeft || b > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = a - (strip.clientWidth - on.offsetWidth) / 2;
+    }
+    edges();
+  });
+  return strip;
+}
+
+/**
  * 펜·지우개 막대 접기(1.26.8, 사용자 요청 “펜 버튼 누르면 색·굵기 창이 안 뜨게, 최소화 단추로”).
  * 접으면 지금 색 점(지우개는 아이콘)과 펼치기 단추만 남는다. 접은 상태는 기억한다.
  */
@@ -60,7 +90,7 @@ export class PenBar {
     const colors = COLORS.map((c) => customColorMenu(el(`button.swatch-btn`, { type: "button", title: `${c.name} 펜`, "aria-label": `${c.name} 펜`, onclick: () => r.setColorKey(c.key) },
       el(`span.swatch${c.key === r.colorKey ? ".on" : ""}`, { style: { background: css(inkColor(c)) } })), c.key, () => r.setColorKey(r.colorKey)));
     colors.push(addColorButton((key) => r.setColorKey(key)));
-    this.node.replaceChildren(iconEl("pen"), ...colors, el("span.sep"), widthControl(r), collapseBtn(this));
+    this.node.replaceChildren(iconEl("pen"), colorStrip(colors), el("span.sep"), widthControl(r), collapseBtn(this));
   }
 }
 
@@ -83,16 +113,21 @@ export class EraserBar {
     if (!show) return;
     if (minimized() && !this.node.classList.contains("in-ribbon")) return foldedBar(this, iconEl("eraser"), "지우개 막대");
     this.node.classList.remove("folded");
-    const mode = (key, text, title) => el(`button.seg-btn${r.eraserMode === key ? ".on" : ""}`, { type: "button", text, title, "aria-pressed": String(r.eraserMode === key), onclick: () => r.setEraserMode(key) });
+    // 영역·획(1.38.9 다시 그림, 사용자 “영역과 획 버튼 디자인도 다시”): 회색 바탕 위 흰 손잡이가 고른 쪽으로 미끄러진다
+    const seg = el("div.seg.erase-seg", { role: "radiogroup", "aria-label": "지우는 방식", "data-on": r.eraserMode === "stroke" ? "stroke" : "area" });
+    const mode = (key, text, title) => el(`button.seg-btn${r.eraserMode === key ? ".on" : ""}`, { type: "button", role: "radio", title, "aria-checked": String(r.eraserMode === key),
+      onclick: () => { if (r.eraserMode === key) return; seg.dataset.on = key; for (const b of seg.querySelectorAll(".seg-btn")) { const on = b === btns[key]; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); } r.setEraserMode(key, { keepBar: true }); } },
+      el("span", { text }));
+    const btns = { area: mode("area", "영역", "영역 지우기 · 지우개가 지나간 자리만 지웁니다"), stroke: mode("stroke", "획", "획 지우기 · 닿은 획 하나를 통째로 지웁니다") };
+    seg.append(el("span.seg-thumb", { "aria-hidden": "true" }), btns.area, btns.stroke);
     const size = el("input.width-slider", { type: "range", min: "0.5", max: "3", step: "0.1", value: String(r.eraserScale), title: "지우개 크기", "aria-label": "지우개 크기" });
     size.addEventListener("input", () => r.setEraserScale(Number(size.value), { quiet: true }));
     size.addEventListener("change", () => r.setEraserScale(Number(size.value)));
     this.node.replaceChildren(iconEl("eraser"),
-      el("div.seg", { role: "group", "aria-label": "지우는 방식" },
-        mode("area", "영역", "영역 지우기 · 지우개가 지나간 자리만 지웁니다"),
-        mode("stroke", "획", "획 지우기 · 닿은 획 하나를 통째로 지웁니다")),
+      seg,
       el("span.sep"), size,
-      el("span.sep"), el("button.btn.small", { type: "button", text: "이 쪽 필기 모두 지우기", title: "지금 보는 쪽의 펜 필기를 모두 지웁니다(되돌리기로 살립니다)", onclick: () => r.clearPageInk() }),
+      el("span.sep"), el("button.btn.small.erase-all", { type: "button", title: "지금 보는 쪽의 펜 필기를 모두 지웁니다(되돌리기로 살립니다)", "aria-label": "이 쪽 필기 모두 지우기", onclick: () => r.clearPageInk() },
+        el("span.long", { text: "이 쪽 필기 모두 지우기" }), el("span.short", { text: "모두 지우기" })),
       collapseBtn(this));
   }
 }

@@ -531,6 +531,8 @@ async function loadLocal() {
   const r = await lib.state();
   if (r.ok) state.local = r.value;
   if (state.place.kind === "local" && state.local?.root && !insideRoot(state.place.path)) state.place = { kind: "local", path: state.local.root };
+  // 기억해 둔 분류가 그사이 지워졌으면(다른 기기·탐색기에서) 맨 위로(코덱스 검토)
+  if (state.place.kind === "local" && state.local?.tree && state.place.path !== state.local.root && !flatten(state.local.tree, 0, "path").some((x) => x.node?.path === state.place.path)) { state.place = { kind: "local", path: state.local.root }; rememberPlace(); }
   if (state.place.kind === "recent" && state.local?.root && !loadLocal.started && !loadLocal.restored) state.place = { kind: "local", path: state.local.root };
   loadLocal.started = true;
   if (state.place.kind !== "drive" && driveReady()) await loadDriveFiles();
@@ -564,6 +566,8 @@ function select(place) {
   if (place.kind === "local" && !place.path) place = state.local?.root ? { kind: "local", path: state.local.root } : { kind: "recent" };
   state.place = place;
   state.filter = "";
+  // 1.38.9(사용자 “라이브러리가 내가 최근에 연 곳으로 열리게”): 문서를 열 때만이 아니라 칸을 옮길 때도 기억한다
+  rememberPlace();
   loadFiles();
 }
 
@@ -773,6 +777,7 @@ async function deleteCategory(p) {
   const st = await lib.state();
   if (st.ok) state.local = st.value;
   state.place = { kind: "local", path: insideRoot(up) ? up : state.local?.root };
+  rememberPlace();
   await loadFiles();
 }
 

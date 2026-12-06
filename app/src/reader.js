@@ -30,7 +30,7 @@ import { Ribbon, ribbonMode, aiStar, ribbonCatalog, ribbonHidden, setRibbonHidde
 import { Guide } from "./guide.js";
 import { readableText } from "./lib/readable.js";
 import { brandIcon, brandIcons } from "./lib/ai.js";
-import { installTouchInput, wantsTouchMode } from "./lib/touchinput.js";
+import { installTouchInput, wantsTouchMode, isIOSTouch } from "./lib/touchinput.js";
 import { DocTranslator, linesFromItems } from "./translate.js";
 import { loadTrMap, parseTrMap, sourceFor, markedRuns, sourceQuote, assignLines, alignPrompt, verifySubstring } from "./lib/trmap.js";
 import { outline, outlinePath, recognize } from "./lib/inkshape.js";
@@ -372,7 +372,7 @@ export class Reader {
   }
 
   /** 지우는 방식: area(지나간 자리만) · stroke(닿은 획 통째로) */
-  setEraserMode(mode) { this.eraserMode = mode === "stroke" ? "stroke" : "area"; saveSetting("eraserMode", this.eraserMode); this.eraserBar?.render(); }
+  setEraserMode(mode, opts = {}) { this.eraserMode = mode === "stroke" ? "stroke" : "area"; saveSetting("eraserMode", this.eraserMode); if (!opts.keepBar) this.eraserBar?.render(); }
 
   /** 지우개 크기(0.5~3배) */
   setEraserScale(v, { quiet = false } = {}) {
@@ -1891,6 +1891,17 @@ export class Reader {
         }
       }
     }
+    // 앞뒤 쪽에서 넘쳐 들어온 펜 선(1.38.9 전에 그린 것)도 이 자리에서 고르고 지운다
+    for (const pg of this.inkPagesNear(page)) {
+      if (pg === page) continue;
+      const [qx, qy] = this.clientToPdf(pg, x, y);
+      for (const m of this.marksOnPage(pg).filter((mm) => mm.kind === "ink" && this.isShown(mm)).reverse()) {
+        const tol = (m.width || 2) + 4;
+        for (const pts of m.paths) {
+          for (let i = 1; i < pts.length; i++) if (distToSegment([qx, qy], pts[i - 1], pts[i]) < tol) return m;
+        }
+      }
+    }
     return null;
   }
 
@@ -3212,7 +3223,7 @@ export class Reader {
       // (손가락 쪽 넘기기를 touch-action으로 켜면 크롬 계열은 펜도 쪽 넘기기로 가져가 두 번째 선부터 안 그려졌다. 1.14.2)
       if (e.pointerType === "pen") this.penSeen = true;
       // 손바닥 넓이 기준: iOS(WebKit)는 손가락 끝도 63쯤으로 알려 와서 40으로는 손가락 그리기가 막혔다(2026-11-03 기기 기록)
-      const palm = globalThis.__FOLANE_IOS ? 110 : 40;
+      const palm = isIOSTouch() ? 110 : 40;
       if (e.pointerType === "touch" && (this.penSeen || this.stroke || e.width > palm || e.height > palm)) return;
       // 펜 지우개: 펜 끝 지우개(button 5), 휴대폰·태블릿에서는 펜 옆 단추를 누른 채 긋기(S펜, button 2)도(2026-11-03 사용자 신고)
       if (penEraserButton(e, this.touchMode, this)) {
@@ -3369,15 +3380,29 @@ export class Reader {
     return out;
   }
 
+  /** 지우개가 볼 쪽: 짚은 쪽과 그 앞뒤 쪽(전에 쪽 밖으로 넘쳐 그려진 선은 시작한 쪽에 들어 있다, 2026-12-06) */
+  // 두 쪽 보기면 위아래 줄이 두 쪽씩 떨어져 있어 앞뒤 두 쪽까지 본다. 아직 그리는 중인 쪽(pdfPage 없음)·필기 없는 쪽은 건너뜀(코덱스 검토)
+  inkPagesNear(page) {
+    const n = this.pdf?.numPages ?? 0;
+    return [page, page - 1, page + 1, page - 2, page + 2].filter((p) => {
+      if (p < 0 || p >= n) return false;
+      const v = this.pageView(p);
+      if (!v?.div || !v.pdfPage || !v.div.getBoundingClientRect().width) return false;
+      return p === page || this.marksOnPage(p).some((m) => m.kind === "ink");
+    });
+  }
+
   eraseAt(x, y) {
     const page = this.pageAt(x, y);
     if (page < 0) return;
-    const [px, py] = this.clientToPdf(page, x, y);
-    const [qx, qy] = this.clientToPdf(page, x + this.eraserRadius(), y);
-    const r = Math.hypot(qx - px, qy - py);
     let changed = false;
     const gone = new Set();
-    for (const m of this.marksOnPage(page).filter((mm) => this.isShown(mm))) {
+    const touched = new Set();
+    for (const pg of this.inkPagesNear(page)) {
+    const [px, py] = this.clientToPdf(pg, x, y);
+    const [qx, qy] = this.clientToPdf(pg, x + this.eraserRadius(), y);
+    const r = Math.hypot(qx - px, qy - py);
+    for (const m of this.marksOnPage(pg).filter((mm) => this.isShown(mm))) {
       if (m.kind !== "ink") continue;
       const tol = r + (m.width || 2) / 2;
       // 지우개에 가까운 선만 자세히 본다
@@ -3395,7 +3420,7 @@ export class Reader {
           if (near(raw) && Reader.cutPath(raw, px, py, tol) !== null) hit = true; else out.push(raw);
         }
         if (!hit) continue;
-        changed = true;
+        changed = true; touched.add(pg);
         if (out.length) m.paths = out; else gone.add(m.id);
         continue;
       }
@@ -3408,8 +3433,9 @@ export class Reader {
         out.push(...cut);
       }
       if (!hit) continue;
-      changed = true;
+      changed = true; touched.add(pg);
       if (out.length) m.paths = out; else gone.add(m.id);
+    }
     }
     // 펜 필기가 아닌 Folane 표시(하이라이트·밑줄·쪽지·그림·글상자)는 닿으면 통째로
     const hit = this.hitTest(x, y);
@@ -3418,7 +3444,7 @@ export class Reader {
       this.marks = this.marks.filter((m) => !gone.has(m.id));
       for (const id of gone) { this.lookups.delete(id); if (this.selectedId === id) this.selectedId = null; if (this.activeId === id) this.activeId = null; }
     }
-    if (changed) { this.erasing.live = true; this.drawPageSoon(page); return; }
+    if (changed) { this.erasing.live = true; this.drawPageSoon(page); for (const pg of touched) this.drawPageSoon(pg); return; }
     // 문서에 그려 넣어진 표시는 모았다가 놓을 때(원본을 고친다)
     const t = this.eraserTarget(x, y);
     if (t?.type === "drawn" && !this.erasing.targets.some((o) => this.sameTarget(o, t))) {
@@ -3502,9 +3528,47 @@ export class Reader {
     return [sx + r.left, sy + r.top];
   }
 
+  /**
+   * 펜 점을 그 쪽 안으로 붙든다(2026-12-06 사용자 신고 “선을 그리다 보면 다음 페이지로 넘어감, 넘어간 데는 지우개로 안 지워짐”).
+   * 전에는 쪽 밖으로 나간 점도 시작한 쪽의 좌표로 남겨, 선이 다음 쪽 위에 그려지고 그 쪽에서는 지우개가 찾지 못했다.
+   */
+  clampToPage(page, x, y) {
+    const r = this.pageView(page)?.div?.getBoundingClientRect();
+    if (!r) return [x, y];
+    return [Math.min(Math.max(x, r.left), r.right), Math.min(Math.max(y, r.top), r.bottom)];
+  }
+
+  /**
+   * 마지막 그물: PDF 좌표의 점들을 쪽 상자 안으로(코덱스 검토 — 자를 비스듬히 대거나 꾹 눌러 도형으로 바꾸면 붙든 점도 다시 밖으로 나갈 수 있음).
+   * 두 점짜리 직선(자·곧은 선)은 선 위에서 자르고, 그 밖(손글씨·도형)은 점마다 붙든다.
+   */
+  fitInPage(page, points, line = false) {
+    const vb = this.baseViewport(page)?.viewBox;
+    if (!vb || !points?.length) return points;
+    const x0 = Math.min(vb[0], vb[2]), x1 = Math.max(vb[0], vb[2]), y0 = Math.min(vb[1], vb[3]), y1 = Math.max(vb[1], vb[3]);
+    const inside = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1;
+    const pin = (p) => { const q = p.slice(); q[0] = Math.min(Math.max(p[0], x0), x1); q[1] = Math.min(Math.max(p[1], y0), y1); return q; };
+    if (points.every(inside)) return points;
+    if (line && points.length === 2) {
+      // Liang–Barsky: a→b 선분을 상자로 자른다. 상자와 안 만나면 두 점을 붙든다
+      const [a, b] = points, dx = b[0] - a[0], dy = b[1] - a[1];
+      let t0 = 0, t1 = 1, ok = true;
+      for (const [pp, qq] of [[-dx, a[0] - x0], [dx, x1 - a[0]], [-dy, a[1] - y0], [dy, y1 - a[1]]]) {
+        if (pp === 0) { if (qq < 0) ok = false; continue; }
+        const t = qq / pp;
+        if (pp < 0) { if (t > t1) ok = false; else if (t > t0) t0 = t; } else { if (t < t0) ok = false; else if (t < t1) t1 = t; }
+      }
+      if (!ok) return points.map(pin);
+      const at = (p, t) => { const q = p.slice(); q[0] = a[0] + dx * t; q[1] = a[1] + dy * t; return q; };
+      return [at(a, t0), at(b, t1)];
+    }
+    return points.map(pin);
+  }
+
   beginStroke(x, y, pressure = null) {
     const page = this.pageAt(x, y, true);
     if (page < 0) return;
+    [x, y] = this.clampToPage(page, x, y);
     let start = [x, y];
     const edge = this.ruler.visible ? this.ruler.edgeNear(...this.stagePoint(x, y), 2 + this.penWidth * this.viewer.currentScale) : null;
     if (edge) start = this.clientFromStage(...projectOnto(this.stagePoint(x, y), edge));
@@ -3516,15 +3580,16 @@ export class Reader {
 
   continueStroke(x, y, pressure = null) {
     const s = this.stroke;
+    [x, y] = this.clampToPage(s.page, x, y);
     if (s.edge) {
       const q = this.clientFromStage(...projectOnto(this.stagePoint(x, y), s.edge));
-      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.points = this.fitInPage(s.page, [s.points[0], this.clientToPdf(s.page, ...q)], true);
       s.last = q;
     } else if (s.shape) {
       // 도형으로 바꾼 뒤에는 움직여도 그대로(손을 떼면 그 도형으로 남는다)
     } else if (s.straight) {
       const q = this.constrained(x, y);
-      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.points = this.fitInPage(s.page, [s.points[0], this.clientToPdf(s.page, ...q)], true);
       s.last = q;
     } else {
       if (Math.hypot(x - s.last[0], y - s.last[1]) >= 1) {
@@ -3603,7 +3668,7 @@ export class Reader {
     if (shape && shape.kind !== "line") {
       s.straight = true;
       s.shape = shape.kind;
-      s.points = shape.points.map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]);
+      s.points = this.fitInPage(s.page, shape.points.map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]));
     } else {
       const gapPx = Math.hypot(s.last[0] - s.start[0], s.last[1] - s.start[1]);
       if (gapPx < 12) return;
@@ -3613,7 +3678,7 @@ export class Reader {
       if (Math.hypot(b[0] - a[0], b[1] - a[1]) * 3 < pdfLen && !shape) return;
       s.straight = true;
       const q = this.constrained(...s.last);
-      s.points = [s.points[0], this.clientToPdf(s.page, ...q)];
+      s.points = this.fitInPage(s.page, [s.points[0], this.clientToPdf(s.page, ...q)], true);
       s.last = q;
     }
     this.preview = { page: s.page, points: s.points, glow: true };
@@ -3636,6 +3701,7 @@ export class Reader {
     this.stroke = null;
     this.preview = null;
     if (!s) return;
+    [x, y] = this.clampToPage(s.page, x, y);
     const len = s.points.reduce((acc, p, i) => i ? acc + Math.hypot(p[0] - s.points[i - 1][0], p[1] - s.points[i - 1][1]) : 0, 0);
     if (len * this.viewer.currentScale < 3) {
       this.clearLive(s.page);
@@ -3644,7 +3710,8 @@ export class Reader {
       if (hit) this.selectMark(hit.id);
       return;
     }
-    const points = s.shape ? s.points : s.straight || s.edge ? [s.points[0], s.points[s.points.length - 1]] : smooth(s.points);
+    const line = !s.shape && (s.straight || s.edge);
+    const points = this.fitInPage(s.page, s.shape ? s.points : line ? [s.points[0], s.points[s.points.length - 1]] : smooth(s.points), line);
     const text = this.textAbove(s.page, points);
     const m = this.addMark({
       id: uuid(), kind: "ink", color: this.penColor(), text, memo: "", lookup: null,
@@ -4232,10 +4299,20 @@ export class Reader {
       onclick: () => { this.colorKey = c.key; saveSetting("color", c.key); this.refreshChrome(); this.togglePalette(); this.togglePalette(); },
     }), c.key, () => this.setColorKey(this.colorKey))), addColorButton((key) => this.setColorKey(key), { className: "big" }));
     const widths = widthControl(this);
-    this.paletteEl = el("div.palette.flyout", { style: { left: `${Math.max(8, r.left - 110)}px`, top: `${r.bottom + 6}px`, position: "fixed" } },
+    // 1.38.9: 좁은 화면에서 오른쪽으로 넘쳐 굵기 막대가 잘렸다 → 화면 안에 들어오게 자리를 잡고, 너비·높이를 화면에 맞춘다
+    this.paletteEl = el("div.palette.flyout", { style: { left: `${Math.max(8, r.left - 110)}px`, top: `${r.bottom + 6}px`, position: "fixed", maxWidth: "calc(100vw - 16px)", maxHeight: `calc(100dvh - ${Math.round(r.bottom + 14)}px)`, overflowY: "auto", boxSizing: "border-box" } },
       el("h4", { text: "색" }), swatches, el("h4", { text: "펜 굵기" }), widths,
       el("p", { text: "펜을 고르면 문서 위에 굵기 막대가 뜹니다. [ ] 키로 한 단계씩 바꿉니다. 펜으로 긋다가 손을 떼지 않고 꾹 누르고 있으면 반듯한 직선이 됩니다." }));
     document.body.append(this.paletteEl);
+    const pr = this.paletteEl.getBoundingClientRect();
+    if (pr.right > innerWidth - 8) this.paletteEl.style.left = `${Math.max(8, innerWidth - 8 - pr.width)}px`;
+    // 단추가 화면 아래쪽이면 아래 자리가 모자라 → 넉넉한 위쪽으로 연다(코덱스 검토)
+    const vh = globalThis.visualViewport?.height ?? innerHeight;
+    const below = vh - r.bottom - 14, above = r.top - 14;
+    if (this.paletteEl.scrollHeight > below && above > below) {
+      const h = Math.min(this.paletteEl.scrollHeight, above);
+      Object.assign(this.paletteEl.style, { maxHeight: `${Math.round(above)}px`, top: `${Math.round(Math.max(8, r.top - 6 - h))}px` });
+    }
     setTimeout(() => document.addEventListener("mousedown", (e) => {
       if (this.paletteEl && !this.paletteEl.contains(e.target) && !this.colorButton.contains(e.target)) { this.paletteEl.remove(); this.paletteEl = null; }
     }, { once: true }), 0);
@@ -4502,7 +4579,7 @@ function penEraserButton(e, touchMode, reader) {
   // 안드로이드가 직접 알린 S펜 옆 단추(pen:button, 1.21.20)
   if (e.pointerType === "pen" && reader?.penButtonDown) return true;
   if (e.pointerType === "pen") return e.button === 5 || !!(e.buttons & 32) || (touchMode && (e.button === 2 || !!(e.buttons & 2)));
-  return touchMode && e.pointerType === "mouse" && !!(e.buttons & 2) && !globalThis.__FOLANE_IOS;
+  return touchMode && e.pointerType === "mouse" && !!(e.buttons & 2) && !isIOSTouch();
 }
 
 /** 메모의 AI 대화를 AI 창에 보일 때 첫 질문 줄 */

@@ -190,3 +190,65 @@ html.platform-android .penbar.in-ribbon { position: static; left: auto; right: a
   .toolbar.ribbon .rb-tab { padding: 7px 9px; }
   .toolbar.ribbon .title .sub { display: none; }
 }
+
+/* ---------- 1.38.9 색 줄·굵기 자리·지우개 영역/획 ----------
+   색이 늘면 색 줄만 옆으로 넘기고(양 끝 흐림), 굵기 조절은 어느 너비에서든 제자리에 보인다 */
+.swatch-strip { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; overscroll-behavior-x: contain; scroll-behavior: smooth; padding: 4px 2px; margin: -4px 0; scroll-snap-type: x proximity; }
+.swatch-strip::-webkit-scrollbar { display: none; }
+.swatch-strip > * { flex: none; scroll-snap-align: center; }
+.swatch-strip.more-right { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.swatch-strip.more-left { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px); mask-image: linear-gradient(90deg, transparent, #000 28px); }
+.swatch-strip.more-left.more-right { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+.penbar { max-width: calc(100% - 16px); box-sizing: border-box; }
+.penbar > .icon, .penbar > .sep, .penbar > .bar-fold, .penbar .width-control { flex: none; }
+.width-control { display: flex; align-items: center; gap: 6px; }
+.width-label { min-width: 44px; font-variant-numeric: tabular-nums; }
+.rb-strip { gap: 16px; padding: 6px 4px; margin: -6px 0; }
+html.platform-android .rb-strip { gap: 14px; }
+.rb-colors { min-width: 0; max-width: 100%; }
+.rb-context { container-type: inline-size; container-name: rbctx; }
+.rb-context > .penbar.in-ribbon, .rb-context > .rb-colors { max-width: 100%; min-width: 0; padding: 0 16px; box-sizing: border-box; }
+html.platform-android .rb-context > .penbar.in-ribbon { flex: 0 1 auto; max-width: 100%; min-width: 0; }
+@media (max-width: 699px) {
+  html.platform-android .rb-context.on { overflow-x: auto; justify-content: safe center; padding: 0; }
+  html.platform-android .rb-context > .penbar.in-ribbon, html.platform-android .rb-context > .rb-colors { padding: 0 10px; }
+  html.platform-android .penbar.in-ribbon { gap: 8px; }
+}
+/* 좁으면 단계 단추를 접고 막대·숫자만, 더 좁으면 막대를 줄인다(굵기는 늘 남는다) */
+@container rbctx (max-width: 620px) { .penbar.in-ribbon .width-btns { display: none; } }
+@container rbctx (max-width: 400px) { .penbar.in-ribbon .width-slider { width: 84px; } .penbar.in-ribbon .width-label { min-width: 38px; font-size: 12px; } .penbar.in-ribbon .sep { margin: 0 2px; } }
+@media (max-width: 620px) { .penbar:not(.in-ribbon) .width-btns { display: none; } }
+
+/* 지우개 영역/획: 애플식 분할 단추. 회색 바탕 위 흰 손잡이가 고른 쪽으로 미끄러진다 */
+.eraserbar .seg.erase-seg { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; flex: none; padding: 2px; margin: 0 4px; border: 0; border-radius: 9px;
+  overflow: visible; background: var(--rb-fill2, rgba(118, 118, 128, .12)); isolation: isolate; }
+.eraserbar .erase-seg .seg-thumb { position: absolute; z-index: 0; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: 7px; background: var(--rb-surface, #fff);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .12), 0 3px 1px rgba(0, 0, 0, .04), 0 0 0 .5px rgba(0, 0, 0, .04); transition: transform .32s cubic-bezier(.3, 1.3, .5, 1); }
+.eraserbar .erase-seg[data-on="stroke"] .seg-thumb { transform: translateX(100%); }
+.eraserbar .erase-seg .seg-btn { position: relative; z-index: 1; min-width: 58px; min-height: 30px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent !important;
+  color: var(--rb-ink, var(--text)); font: 500 13px/1 var(--font, inherit); cursor: pointer; box-shadow: none !important; transition: color .2s ease, transform .12s ease; }
+.eraserbar .erase-seg .seg-btn.on { color: var(--rb-ink, var(--text)); font-weight: 600; }
+.eraserbar .erase-seg .seg-btn:not(.on) { color: var(--rb-copy, var(--text-2)); }
+.eraserbar .erase-seg .seg-btn:active { transform: scale(.95); }
+.eraserbar .erase-seg .seg-btn:focus-visible { outline: 2px solid var(--rb-accent, var(--accent)); outline-offset: 1px; }
+html.platform-android .eraserbar .erase-seg .seg-btn { min-height: 36px; min-width: 64px; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .eraserbar .erase-seg .seg-thumb { transition: none; } .swatch-strip { scroll-behavior: auto; } }
+@media (prefers-color-scheme: dark) { .eraserbar .erase-seg .seg-thumb { background: #636366; } }
+/* 색과 펜 굵기 창(1.38.9): 내 색이 늘면 줄을 바꾸고, 좁은 화면에서는 굵기 막대도 다음 줄로 */
+.palette .row { flex-wrap: wrap; }
+.palette .width-control { flex-wrap: wrap; row-gap: 8px; }
+/* 안드로이드·웹 규칙(html.platform-android .penbar > * { flex: none })보다 앞서게 색 줄만 줄어들게 한다 */
+html .penbar > .swatch-strip, html.platform-android .penbar > .swatch-strip { flex: 0 1 auto; min-width: 72px; }
+/* 지우개 막대를 분류 탭 아랫줄에 넣었을 때는 한 줄로(떠 있는 막대의 좁은 화면 줄바꿈 규칙을 끈다) */
+.eraserbar.in-ribbon { flex-wrap: nowrap; white-space: nowrap; border-radius: 0; max-width: 100%; }
+.erase-all .short { display: none; }
+@container rbctx (max-width: 460px) {
+  .eraserbar.in-ribbon { gap: 8px; }
+  .eraserbar.in-ribbon > .sep { display: none; }
+  .eraserbar.in-ribbon .width-slider { width: 72px; }
+  .eraserbar.in-ribbon .erase-seg .seg-btn { min-width: 50px; padding: 0 10px; }
+  .eraserbar.in-ribbon .erase-all .long { display: none; }
+  .eraserbar.in-ribbon .erase-all .short { display: inline; }
+}
+@media (max-width: 460px) { .eraserbar:not(.in-ribbon) .erase-all .long { display: none; } .eraserbar:not(.in-ribbon) .erase-all .short { display: inline; } }

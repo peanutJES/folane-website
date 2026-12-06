@@ -2118,3 +2118,15 @@ body.page-busy .thumbs { pointer-events: none; opacity: .7; transition: opacity 
 .guide-bubble .guide-gif { display: block; width: 100%; height: auto; aspect-ratio: 840 / 520; margin: 4px 0 2px; border-radius: 8px; border: 1px solid var(--stroke); background: var(--subtle); animation: guideGif .3s ease-out; }
 @keyframes guideGif { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .guide-bubble .guide-gif { animation: none; } }
+
+/* 1.38.9 휴대폰 브라우저(특히 iOS Safari)는 100vh가 주소 막대 뒤까지 잡혀 창 아래가 잘림 → 보이는 높이(dvh)로 */
+@supports (height: 100dvh) {
+  @media (min-width: 961px) { .tb-cols .tb-list { max-height: calc(100dvh - 330px); } }
+  .tb-dialog { max-height: calc(100dvh - 48px); }
+  .ask-pop { max-height: calc(100dvh - 16px); }
+  .aiset { height: 100dvh; }
+  .ob-dialog { max-height: calc(100dvh - 64px); }
+  .cn-dialog { max-height: calc(100dvh - 48px); }
+}
+/* 1.38.9 긴 창(번역·용량 줄이기 등)은 반투명이면 스크롤할 때 뒤 문서·도구 막대 글자가 겹쳐 보임(iOS Safari에서 두드러짐) → 불투명 */
+.sig-dialog.flyout { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }

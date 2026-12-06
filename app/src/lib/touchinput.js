@@ -11,7 +11,14 @@ import { caretNear } from "./caret.js";
 const TEXT_TOOLS = new Set(["select", "highlight", "underline", "strike"]);
 // 손바닥으로 볼 닿은 넓이(px). 아이폰·아이패드(WebKit)는 손가락 끝도 40을 넘게 알려 와서 모든 손가락을 손바닥으로 보고
 // 쪽이 안 넘어갔다(2026-11-03 사용자 신고 “아이폰 아이패드 본문 터치로 상하 안 움직임”). 그래서 iOS는 더 넓게 잡는다
-const PALM = globalThis.__FOLANE_IOS ? 110 : 40;
+// 웹판을 아이폰·아이패드 Safari로 열면 __FOLANE_IOS가 없어(앱만 켠다) 손가락 끝을 손바닥으로 보고 끌기를 버렸다(2026-12-06 사용자 신고
+// “iOS 웹에서 손으로 드래그가 잘 안 됨”). 그래서 브라우저가 iOS WebKit인지도 본다(아이패드 Safari는 MacIntel+터치로 온다)
+export function isIOSTouch() {
+  if (globalThis.__FOLANE_IOS) return true;
+  const n = globalThis.navigator;
+  return !!n && (/iP(hone|ad|od)/.test(n.userAgent || "") || (n.platform === "MacIntel" && n.maxTouchPoints > 1));
+}
+const PALM = isIOSTouch() ? 110 : 40;
 let touchLogs = 0;
 const LONG_PRESS_MS = 450;
 const MOVE_SLOP = 8;
@@ -177,7 +184,7 @@ export function installTouchInput(reader) {
   cap.addEventListener("touchmove", (e) => { if (g && e.touches.length === 1) e.preventDefault(); }, { passive: false });
   // iOS: 한 손가락 누름에서 WebKit의 길게 누르기 글 고르기가 같이 돌아 쪽 전체가 골라졌다(2026-11-03 사용자 신고).
   // 글 고르기는 이 층(길게 누르기 → startSelect)이 하므로 WebKit의 기본 동작은 막는다(포인터 이벤트는 그대로 온다)
-  if (globalThis.__FOLANE_IOS) cap.addEventListener("touchstart", (e) => { if (e.touches.length === 1) e.preventDefault(); }, { passive: false });
+  if (isIOSTouch()) cap.addEventListener("touchstart", (e) => { if (e.touches.length === 1) e.preventDefault(); }, { passive: false });
   cap.addEventListener("pointerup", (e) => end(e, false), true);
   cap.addEventListener("pointercancel", (e) => end(e, true), true);
 }

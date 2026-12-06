@@ -7,6 +7,7 @@ import { el, iconEl, store, save } from "./lib/util.js";
 import { popMenu } from "./rail.js";
 import { COLORS, colorByKey, css } from "./lib/colors.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
+import { colorStrip } from "./penbar.js";
 
 const android = () => document.documentElement.classList.contains("platform-android");
 
@@ -277,12 +278,12 @@ export class Ribbon {
 
   colors() {
     const r = this.reader;
-    this.colorRow.replaceChildren(el("span.rb-ctx-label", { text: "색" }),
+    this.colorRow.replaceChildren(el("span.rb-ctx-label", { text: "색" }), colorStrip([
       ...COLORS.map((c) => customColorMenu(el(`button.rb-swatch${c.key === r.colorKey ? ".on" : ""}`, {
         type: "button", title: c.name, "aria-label": c.name, "aria-pressed": String(c.key === r.colorKey), style: { background: css(c.base) },
         onclick: () => r.setColorKey(c.key),
       }), c.key, () => r.setColorKey(r.colorKey))),
-      addColorButton((key) => r.setColorKey(key), { dot: true }));
+      addColorButton((key) => r.setColorKey(key), { dot: true })], ".rb-strip"));
     return this.colorRow;
   }
 }
