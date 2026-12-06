@@ -573,7 +573,15 @@
         <div class="muted">OpenAI 공식 ‘Sign in with ChatGPT’입니다. 로그인은 브라우저의 OpenAI 화면에서 하고, Folane은 비밀번호를 받지 않습니다. 소리로 읽기 목소리는 이 연결로 만들 수 없습니다.</div>
         <div><button class="btn small primary" data-key="chatgpt" type="button">로그인하러 가기</button></div>
       </div>`;
-    $("clouds").innerHTML = sub + (catalog.cloud ?? []).map((c) => {
+    // 1.38.11: 지원 휴대폰이면 기기 안 AI(Gemini Nano)를 맨 위에 — 키·요금 없이
+    const ns = info.nano?.status;
+    const nanoCard = ns === "available" || ns === "downloadable" || ns === "downloading" ? `<div class="cloud featured">
+        <div class="top"><h3>기기 안 AI (Gemini Nano)</h3>${info.current?.provider === "nano" && info.current?.ready ? '<span class="tag have">쓰는 중</span>' : '<span class="price" style="color:var(--green)">무료 · 키 없이</span>'}</div>
+        <div class="sub">이 휴대폰에 든 Gemini Nano로 답합니다. 이 AI로 답할 때는 고른 글이 휴대폰 밖으로 나가지 않고, 인터넷이 없어도 됩니다.</div>
+        <div class="muted">${ns === "available" ? "이 휴대폰에서 바로 쓸 수 있습니다." : ns === "downloading" ? "모델을 받는 중입니다." : "처음 한 번 모델(수 GB)을 받아야 합니다. 와이파이에서 받으십시오."} 클라우드 AI보다 짧고 단순하게 답하고, 긴 문서는 앞부분만 읽습니다. Google 약관에 따라 만 18세 이상만 쓸 수 있습니다.</div>
+        <div><button class="btn small primary" data-key="nano" type="button">${ns === "available" ? "이 AI 쓰기" : "모델 받으러 가기"}</button></div>
+      </div>` : "";
+    $("clouds").innerHTML = nanoCard + sub + (catalog.cloud ?? []).map((c) => {
       const using = info.current?.provider === c.id && info.current?.ready;
       return `<div class="cloud">
         <div class="top"><h3>${esc(c.name)}</h3>${using ? '<span class="tag have">쓰는 중</span>' : `<span class="price" style="color:${c.id === "gemini" ? "var(--green)" : "var(--amber)"}">${esc(c.price)}</span>`}</div>

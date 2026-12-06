@@ -4,12 +4,12 @@ import { brandIcon } from "./lib/ai.js";
 
 const root = document.getElementById("app");
 const api = window.yeobaek.ai;
-let ORDER = ["gemini", "openai", "anthropic", "xai", "chatgpt", "local"];
+let ORDER = ["gemini", "openai", "anthropic", "xai", "chatgpt", "nano", "local"];
 // 1.30(사용자 요청 “답하는 AI에서 API 방식과 로그인 방식 분리”): 목록을 연결 방식별로 묶는다
 const GROUPS = [
   ["API 키로 쓰기", "쓴 만큼 각 회사에 요금이 나갑니다", ["gemini", "openai", "anthropic", "xai"]],
   ["구독 계정으로 로그인", "내 구독 플랜 사용량으로 답합니다", ["chatgpt"]],
-  ["내 기기에서 쓰기", "키도 인터넷도 필요 없습니다", ["local"]],
+  ["내 기기에서 쓰기", "키도 인터넷도 필요 없습니다", ["nano", "local"]],
 ];
 const ICON = { gemini: "sparkle", openai: "chatSparkle", anthropic: "chatSparkle", xai: "chatSparkle", local: "pdf" };
 
@@ -58,11 +58,12 @@ window.yeobaek.on("ai:pick", (provider) => { if (state.status && ORDER.includes(
 function setTab(id) { if (state.tab !== id) state.anim = true; state.tab = id; try { localStorage.setItem("folane.aiTab", id); } catch { /* 이번만 */ } render(); }
 /** AI마다 한 줄 상태 */
 function lineOf(v) {
+  if (v.onDevice) return NANO_LINE[v.device?.status] ?? NANO_LINE.unavailable;
   if (v.signIn) return v.account?.signedIn ? (v.account.sharing ? `로그인됨 · ${v.account.email ?? "ChatGPT"}` : "로그인됨 · 플랜 사용 허락 전") : "로그인 전";
   if (v.needsKey) return v.hasKey ? `키 저장됨${v.model ? ` · ${v.model}` : ""}` : "키 없음";
   return v.model ? `모델: ${v.model}` : "아직 확인 전";
 }
-const connected = (v) => (v.signIn ? !!(v.account?.signedIn && v.account?.sharing) : v.needsKey ? v.hasKey : !!v.model);
+const connected = (v) => (v.onDevice ? v.device?.status === "available" : v.signIn ? !!(v.account?.signedIn && v.account?.sharing) : v.needsKey ? v.hasKey : !!v.model);
 // AI 준비에서 모델을 받거나 앱을 이으면 ‘쓰는 중’을 새로 그린다
 window.yeobaek.on("ai:changed", async () => { if (!state.status) return; state.status = await api.status(); const sp = await api.speechSettings?.(); if (sp?.ok) state.speech = sp.value; render(); });
 
@@ -73,6 +74,8 @@ async function load() {
   const sp = await api.speechSettings?.();
   state.speech = sp?.ok ? sp.value : null;
   state.tr = await window.yeobaek.translate?.settings?.().catch(() => null);
+  // 이 기기에 없는 AI(예: 웹·iOS에서 기기 안 AI)를 골라 열었으면 평소처럼 고른다(1.38.11, 없는 칸을 그리다 창이 비었다)
+  if (!ORDER.includes(state.chosen)) state.chosen = null;
   state.chosen ??= ORDER.includes(state.status.provider) ? state.status.provider : "gemini";
   state.base = state.status.localBase;
   pick(state.chosen, true);
@@ -82,7 +85,8 @@ function pick(provider, keepMessage = false) {
   if (state.chosen !== provider) state.detailAnim = true;
   state.chosen = provider;
   const p = state.status.providers[provider];
-  state.models = p.model ? [p.model] : null;
+  // 기기 안 AI는 쓸 수 있을 때만 모델 칸을 보인다(연결 확인이 채운다)
+  state.models = p.model && !p.onDevice ? [p.model] : null;
   state.model = p.model;
   state.recommended = null;
   state.descriptions = {};
@@ -92,6 +96,8 @@ function pick(provider, keepMessage = false) {
   render();
   // AI 준비에서 받은 모델을 쓰는 중이면 LM Studio 주소로 저절로 묻지 않는다(‘연결 확인’을 누르면 그쪽으로 바뀐다)
   if (provider === "local" && state.status.builtin) return;
+  // 기기 안 AI는 쓸 수 있을 때만 확인한다(받기 전·지원 안 함은 아래 칸이 알려 준다)
+  if (p.onDevice) { if (p.device?.status === "available") check(); else if (p.device?.status === "unknown" && !state.nanoAsked) nanoRefresh(); return; }
   // ChatGPT 구독은 로그인하고 플랜 사용을 허락했을 때만 모델 목록을 불러온다
   if (p.signIn) { if (p.account?.signedIn && p.account?.sharing) check(); return; }
   // 키가 이미 있거나(내 컴퓨터 AI는 키가 필요 없다) 하면 바로 모델 목록을 불러온다
@@ -111,6 +117,8 @@ async function check() {
     r = { ok: false, error: `연결을 확인하지 못했습니다. ${err?.message ?? err}` };
   }
   state.checking = false;
+  // 목록을 받는 사이 다른 AI로 옮겼으면 버린다(다른 칸에 엉뚱한 모델이 들어가던 것)
+  if (state.chosen !== p) { render(); return; }
   if (!r.ok) { state.error = r.error; render(); return; }
   state.models = r.value.models;
   state.recommended = r.value.recommended;
@@ -162,6 +170,124 @@ async function chatgptSignOut() {
   if (r.ok) { state.status = r.value.status; state.message = "ChatGPT에서 로그아웃했습니다. 이 기기의 로그인 정보를 지웠습니다."; state.models = null; pick("chatgpt", true); }
 }
 
+/** 기기 안 AI(1.38.11): 상태 한 줄 */
+const NANO_LINE = { unknown: "확인하는 중", available: "이 휴대폰에서 쓸 수 있음", downloadable: "모델 받기 전", downloading: "모델 받는 중", unavailable: "이 휴대폰은 지원 안 함" };
+
+/** Google ML Kit GenAI 추가 약관: 만 18세 이상만 쓴다. 이 기기에 한 번 확인받아 둔다(nano.js와 같은 키) */
+const NANO_ADULT_KEY = "folane.nanoAdult";
+function nanoAdult() { try { return localStorage.getItem(NANO_ADULT_KEY) === "1"; } catch { return false; } }
+function nanoAgeRow() {
+  const box = el("input", { type: "checkbox", checked: nanoAdult(), "aria-describedby": "nano-age-hint" });
+  box.addEventListener("change", () => {
+    try { if (box.checked) localStorage.setItem(NANO_ADULT_KEY, "1"); else localStorage.removeItem(NANO_ADULT_KEY); } catch { /* 저장 못 함 */ }
+    render();
+    api.nanoAdultChanged?.().then((r) => { if (r?.ok) { state.status = r.value; render(); } }).catch(() => {});
+  });
+  return el("div.nano-age", {},
+    el("label.row", {}, box, el("span", { text: "만 18세 이상입니다" })),
+    el("div.hint", { id: "nano-age-hint", text: "Google의 Gemini Nano 이용 약관에 따라 만 18세 이상만 쓸 수 있습니다." }));
+}
+
+/** 되는 휴대폰(2026-12 Google ML Kit GenAI 문서 기준). 모든 상태에서 보인다 */
+const NANO_DEVICES = "되는 휴대폰: 갤럭시 S25·S25+·S25 엣지·S25 울트라, S26 시리즈, Z 플립7·폴드7 이후, 탭 S12+·S12 울트라, 픽셀 9·10·11 시리즈 등 Google이 정한 안드로이드 기종입니다. 갤럭시 S25 FE·Z 플립7 FE·픽셀 9a와 갤럭시 S24 이전 기종은 Google 목록에 없습니다.";
+const nanoDevices = () => el("div.hint.nano-devices", { text: NANO_DEVICES });
+
+let nanoPoll = null;
+// 안드로이드 설정(Android AICore)에서 모델을 지우고 돌아오면 다시 찾는다
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.chosen === "nano" && state.status) nanoRefresh(); });
+/** 바이트 → 사람이 읽는 크기 */
+const nanoSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)}GB` : `${Math.max(1, Math.round(b / 1e6))}MB`);
+/** 받을 때 잰 크기를 기억해 둔다(AICore는 받아 둔 모델의 크기를 알려 주지 않는다) */
+const NANO_SIZE_KEY = "folane.nanoSize";
+const nanoSavedSize = () => { try { return Number(localStorage.getItem(NANO_SIZE_KEY)) || 0; } catch { return 0; } };
+
+/** 받아 둔 모델: 이름·크기와 지우기(사용자 “이미 받아졌는지 확인까지 해서 제거할 수도 있게”) */
+function nanoInstalled(d) {
+  const size = nanoSavedSize();
+  const facts = [d.model || "Gemini Nano", d.variant, size ? `약 ${nanoSize(size)}` : null].filter(Boolean).join(" · ");
+  const box = el("div.nano-installed", {},
+    el("div.row", {}, el("strong", { text: "이 휴대폰에 받아 둠" }), el("span.hint", { text: facts })),
+    el("div.row", {},
+      el(`button.btn${state.nanoClearing ? ".busy" : ""}`, { type: "button", disabled: !!state.nanoClearing, onclick: nanoClearCache }, state.nanoClearing ? "지우는 중…" : "임시 기억 지우기"),
+      el("button.btn", { type: "button", onclick: () => { state.nanoRemove = !state.nanoRemove; render(); } }, "모델 지우기…")));
+  if (state.nanoRemove) {
+    box.append(el("div.nano-remove", {},
+      el("p", { text: "모델 파일은 Google AICore가 관리해 Folane이 직접 지울 수 없습니다. ‘설정 열기’를 누르면 Android AICore 앱 정보가 열립니다. 저장 공간 → 데이터 삭제를 누르면 모델이 지워지고, 이 휴대폰에서 Gemini Nano를 쓰는 다른 앱도 다시 받아야 합니다." }),
+      el("div.row", {},
+        el("button.btn.primary", { type: "button", onclick: nanoOpenAICore }, "설정 열기"),
+        el("button.btn", { type: "button", onclick: () => { state.nanoRemove = false; render(); } }, "취소"))));
+  }
+  return box;
+}
+
+async function nanoClearCache() {
+  state.nanoClearing = true; state.error = null; state.message = null; render();
+  const r = await api.nanoClearCache().catch((err) => ({ ok: false, error: String(err?.message ?? err) }));
+  state.nanoClearing = false;
+  if (r.ok) state.message = "Folane이 기기 안 AI에 남긴 임시 기억을 지웠습니다. 모델은 그대로 있습니다."; else state.error = r.error;
+  render();
+}
+
+async function nanoOpenAICore() {
+  const r = await api.nanoOpenAICore().catch(() => ({ ok: false }));
+  if (!r.ok || r.value === false) state.error = "Android AICore 설정을 열지 못했습니다. 설정 → 애플리케이션 → Android AICore → 저장 공간에서 지우십시오.";
+  else { state.nanoRemove = false; state.message = "지운 뒤 Folane으로 돌아오면 이 칸이 ‘모델 받기 전’으로 바뀝니다."; }
+  render();
+}
+/** 왜 따로 받는지(사용자 “이걸 왜 따로 받아야 하는 거지?”) */
+const NANO_WHY = "Gemini Nano는 휴대폰의 Google AICore가 받아 두는 모델입니다. 이미 받아 둔 모델이 있으면 받지 않고 그대로 쓰고, 한 번 받으면 이 휴대폰의 다른 앱도 같이 씁니다. 크기는 받기를 시작하면 표시됩니다(보통 수 GB). 와이파이에서 받으십시오.";
+
+/** 기기 안 AI 칸: 지금 상태와 ‘모델 받기’ */
+function nanoBlock(d) {
+  const status = d.status ?? "unavailable";
+  if (status === "unknown") return el("div.nano-box", {}, el("div.row", {}, el("span.spin", { "aria-hidden": "true" }), el("span", { text: "이 휴대폰에서 Gemini Nano를 쓸 수 있는지 확인하는 중입니다…" })), nanoDevices());
+  if (status === "available") return el("div.nano-box", {}, nanoAgeRow(), el("div.hint", { text: "이 휴대폰에 Gemini Nano가 준비돼 있습니다. ‘연결 확인’ 뒤 저장하면 이 AI로 답합니다. 긴 문서 전체 요약처럼 글이 많은 일은 앞부분만 보고 답합니다." }), nanoInstalled(d), nanoDevices());
+  if (status === "downloading") {
+    // 받는 중에는 5초마다 다시 물어 다 받았는지 본다(앱을 다시 열면 받기 완료 알림을 못 받는다)
+    clearTimeout(nanoPoll);
+    nanoPoll = setTimeout(() => { if (state.chosen === "nano") nanoRefresh(); }, 5000);
+    const known = d.total > 0;
+    if (known) { try { localStorage.setItem(NANO_SIZE_KEY, String(d.total)); } catch { /* 기억 못 함 */ } }
+    const pct = known ? Math.min(100, Math.floor((d.done / d.total) * 100)) : null;
+    return el("div.nano-box", {},
+      el("div.row", {}, el("span.spin", { "aria-hidden": "true" }), el("strong", { text: known ? `Gemini Nano를 받는 중입니다 · ${pct}%` : "AICore가 받기를 준비하는 중입니다" })),
+      el("div.nano-bar", { role: "progressbar", "aria-label": "Gemini Nano 받기", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": known ? String(pct) : null },
+        el(`span${known ? "" : ".wait"}`, { style: known ? { width: `${pct}%` } : {} })),
+      el("div.hint", { text: known ? `${nanoSize(d.done)} / ${nanoSize(d.total)} 받음` : "아직 크기를 모릅니다. 와이파이에 연결돼 있고 저장 공간이 넉넉해야 AICore가 받기를 시작합니다. 시작하면 크기와 진행률이 여기 나옵니다." }),
+      el("div.hint", { text: "받는 동안 다른 일을 해도 됩니다. 다 받으면 이 칸이 바뀌고 바로 쓸 수 있습니다." }), nanoDevices());
+  }
+  if (status === "downloadable") {
+    return el("div.nano-box", {}, nanoAgeRow(),
+      d.reason ? el("div.err", { text: d.reason }) : null,
+      el("div.row", {},
+        el(`button.btn.primary${state.nanoBusy ? ".busy" : ""}`, { type: "button", disabled: !!state.nanoBusy || !nanoAdult(), onclick: nanoDownload }, state.nanoBusy ? "요청하는 중…" : "모델 받기"),
+        el("button.btn", { type: "button", disabled: !!state.nanoBusy, onclick: nanoRefresh }, "다시 찾기")),
+      el("div.hint", { text: NANO_WHY }), nanoDevices());
+  }
+  return el("div.nano-box", {},
+    el("div.err", { text: d.reason || "이 휴대폰에서는 Gemini Nano를 쓸 수 없습니다." }),
+    nanoDevices(),
+    el("div.hint", { text: "되는 휴대폰인데 이 문구가 보이면 설정 → Google → 모든 서비스 → 시스템 서비스에서 Android AICore를 업데이트하고 잠시 뒤 ‘다시 확인’을 누르십시오." }),
+    el("div.row", {}, el("button.btn", { type: "button", onclick: nanoRefresh }, "다시 확인")));
+}
+
+async function nanoDownload() {
+  state.nanoBusy = true; state.error = null; state.message = null; render();
+  const r = await api.nanoDownload().catch((err) => ({ ok: false, error: String(err?.message ?? err) }));
+  state.nanoBusy = false;
+  if (!r.ok) state.error = r.error; else state.status = r.value;
+  render();
+}
+
+async function nanoRefresh() {
+  state.nanoAsked = true;
+  const r = await api.nanoCheck().catch((err) => ({ ok: false, error: String(err?.message ?? err) }));
+  // 묻는 사이 다른 AI로 옮겼으면 그 칸(입력 중인 키)을 건드리지 않는다
+  if (state.chosen !== "nano") { if (r.ok) state.status = r.value; return; }
+  if (!r.ok) state.error = r.error; else { state.status = r.value; state.error = null; }
+  pick("nano", true);
+}
+
 async function clearKey() {
   const r = await api.save({ provider: state.chosen, key: "" });
   if (r.ok) { state.status = r.value; state.message = "이 기기에서 키를 지웠습니다."; pick(state.chosen, true); }
@@ -201,6 +327,8 @@ function render() {
         acc.sharing ? null : el("button.btn", { type: "button", onclick: () => chatgptSignIn(true) }, "플랜 사용 허락하기"),
         el("button.link-btn", { type: "button", text: "로그아웃", onclick: chatgptSignOut })));
     }
+  } else if (p.onDevice) {
+    fields.append(nanoBlock(p.device ?? {}));
   } else if (p.needsKey) {
     const input = el("input", { type: "password", value: state.key, placeholder: p.hasKey ? "저장된 키가 있습니다 (바꾸려면 새 키를 붙여 넣기)" : `${p.label} API 키 붙여 넣기`, autocomplete: "off", spellcheck: "false", "aria-label": "API 키" });
     // 키를 붙여 넣는 동안은 다시 그리지 않고(입력 칸 포커스 유지) 단추만 살린다
@@ -223,7 +351,7 @@ function render() {
       el("div.hint", { text: "LM Studio: http://localhost:1234/v1 · Ollama: http://localhost:11434/v1" }));
   }
   const checkBtn = el("button.btn", { type: "button", onclick: check }, state.checking ? "확인하는 중…" : "연결 확인");
-  if (!p.signIn || p.account?.sharing) fields.append(el("div.row", {}, checkBtn));
+  if ((!p.signIn || p.account?.sharing) && (!p.onDevice || p.device?.status === "available")) fields.append(el("div.row", {}, checkBtn));
   if (state.models) {
     const label = (m) => `${m}${m === state.recommended ? " (추천)" : ""}${state.descriptions[m] ? ` — ${state.descriptions[m]}` : ""}`;
     const select = el("select", { "aria-label": "모델" }, state.models.map((m) => el("option", { value: m, text: label(m), selected: m === state.model })));
@@ -238,7 +366,7 @@ function render() {
     p.needsKey && p.hasKey ? el("button.link-btn", { type: "button", text: "이 기기에서 키 지우기", onclick: clearKey }) : el("span"),
     saveBtn));
   function syncButtons() {
-    const noKey = (p.needsKey && !p.hasKey && !state.key) || (p.signIn && !p.account?.sharing);
+    const noKey = (p.needsKey && !p.hasKey && !state.key) || (p.signIn && !p.account?.sharing) || (p.onDevice && (p.device?.status !== "available" || !nanoAdult()));
     checkBtn.disabled = state.checking || noKey;
     saveBtn.disabled = !state.model || noKey;
   }
@@ -254,7 +382,7 @@ function render() {
     el("h2", { text: "개인정보 보호 및 보안" }),
     el("p", { text: "글을 고르고 ✦를 누르면 이 문서 문맥에 맞춰 설명하고, 툴바의 AI 단추로 문서에 대해 물어볼 수 있습니다." }),
     el("div.ai-privacy", {}, iconEl("warning"), el("div", {},
-      el("p", { text: "AI를 쓰면 고른 말과 그 앞뒤 본문(인공지능에 물어보기 칸에서는 고른 범위의 본문)이 고른 인공지능 서비스 회사(Google·OpenAI·Anthropic·xAI)로 보내집니다. 내 컴퓨터 AI는 이 컴퓨터 밖으로 나가지 않습니다." }),
+      el("p", { text: "AI를 쓰면 고른 말과 그 앞뒤 본문(인공지능에 물어보기 칸에서는 고른 범위의 본문)이 고른 인공지능 서비스 회사(Google·OpenAI·Anthropic·xAI)로 보내집니다. 내 컴퓨터 AI와 기기 안 AI(Gemini Nano)는 그 기기 밖으로 나가지 않습니다." }),
       el("p", { text: "키와 ChatGPT 로그인 정보는 이 기기에만 암호화해 둡니다. 앱을 다른 사람에게 줘도 함께 가지 않습니다. Folane은 ChatGPT 비밀번호를 받지 않습니다." }))),
     // 회사마다 보낸 내용을 학습·보관에 쓰는지와 그 출처(1.35.9, 사용자 “각 플랫폼사의 수집 방식이 나온 출처가 하이퍼링크로”)
     el("div.ai-policies", {},

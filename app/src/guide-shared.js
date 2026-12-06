@@ -5,7 +5,10 @@
   // 1.35.13: 윈도우는 오른쪽 위 창 단추 자리를 비우려고 html에 표시를 단다(guide-shell.css)
   document.documentElement.classList.add(`platform-${platform}`);
   if (platform === "win") document.documentElement.classList.add("platform-win32");
-  const latest = () => (window.FOLANE_CHANGES || []).find((release) => release.items?.some((item) => !item.platform || [].concat(item.platform).includes(platform)));
+  // androidOnly(1.38.11): 안드로이드 앱에만 있는 기능(기기 안 AI)은 아이폰·아이패드·웹판에서 빼고 보여 준다
+  const hasNano = typeof window.FolaneNative?.nanoState === "function";
+  const forMe = (item) => (!item.androidOnly || hasNano) && (!item.platform || [].concat(item.platform).includes(platform));
+  const latest = () => (window.FOLANE_CHANGES || []).find((release) => release.items?.some(forMe));
   const pasteLabel = platform === "mac" ? "폴더 링크 붙여넣기…" : "폴더 링크로 추가";
   const remoteSteps = [
     "시작 화면의 ‘Google Drive 연결’을 열고 이 기기에서 사용할 Google 계정을 연결합니다.",
@@ -29,7 +32,7 @@
     const version = element("span", "release-version", entry.version);
     panel.append(label, version);
     const list = element("ul", "release-items");
-    for (const item of entry.items.filter((item) => !item.platform || [].concat(item.platform).includes(platform))) {
+    for (const item of entry.items.filter(forMe)) {
       list.append(element("li", "", item.title));
     }
     panel.append(list);

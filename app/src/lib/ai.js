@@ -29,7 +29,7 @@ export function reportAI(meta = {}) {
 }
 
 /** AI 회사 표시(1.16, 사용자 요청 “어떤 AI를 쓰는지 ChatGPT·Claude·Gemini 아이콘으로”). 내 컴퓨터 AI는 따로 그린 그림 */
-const BRAND_ICON = { gemini: "brandGemini", openai: "brandOpenai", chatgpt: "brandOpenai", anthropic: "brandClaude", xai: "brandGrok", local: "brandLocal", apple: "sparkle" };
+const BRAND_ICON = { gemini: "brandGemini", openai: "brandOpenai", chatgpt: "brandOpenai", nano: "brandGemini", anthropic: "brandClaude", xai: "brandGrok", local: "brandLocal", apple: "sparkle" };
 export function brandIcon(provider) {
   return iconEl(BRAND_ICON[provider] ?? "sparkle", `brand brand-${provider ?? "none"}`);
 }
@@ -38,7 +38,7 @@ export function brandIcons(providers) {
   return el("span.brand-stack", {}, providers.map((p) => brandIcon(p)));
 }
 
-export const PROVIDER_SHORT = { gemini: "Gemini", openai: "ChatGPT", chatgpt: "ChatGPT 구독", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" };
+export const PROVIDER_SHORT = { gemini: "Gemini", openai: "ChatGPT", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" };
 
 export function providerLabel(thread) {
   if (!thread) return "AI";

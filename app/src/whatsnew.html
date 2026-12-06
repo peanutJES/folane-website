@@ -163,7 +163,9 @@
   const me = mobile ? "android" : platform === "mac" ? "mac" : "win";
   // 웹판(2026-12-05)은 휴대폰 항목에 더해 "web" 항목도 본다(웹에만 해당하는 바뀐 점)
   const mine = document.documentElement.classList.contains("platform-web") ? [me, "web"] : [me];
-  const forMe = (it) => !it.platform || [].concat(it.platform).some((p) => mine.includes(p));
+  // androidOnly(1.38.11 기기 안 AI): 안드로이드 앱에만 있는 기능은 아이폰·아이패드·웹판에서 빼고 보여 준다
+  const androidApp = typeof window.FolaneNative?.nanoState === "function";
+  const forMe = (it) => (!it.androidOnly || androidApp) && (!it.platform || [].concat(it.platform).some((p) => mine.includes(p)));
   const all = (window.FOLANE_CHANGES || []).map((v) => ({ ...v, items: v.items.filter(forMe) })).filter((v) => v.items.length);
   const list = from ? all.filter((v) => newer(v.version, from) && (!to || atMost(v.version, to))) : all.filter((v) => v.version === to).slice(0, 1);
   const latest = list[0];
