@@ -217,12 +217,15 @@ export class DocTranslator {
         rules,
         el("button.btn.small", { type: "button", text: "기본값으로", onclick: () => { rules.value = settings.defaultRules; } })));
     // 여러 AI로 나눠 번역(1.12): 준비된 AI가 둘 넘으면 쪽 범위를 AI마다 나눠 맡긴다(처음엔 고르게)
+    // 1.38.13: ChatGPT 구독으로 로그인해 둔 상태에서 예전 OpenAI API 키도 남아 있으면, 따로 고르지 않은 한 유료 API 키는 기본 분담에서 뺀다
     const ready = status.readyIds ?? [];
-    const share = ready.length >= 2 ? { on: el("input", { type: "checkbox", checked: status.team?.chosen?.length ? status.team.members.length >= 2 : true }), rows: ready.map((id) => ({
-      id, use: el("input", { type: "checkbox", checked: !status.team?.chosen?.length || status.team.chosen.includes(id) }),
+    const defaultUse = (id) => (status.team?.chosen?.length ? status.team.chosen.includes(id) : !(id === "openai" && ready.includes("chatgpt")));
+    const shareRows = ready.length >= 2 ? ready.map((id) => ({
+      id, use: el("input", { type: "checkbox", checked: defaultUse(id) }),
       from: el("input.tr-num", { type: "number", min: "1", max: String(total), "aria-label": `${status.providers[id].short} 시작 쪽` }),
       to: el("input.tr-num", { type: "number", min: "1", max: String(total), "aria-label": `${status.providers[id].short} 끝 쪽` }),
-    })) } : null;
+    })) : null;
+    const share = shareRows ? { on: el("input", { type: "checkbox", checked: shareRows.filter((r) => r.use.checked).length >= 2 }), rows: shareRows } : null;
     const range = () => {
       const mode = overlay.querySelector("input[name=tr-scope]:checked")?.value ?? "all";
       if (mode === "page") return [current, current];
@@ -364,7 +367,7 @@ export class DocTranslator {
       // 남은 시간은 문단을 조금 옮긴 뒤부터, 지금까지의 빠르기로 어림한다
       const moved = p.done - job.trStart.done, took = (Date.now() - job.trStart.at) / 1000;
       const left = moved > 0 && p.done < p.total && took > 3 ? (took / moved) * (p.total - p.done) : null;
-      const who = { gemini: "Gemini", openai: "ChatGPT", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" }[p.provider] ?? null;
+      const who = { gemini: "Gemini", openai: "ChatGPT", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" }[p.provider] ?? null;
       this.progressBanner([`문단 ${p.done}/${p.total}`, p.page != null ? `${p.page + 1}쪽까지` : null,
         left !== null ? `약 ${left < 60 ? `${Math.max(1, Math.round(left))}초` : `${Math.round(left / 60)}분`} 남음` : p.done ? null : "AI에게 보내는 중", who].filter(Boolean).join(" · "), p.done, p.total, "translate");
       if (p.last) {

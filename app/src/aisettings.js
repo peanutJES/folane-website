@@ -160,7 +160,11 @@ async function chatgptSignIn(reconsent = false) {
   if (!r.ok) { state.message = null; state.error = r.error; render(); return; }
   state.status = r.value.status;
   const acc = r.value.account;
-  state.message = acc.sharing ? `${acc.email ?? "ChatGPT 계정"}으로 로그인했습니다. 모델을 고르고 저장하십시오.` : null;
+  state.message = acc.sharing
+    ? (state.status?.provider === "chatgpt"
+      ? `${acc.email ?? "ChatGPT 계정"}으로 로그인해 바로 쓸 수 있습니다. 다른 모델을 쓰려면 골라서 저장하십시오.`
+      : `${acc.email ?? "ChatGPT 계정"}으로 로그인했습니다. 이 AI로 답을 받으려면 ‘저장하고 이 AI 쓰기’를 누르십시오.`)
+    : null;
   if (!acc.sharing) state.error = "로그인은 됐지만 Folane이 ChatGPT 플랜을 쓰도록 허락하지 않았습니다. ‘플랜 사용 허락하기’를 눌러 다시 허락하십시오.";
   pick("chatgpt", true);
 }
@@ -322,7 +326,7 @@ function render() {
         el("div.hint", { text: "기본 브라우저에서 OpenAI 로그인 화면이 열립니다. Folane은 비밀번호를 받지 않고, 허락받은 연결 정보만 이 기기에 암호화해 둡니다. ChatGPT Plus·Pro 등 플랜 사용량으로 답을 받고, 한도를 다 쓰면 멈춥니다(유료 API로 넘기지 않습니다). 소리로 읽기의 AI 목소리는 이 연결로 만들 수 없습니다." }));
     } else {
       fields.append(el("div.siwc-on", {}, brandIcon("openai"),
-        el("div", {}, el("strong", { text: acc.sharing ? "ChatGPT 플랜으로 쓰는 중" : "로그인됨 · 플랜 사용 허락 전" }), el("div.hint", { text: [acc.name, acc.email].filter(Boolean).join(" · ") || "ChatGPT 계정" })),
+        el("div", {}, el("strong", { text: acc.sharing ? (st.provider === "chatgpt" ? "ChatGPT 플랜으로 쓰는 중" : "ChatGPT 플랜 연결됨") : "로그인됨 · 플랜 사용 허락 전" }), el("div.hint", { text: [acc.name, acc.email].filter(Boolean).join(" · ") || "ChatGPT 계정" })),
         el("button.link-btn", { type: "button", text: "사용량 보기", title: "chatgpt.com 설정의 사용량 쪽을 엽니다", onclick: () => api.chatgptUsage() }),
         acc.sharing ? null : el("button.btn", { type: "button", onclick: () => chatgptSignIn(true) }, "플랜 사용 허락하기"),
         el("button.link-btn", { type: "button", text: "로그아웃", onclick: chatgptSignOut })));
