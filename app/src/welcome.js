@@ -1,6 +1,14 @@
 // 파일 없이 연 창: 열기 버튼, 최근 PDF, 끌어다 놓기, 사용 방법
 import { el, iconEl } from "./lib/util.js";
 import { brandIcon, brandIcons } from "./lib/ai.js";
+import { speechChoice, voiceLabel } from "./lib/freevoice.js";
+
+/** 시작 화면에 보일 읽기 목소리 { engine: "device" | "free", voice } */
+async function voiceChoice() {
+  const r = await window.yeobaek.ai?.speechSettings?.().catch(() => null);
+  if (!r?.ok) return null;
+  return speechChoice(r.value).catch(() => null);
+}
 
 export class Welcome {
   constructor(root, info = null) {
@@ -195,13 +203,13 @@ export class Welcome {
     const [up, ai, sp] = await Promise.all([
       window.yeobaek.update?.check?.().catch((e) => ({ status: "error", error: String(e) })) ?? null,
       window.yeobaek.ai?.status?.().catch(() => null),
-      window.yeobaek.ai?.speechSettings?.().catch(() => null),
+      voiceChoice(),
     ]);
-    this.renderStatus(up ?? { status: "idle" }, ai, sp?.ok ? sp.value : null);
+    this.renderStatus(up ?? { status: "idle" }, ai, sp);
     // AI 설정 창에서 바꾸면 다시 그린다
     window.yeobaek.on?.("ai:changed", async () => {
-      const [a, v] = await Promise.all([window.yeobaek.ai.status().catch(() => null), window.yeobaek.ai.speechSettings?.().catch(() => null)]);
-      this.renderStatus(up ?? { status: "idle" }, a, v?.ok ? v.value : null);
+      const [a, v] = await Promise.all([window.yeobaek.ai.status().catch(() => null), voiceChoice()]);
+      this.renderStatus(up ?? { status: "idle" }, a, v);
     });
   }
 
@@ -222,7 +230,7 @@ export class Welcome {
     const aiValue = ai?.ready
       ? [merged ? brandIcons(ai.team.members) : brandIcon(ai.provider), el("span", { text: merged ? `${ai.team.members.map((id) => ai.providers[id].short).join("·")} 함께` : ai.label })]
       : [el("span.ws-warn", { text: "AI가 아직 연결되지 않았습니다" })];
-    const voice = sp ? (sp.engine === "device" ? "기기 목소리(무료)" : `${sp.engine === "gemini" ? "Gemini" : "ChatGPT"} · ${sp.voices?.find((v) => v.id === sp.voice)?.label.split(" · ")[0] ?? sp.voice} · ${sp.price ?? ""}`) : null;
+    const voice = sp ? (sp.engine === "free" ? `무료 AI 목소리 · ${voiceLabel(sp.voice)}` : "기기 목소리(무료)") : null;
     this.status.replaceChildren(
       row("지금 버전", el("span", { text: `Folane ${current}` })),
       row("업데이트", el(`span.ws-up.${up.status}`, { text: upText }),

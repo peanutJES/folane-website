@@ -570,7 +570,7 @@
     const sub = info.platform === "android" || info.siwc === false ? "" : `<div class="cloud featured">
         <div class="top"><h3>ChatGPT 구독으로 로그인</h3>${info.current?.provider === "chatgpt" && info.current?.ready ? '<span class="tag have">쓰는 중</span>' : '<span class="price" style="color:var(--green)">키 없이 · 내 플랜으로</span>'}</div>
         <div class="sub">ChatGPT Plus·Pro 등을 구독 중이면 API 키 없이 로그인만으로 씁니다. 플랜 한도 안에서 답하고, 넘으면 멈춥니다(유료 API로 넘기지 않습니다).</div>
-        <div class="muted">OpenAI 공식 ‘Sign in with ChatGPT’입니다. 로그인은 브라우저의 OpenAI 화면에서 하고, Folane은 비밀번호를 받지 않습니다. 소리로 읽기 목소리는 이 연결로 만들 수 없습니다.</div>
+        <div class="muted">OpenAI 공식 ‘Sign in with ChatGPT’입니다. 로그인은 브라우저의 OpenAI 화면에서 하고, Folane은 비밀번호를 받지 않습니다.</div>
         <div><button class="btn small primary" data-key="chatgpt" type="button">로그인하러 가기</button></div>
       </div>`;
     // 1.38.11: 지원 휴대폰이면 기기 안 AI(Gemini Nano)를 맨 위에 — 키·요금 없이

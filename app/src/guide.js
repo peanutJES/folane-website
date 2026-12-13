@@ -101,6 +101,28 @@ const GUIDES = [
         title: "노션 설정은 따로 한 단추", text: "‘노션 설정’ 단추에서 노션 연결과 보낼 페이지를 정합니다. 연결한 뒤에는 인용 노트 › 내보내기 › ‘노션 Folane 문헌에 보내기’로 자료마다 한 줄씩 쌓입니다. 다시 보내면 새로 칠한 문장만 더합니다.", next: "완료" },
     ],
   },
+  // 1.38.15(사용자 “새로운 기능들은 앞으로 gif를 만들어서… 다시 보기를 지원해야”): 단계마다 움직이는 그림, 그림 아래 ‘다시 보기’
+  {
+    version: "1.38.15",
+    title: "1.38.15에서 새로 생긴 것",
+    summary: "AI가 근거를 따져 답하는 방식, 문서로 만들기(마인드맵·퀴즈·팟캐스트), 함께 보낸 문서 옆 창, 탭 순서 바꾸기, AI별로 되는 것을 움직이는 그림과 함께 짚어 봅니다. 1분 30초쯤 걸립니다.",
+    steps: [
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".ai-skills") ?? r.aiButton, gif: "assets/ai-skills.gif", gifAlt: "답하게 하기 단추를 누르자 AI가 결론, 쪽 근거, 다른 해석 순서로 답하는 모습",
+        title: "AI가 더 정확하게 답합니다", text: "AI는 답하기 전에 질문이 묻는 범위를 정하고, 본문에서 근거 문장을 찾고, 그 문장이 정말 결론까지 말하는지 따집니다. 그래서 결론을 먼저 말하고 근거를 쪽과 구절로 대며, 해석이 갈리는 곳은 밝힙니다. 질문에 맞춰 요약, 비유, 단계별 설명, 반론 따지기, 글 다듬기, 30초 소개를 스스로 고르고, ‘이렇게 답하게 하기’ 단추로 바로 시킬 수도 있습니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".st-box") ?? r.aiButton, gif: "assets/ai-studio.gif", gifAlt: "문서로 만들기에서 마인드맵을 만들고 가지를 펴고, 퀴즈 보기를 눌러 정답을 보는 모습",
+        title: "문서로 만들기", text: "AI 칸의 ‘문서로 만들기’에서 마인드맵·학습 가이드·브리핑·자주 묻는 질문·연표·퀴즈·외우기 카드를 만듭니다. 만드는 동안 무엇을 몇 개 만들었는지 보이고, 다 만들면 마인드맵은 펴고 접고, 퀴즈는 풀고, 카드는 뒤집을 수 있습니다. 마인드맵 항목을 누르면 그 내용을 이어 묻습니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".st-tile") ?? r.aiButton, gif: "assets/ai-podcast.gif", gifAlt: "팟캐스트 대본을 만들고 무료 AI 목소리를 받은 뒤 음성을 만들어 저장하는 모습",
+        title: "팟캐스트", text: "‘팟캐스트’는 두 사람이 이 문서를 이야기하는 대본을 씁니다. 대본은 어느 AI든 쓰고, 음성은 ‘소리로 읽기’에서 무료 AI 목소리를 한 번 받으면 이 기기에서 만듭니다. 만든 음성은 바로 듣거나 파일로 저장합니다.",
+        act: { label: "소리로 읽기 열기", run: () => window.yeobaek.ai.openSettings?.(null, "speech") }, next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".ai-attach, .ai-plus") ?? r.aiButton, gif: "assets/ai-attach-beside.gif", gifAlt: "AI에게 문서를 함께 보내자 옆 창에 열리고, 답의 근거를 누르자 그 문서의 구절이 칠해지는 모습",
+        title: "함께 보낸 문서는 옆 창에", text: "AI에게 PDF를 함께 보내면 그 문서가 옆 창에 열려 나란히 견줘 볼 수 있습니다. 답의 근거 ‘《파일 이름》 N쪽’을 누르면 그 문서의 그 자리로 가서 구절을 칠해 보이고, 칠한 표시는 10초 뒤 저절로 사라집니다. 메모로 남긴 답에서 눌러도 같습니다.", next: "다음" },
+      { target: (r) => document.querySelector(".tabs-strip, .tab-strip") ?? r.stage, gif: "assets/tab-reorder.gif", gifAlt: "탭을 끌어 맨 앞으로 옮기는 모습",
+        title: "탭 순서 바꾸기", text: "열린 문서 탭을 끌어 놓으면 순서가 바뀝니다.", next: "다음" },
+      { target: (r) => r.aiButton, gif: "assets/ai-abilities.gif", gifAlt: "AI 설정의 AI별로 되는 것 표와, 종료된 모델을 알리는 안내",
+        title: "AI별로 되는 것", text: "AI 설정 › ‘AI별로 되는 것’에서 AI마다 긴 문서·그림 읽기·문서로 만들기가 어디까지 되는지와 비용을 봅니다. 회사가 종료를 알린 모델은 종료일부터 목록에서 빠지고, 쓰던 모델이 종료되면 같은 회사의 최신 모델로 바꾼 뒤 언제부터 종료됐는지 알려 드립니다.",
+        act: { label: "AI별로 되는 것 보기", run: () => window.yeobaek.ai.openSettings?.(null, "abilities") }, next: "마치기" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];
@@ -124,6 +146,13 @@ export class Guide {
         el("button.btn", { type: "button", text: "나중에", onclick: () => box.remove() }),
         el("button.btn.primary", { type: "button", text: "따라 해 보기", onclick: () => { box.remove(); this.start(); } })));
     document.body.append(box);
+  }
+
+  /** 움직이는 그림과 ‘다시 보기’(1.38.15, 사용자 “다시 보기를 지원해야”): 누르면 그림을 처음부터 다시 튼다 */
+  gifBox(step) {
+    const img = el("img.guide-gif", { src: step.gif, alt: step.gifAlt ?? "", width: 840, height: 520, decoding: "async", onload: () => this.place() });
+    const again = el("button.link-btn.guide-replay", { type: "button", text: "다시 보기", onclick: () => { img.src = `${step.gif}?r=${Date.now()}`; } });
+    return el("div.guide-gif-box", {}, img, again);
   }
 
   start(guide = latestGuide()) {
@@ -188,7 +217,7 @@ export class Guide {
       el("div.guide-step", { text: `${k + 1} / ${guide.steps.length}` }),
       el("strong", { text: step.title }),
       el("p", { text: step.text }),
-      step.gif ? el("img.guide-gif", { src: step.gif, alt: step.gifAlt ?? "", width: 840, height: 520, decoding: "async", onload: () => this.place() }) : null,
+      step.gif ? this.gifBox(step) : null,
       actions);
     this.place();
     // 대상이 움직이거나(막대·창) 나중에 뜨면 따라간다

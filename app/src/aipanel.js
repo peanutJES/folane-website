@@ -8,6 +8,7 @@ import { popMenu } from "./rail.js";
 import { extractOffice } from "./lib/docread.js";
 import { AskPopup } from "./askpop.js";
 import { obsidianMode, logAIThread, openObsidianSheet, OBSIDIAN_ICON } from "./obsidian-ui.js";
+import { STUDIO_TOOLS, openBlock, buildingNode, updateBuilding } from "./lib/studio.js";
 
 /** + 메뉴의 자료 종류(1.21.26, 사용자 요청 “한글·PDF·엑셀·워드 아이콘이 나오게”). 색은 각 프로그램이 쓰는 색에 맞췄다 */
 export const ATTACH_KINDS = [
@@ -71,6 +72,15 @@ const QUICK = [
   "이 대목이 어디서 왜 이해하기 어려운지 짚고 풀어 줘",
   TRANSLATE,
 ];
+/** 답하기 방식(1.38.15). AI는 질문을 보고 알아서 고르고(ai.js SKILL_RULE), 여기서는 바로 시킬 수 있게 단추로도 둔다 */
+const SKILL_ASKS = [
+  { label: "핵심만 압축", q: "이 문서의 핵심 주장과 근거를 짜임대로 압축해 정리해 줘" },
+  { label: "비유로 풀기", q: "이 부분의 어려운 개념을 일상 비유로 풀어 주고, 비유가 어긋나는 곳도 짚어 줘" },
+  { label: "단계로 이해", q: "이 부분을 내가 아는 것에서 시작해 한 단계씩 이해하도록 설명해 줘" },
+  { label: "주장 따져 보기", q: "이 부분의 주장을 근거·전제로 나누고, 반례와 다른 해석으로 따져 봐 줘" },
+  { label: "내 글 다듬기", q: "아래 내 글을 뜻과 말투는 그대로 두고 매끄럽게 다듬어 줘:\n" },
+  { label: "30초 소개", q: "이 문서를 처음 듣는 사람에게 30초 안에 소개하는 말로 정리해 줘" },
+];
 /** 한 번에 보내는 본문 글자 수 상한. 넘으면 자르고 화면에 알린다. 내 컴퓨터 AI는 문맥이 짧아 더 적게. */
 const LIMIT = { cloud: 120000, local: 14000 };
 
@@ -84,6 +94,10 @@ export class AIPanel {
     this.notice = null;
     /** 다음 질문과 함께 보낼 첨부: { name, text } 또는 { name, image: { mime, data } } */
     this.attachments = [];
+    /** 첨부한 문서 이름 → 파일 자리(답의 ‘《이름》 N쪽’ 단추가 그 문서를 옆 창에 연다, 1.38.15) */
+    this.attachedPaths = {};
+    // 마인드맵 항목을 누르면 그 내용을 이어 묻는다(lib/studio.js)
+    window.addEventListener("folane:studio-ask", (e) => { if (!this.node.classList.contains("hidden") && e.detail?.question) this.ask(e.detail.question); });
     // 답에서 글을 고르면 그 부분을 이어 묻는다: 정한 질문이면 바로 보내고, 아니면 입력 칸에 인용을 넣는다
     // 1.24(사용자 요청): 채팅 창에 잇지 않고 옮기고 크기를 바꿀 수 있는 따로 창(AskPopup)에서 묻는다. 그 창에서 더 묻고 메모로 남긴다
     sideAsk(this.node, (quote, q) => {
@@ -106,6 +120,7 @@ export class AIPanel {
   /** PDF는 글을 뽑고, 그림은 줄여 담는다. 내 컴퓨터 AI는 그림을 못 읽고 글도 짧게만 받는다. */
   async attach(items) {
     const limit = this.status?.provider === "local" ? 12000 : 40000;
+    const beside = [];
     for (const it of items) {
       if (it.error) { this.reader.toast(`‘${it.name}’: ${it.error}`, 4200); continue; }
       try {
@@ -120,6 +135,7 @@ export class AIPanel {
           pdf.loadingTask.destroy();
           if (!cleanText(text.replace(/\[\d+쪽\]/g, ""))) { this.reader.toast(`‘${it.name}’에서 글을 읽지 못했습니다. 스캔한 PDF면 Folane에서 열어 글자 인식을 먼저 하십시오.`, 5200); continue; }
           this.attachments.push({ name: it.name, text: text.slice(0, limit) });
+          if (it.path) { beside.push(it.path); this.attachedPaths[it.name] = it.path; }
         } else if (it.kind === "office") {
           const bytes = Uint8Array.from(atob(it.data), (c) => c.charCodeAt(0));
           // 줄·탭(엑셀 칸)은 살린다
@@ -127,6 +143,7 @@ export class AIPanel {
           if (!text) { this.reader.toast(`‘${it.name}’에 글이 없습니다.`, 4200); continue; }
           if (text.length > limit) this.reader.toast(`‘${it.name}’ 문서가 길어 앞에서 ${limit.toLocaleString()}자까지만 보냅니다.`, 4200);
           this.attachments.push({ name: it.name, text: text.slice(0, limit) });
+          if (it.path) { beside.push(it.path); this.attachedPaths[it.name] = it.path; }
         } else if (it.kind === "text") {
           this.attachments.push({ name: it.name, text: it.text.slice(0, limit) });
         } else if (it.kind === "image") {
@@ -140,6 +157,11 @@ export class AIPanel {
       }
     }
     this.render();
+    // 첨부한 PDF·한글 문서는 옆 창에 열어 견주어 보게 한다(맥·윈도우. 휴대폰·웹은 파일 자리를 몰라 열지 않는다)
+    if (beside.length && window.yeobaek.ai.openBeside) {
+      const n = await window.yeobaek.ai.openBeside(beside, null).catch(() => 0);
+      if (n) this.reader.toast(n > 1 ? `첨부한 문서 ${n}개를 옆 창에 열었습니다.` : "첨부한 문서를 옆 창에 열었습니다.", 3200);
+    }
   }
 
   async chooseAttachments(kind) {
@@ -186,8 +208,9 @@ export class AIPanel {
     const text = this.attachments.filter((a) => a.text).map((a) => `[${a.name}]\n"""\n${a.text}\n"""`).join("\n\n");
     const images = this.status?.provider === "local" ? [] : this.attachments.filter((a) => a.image).map((a) => a.image);
     const items = this.attachments;
+    const paths = Object.fromEntries(files.filter((n) => this.attachedPaths[n]).map((n) => [n, this.attachedPaths[n]]));
     this.attachments = [];
-    return { files, text: text || undefined, images: images.length ? images : undefined, items };
+    return { files, text: text || undefined, images: images.length ? images : undefined, items, paths: Object.keys(paths).length ? paths : undefined };
   }
 
   get open() { return !this.node.classList.contains("hidden"); }
@@ -273,7 +296,13 @@ export class AIPanel {
     if (!this.thread && !this.job && !this.rangeAsk) {
       const hint = picked ? "‘이 부분’은 고른 글을 가리킵니다. 자주 쓰는 질문:" : "‘이 부분’은 지금 보는 쪽을 가리킵니다. 글을 드래그해 고르면 그 대목을 중심으로 답합니다. 자주 쓰는 질문:";
       log.append(el("div.ai-hint", {}, el("p", { text: hint }),
-        el("div.ai-quick", {}, QUICK.map((q) => el("button.chip", { type: "button", onclick: () => this.ask(q) }, q)))));
+        el("div.ai-quick", {}, QUICK.map((q) => el("button.chip", { type: "button", onclick: () => this.ask(q) }, q))),
+        el("p.ai-skill-head", { text: "이렇게 답하게 하기" }),
+        el("div.ai-quick.ai-skills", {}, SKILL_ASKS.map((k) => el("button.chip", { type: "button", title: k.q.trim(), onclick: () => {
+          // 글을 붙여 넣어야 하는 것은 입력 칸에 넣어 두고, 나머지는 바로 묻는다
+          if (k.q.endsWith("\n")) { if (this.input) { this.input.value = k.q; this.input.focus(); this.input.dispatchEvent(new Event("input")); } return; }
+          this.ask(k.q);
+        } }, k.label)))), this.studioTiles(st));
     }
     if (this.thread) {
       const first = { role: "user", text: this.thread.question, files: this.thread.attachedFiles };
@@ -291,6 +320,14 @@ export class AIPanel {
     if (this.rangeAsk && !this.job && !this.thread) log.append(richText("div.q.fresh", this.rangeAsk.question), this.rangeCard());
     if (this.error) log.append(el("div.err", { text: this.error }));
     if (this.notice) log.append(el("div.ai-notice", { text: this.notice }));
+    // 1.38.15: 쓰던 모델이 종료돼 다른 모델로 바꿨으면 한 번 알린다
+    const rn = this.status?.retiredNotice;
+    if (rn) log.append(el("div.ai-retired", { role: "status" },
+      el("p", {}, el("strong", { text: `‘${rn.model}’ 모델은 ${rn.caught ? `${rn.fromText}부터 ${rn.label}에서 더 쓸 수 없습니다` : `${rn.fromText}부터 종료되어 쓸 수 없습니다`}.` }),
+        document.createTextNode(rn.now ? ` 같은 회사의 ‘${rn.now}’로 바꿨습니다. 다른 모델을 쓰려면 AI 설정에서 고르십시오.` : " AI 설정에서 다른 모델을 고르십시오.")),
+      el("div.row", {},
+        el("button.link-btn", { type: "button", text: "AI 설정", onclick: () => window.yeobaek.ai.openSettings?.() }),
+        el("button.link-btn", { type: "button", text: "확인", onclick: async () => { this.status = await window.yeobaek.ai.dismissRetired(); this.render(); } }))));
     // 비어 있으면 권하는 다음 질문을 회색으로 보여 주고 Tab으로 받는다. 보내면 칸을 비운다.
     const hint = this.job ? null : this.suggestion();
     this.input = el("textarea.ai-input", { rows: "1", placeholder: hint ? `${hint}   ⇥ Tab` : this.thread ? "이어서 묻기… (Enter 보내기, Shift+Enter 줄 바꿈)" : "이 문서에 대해 묻기… (Enter 보내기)", "aria-label": "AI에게 묻기" });
@@ -363,6 +400,17 @@ export class AIPanel {
     const log = this.node.querySelector(".ai-log");
     const atBottom = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
     const body = job.text.replace(/\n\n\(\d+\/\d+\)$/, "");
+    // 1.38.15: 마인드맵·퀴즈·카드·대본·도식은 다 올 때까지 움직이는 ‘만드는 중’ 화면과 센 개수를 보인다(같은 노드를 계속 써서 움직임이 끊기지 않게)
+    const open = openBlock(body, job.studio);
+    if (open) {
+      if (this.buildNode?.dataset.kind !== open.kind) this.buildNode = buildingNode(open.kind);
+      updateBuilding(this.buildNode, open.inside);
+      this.streamNode.replaceChildren(...(open.before.trim() ? [renderAnswer(open.before)] : []), this.buildNode);
+      this.tickStatus();
+      if (follow && atBottom && log) log.scrollTop = log.scrollHeight;
+      return;
+    }
+    this.buildNode = null;
     this.streamNode.replaceChildren(...(body ? [renderAnswer(body)] : []));
     if (body) {
       const last = this.streamNode.querySelector(".md > :last-child") ?? this.streamNode;
@@ -382,7 +430,7 @@ export class AIPanel {
     const keep = el("button.link-btn", { type: "button", text: "메모로 남기기", onclick: () => this.keepAsNote(msg.text) });
     const meta = msg.ms ? el("span.a-meta", { text: `${msg.who ? `${msg.who} · ` : ""}${(msg.ms / 1000).toFixed(1)}초` }) : null;
     const report = el("button.link-btn.a-report", { type: "button", text: "신고", title: "부적절하거나 틀린 AI 답을 알리십시오", onclick: () => reportAI({ provider: this.thread?.provider, model: this.thread?.model, version: this.reader.info?.version }) });
-    return el(`div.a${fresh ? ".fresh" : ""}`, {}, renderAnswer(msg.text), el("div.a-tools", {}, keep, copy, meta, report));
+    return el(`div.a${fresh ? ".fresh" : ""}`, {}, renderAnswer(msg.text, { title: this.reader.doc?.name }), el("div.a-tools", {}, keep, copy, meta, report));
   }
 
   /** 멈추기: 본문을 모으는 중(아직 보내기 전)이면 그냥 그만둔다 */
@@ -600,6 +648,29 @@ export class AIPanel {
     this.render();
   }
 
+  /**
+   * 문서로 만들기(1.38.15): 팟캐스트·마인드맵·학습 가이드 등. 대화에는 짧은 이름만 남기고 자세한 지시는 메인(ai.js STUDIO)이 붙인다.
+   * 고른 AI·무료 AI 목소리에 따라 되는 것과 안내를 함께 보인다
+   */
+  studioTiles(st) {
+    const small = ["local", "apple", "nano"].includes(st?.provider);
+    const box = el("div.st-box", {}, el("div.st-title", { text: "문서로 만들기" }),
+      el("div.st-grid", {}, STUDIO_TOOLS.map((t) => {
+        const b = el("button.st-tile", { type: "button", title: t.note, "data-tool": t.id }, el("span.st-label", { text: t.label }), el("span.st-sub", { text: t.note }));
+        b.addEventListener("click", () => this.ask(t.ask, { studio: t.id }));
+        return b;
+      })));
+    const notes = el("div.st-notes");
+    if (small) notes.append(el("p", { text: `지금 고른 ${PROVIDER_SHORT[st.provider] ?? "AI"}는 한 번에 읽는 양이 적어 긴 문서는 앞부분만 보고 만듭니다. 긴 문서는 Gemini·ChatGPT·Claude가 낫습니다.` }));
+    box.append(notes);
+    import("./lib/freevoice.js").then((m) => m.freeVoice.state()).catch(() => null).then((v) => {
+      if (v?.installed) return;
+      const tile = box.querySelector('[data-tool="podcast"] .st-sub');
+      if (tile) tile.textContent = "대본은 바로 만듭니다. 음성은 무료 AI 목소리(약 410MB)를 받아야 합니다.";
+    });
+    return box;
+  }
+
   async ask(raw, opts = {}) {
     const question = (raw || "").trim();
     if (question === TRANSLATE && !this.thread && !this.attachments.length) return this.translateScope();
@@ -607,7 +678,7 @@ export class AIPanel {
     this.error = null;
     this.rangeAsk = null;
     const att = opts.att ?? this.takeAttachments();
-    const job = { question, text: "", handle: null, startedAt: Date.now(), stage: null };
+    const job = { question, text: "", handle: null, startedAt: Date.now(), stage: null, studio: opts.studio ?? null };
     let thread;
     if (!this.thread) {
       this.notice = null;
@@ -631,10 +702,10 @@ export class AIPanel {
         this.render();
         return;
       }
-      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [],
-        ...(att.files ? { attachedFiles: att.files, attachedText: att.text, attachedImages: att.images } : {}) };
+      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [], ...(opts.studio ? { studio: opts.studio } : {}),
+        ...(att.files ? { attachedFiles: att.files, attachedText: att.text, attachedImages: att.images } : {}), ...(att.paths ? { attachedPaths: att.paths } : {}) };
     } else {
-      thread = { ...this.thread, messages: [...this.thread.messages, { role: "user", text: question, ...(att.files ? { files: att.files, attachedText: att.text, images: att.images } : {}) }] };
+      thread = { ...this.thread, ...(att.paths ? { attachedPaths: { ...(this.thread.attachedPaths ?? {}), ...att.paths } } : {}), messages: [...this.thread.messages, { role: "user", text: question, ...(opts.studio ? { studio: opts.studio } : {}), ...(att.files ? { files: att.files, attachedText: att.text, images: att.images } : {}) }] };
     }
     this.job = job;
     this.render();

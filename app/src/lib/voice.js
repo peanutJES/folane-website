@@ -1,14 +1,17 @@
 // 음성(1.14): 소리로 읽기(윈도우 목소리), 녹음(마이크 → AAC m4a, 안 되면 16kHz 한 채널 WAV). 맥판 Voice.swift와 같은 일.
 // 1.14.2: WAV는 1분에 2MB 가까이라 PDF가 금방 커져서, 맥처럼 AAC로 압축해 녹음하고 한도를 60분으로 늘렸다(사용자 요청).
-// 1.15: AI 목소리(Gemini·ChatGPT)를 고르면 글을 토막 내어 AI에 보내고 받은 소리를 차례로 튼다.
+// 2026-12-13: 무료 AI 목소리(Supertonic, freevoice.js)를 고르면 글을 토막 내어 이 기기 안에서 소리를 만들고 차례로 튼다.
+//  (예전 Gemini·ChatGPT 유료 목소리는 뺐다. 그 설정은 받아 둔 파일이 있으면 무료 AI 목소리로, 없으면 기기 목소리로 바뀐다.)
 // 1.24(2026-11-14 사용자 신고 “어느 순간부터 기기 TTS로 읽고, 폰을 잠그면 안 읽는다. 걸으며 들으려고 넣은 기능”):
-//  - AI 목소리 한 토막이 실패해도 남은 글 전부를 기기 목소리로 넘기지 않는다. 같은 토막을 세 번까지 다시 받고,
-//    그래도 안 되면 그 토막만 기기 목소리로 읽고 다음 토막은 다시 AI로 받는다(연달아 세 토막이 실패할 때만 끝까지 기기 목소리).
+//  - 한 토막을 만들지 못해도 남은 글 전부를 기기 목소리로 넘기지 않는다. 같은 토막을 한 번 더 만들어 보고,
+//    그래도 안 되면 그 토막만 기기 목소리로 읽고 다음 토막은 다시 무료 AI 목소리로 만든다(연달아 세 토막이 실패할 때만 끝까지 기기 목소리).
 //  - 휴대폰(안드로이드·아이폰)은 소리를 웹 화면이 아니라 앱의 재생 대기열(__folaneNativeAudio)에 넣는다.
 //    화면이 꺼지거나 다른 앱을 써도 앱 쪽 재생기가 이어 읽고, 잠금 화면·알림에서 멈추고 이어 읽을 수 있다.
-//    AI 목소리는 재생을 기다리지 않고 앞질러 받아 대기열에 쌓아 둔다(화면이 꺼져 웹이 느려져도 끊기지 않게).
+//    무료 AI 목소리는 재생을 기다리지 않고 앞질러 만들어 대기열에 쌓아 둔다(화면이 꺼져 웹이 느려져도 끊기지 않게).
 //  - 문헌 표시 ‘(Gielm, 2009, 67-54)’와 겹쳐 적은 원어 ‘창의력(creativity)’은 읽지 않는다(cleanForSpeech).
 //  - ‘읽는 곳 따라가기’를 켜면 지금 읽는 토막을 알린다(state.piece: { page, raw }) — 화면이 문서에 칠한다.
+import { freeVoice, speechChoice } from "./freevoice.js";
+
 // 녹음은 표시의 /YBVoice에 { mime, data(base64), seconds, at }으로 들어간다. 맥판은 m4a로 녹음하고 둘 다 서로의 녹음을 재생한다.
 
 // ---------- 소리로 읽기 ----------
@@ -17,7 +20,8 @@ const listeners = new Set();
 let state = { label: null, paused: false, text: "" };
 let queue = [];
 let token = 0;
-let audio = null; // AI 목소리를 트는 중인 소리(데스크톱)
+let audio = null; // 무료 AI 목소리를 트는 중인 소리(데스크톱)
+let making = null; // 무료 AI 목소리를 만드는 중이면 멈출 AbortController
 let notice = () => {};
 let current = null;
 let nativeSession = null; // 앱 재생 대기열로 읽는 중이면 { id, pieces }
@@ -28,7 +32,7 @@ const stored = (k) => { try { return localStorage.getItem(k); } catch { return n
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 이번엔 쓴다 */ } };
 let rate = (() => { const v = Number(stored("folane.speakRate")); return RATES.includes(v) ? v : 1; })();
 export const speakRate = () => rate;
-/** 읽는 중에 바꿔도 곧바로: AI 목소리는 지금 소리의 빠르기를, 기기 목소리는 다음 토막부터(지금 토막은 다시 읽는다) */
+/** 읽는 중에 바꿔도 곧바로: 무료 AI 목소리는 지금 소리의 빠르기를, 기기 목소리는 다음 토막부터(지금 토막은 다시 읽는다) */
 export function setSpeakRate(v) {
   if (!RATES.includes(v)) return;
   rate = v;
@@ -48,19 +52,24 @@ let follow = stored("folane.speakFollow") === "1";
 export const speakFollow = () => follow;
 export function setSpeakFollow(v) { follow = !!v; store("folane.speakFollow", follow ? "1" : "0"); emit(); }
 
-/** 읽다가 알릴 말(AI 목소리 실패 등)을 화면에 띄울 곳 */
+/** 읽다가 알릴 말(무료 AI 목소리 실패 등)을 화면에 띄울 곳 */
 export function onSpeechNotice(f) { notice = f; }
-/** AI 설정의 ‘소리로 읽기 목소리’ { engine, voice, ready }. 설정 창이 따로 떠 있어도 맞게 읽을 때마다 묻는다 */
-async function currentEngine() {
+/**
+ * AI 설정의 ‘소리로 읽기 목소리’ → { engine: "device" | "free", voice }. 설정 창이 따로 떠 있어도 맞게 읽을 때마다 묻는다.
+ * 예전 유료 목소리 설정은 여기서 바꿔 저장한다(받아 둔 파일이 있으면 무료 AI 목소리, 없으면 기기 목소리)
+ */
+export async function currentEngine() {
   const r = await window.yeobaek.ai?.speechSettings?.().catch(() => null);
-  return r?.ok ? r.value : { engine: "device", ready: true };
+  const choice = await speechChoice(r?.ok ? r.value : null).catch(() => ({ engine: "device", voice: "F1", legacy: false }));
+  if (choice.legacy) window.yeobaek.ai?.saveSpeech?.({ engine: choice.engine, voice: choice.voice })?.catch?.(() => {});
+  return choice;
 }
 
 function emit() { for (const f of listeners) f(state); }
 
 // ---------- 읽는 낱말 위치(1.26, 사용자 신고 “따라가기를 켜면 읽고 있는 부분의 단어들을 표시해야 하는데 전체가 표시된다”) ----------
 // 토막(최대 600자) 안에서 지금 읽는 곳을 0~1 비율로 알린다. 기기 목소리는 낱말 경계(boundary)의 글자 위치,
-// AI 목소리는 소리의 재생 시간 비율, 휴대폰 앱 대기열은 글 길이로 어림한 시간. 화면은 이 비율로 낱말 몇 개만 칠한다.
+// 무료 AI 목소리는 소리의 재생 시간 비율, 휴대폰 앱 대기열은 글 길이로 어림한 시간. 화면은 이 비율로 낱말 몇 개만 칠한다.
 const progressListeners = new Set();
 let estClock = null; // { start, spent, total, paused } — 어림 시계
 let ticker = 0;
@@ -172,26 +181,21 @@ export function speak(what, label) {
   emit();
   currentEngine().then((e) => {
     if (my !== token) return;
-    const ai = e.engine !== "device" && e.ready;
-    if (ai) { state = { ...state, engine: e.engine }; emit(); }
-    const list = ai ? aiPieces(segments) : parts;
-    if (nativeAudio()) speakNative(my, list, ai ? e : null);
-    else if (ai) speakAI(my, list, e);
+    const free = e.engine === "free";
+    if (free) { state = { ...state, engine: "free" }; emit(); making = new AbortController(); }
+    const list = free ? freePieces(segments) : parts;
+    if (nativeAudio()) speakNative(my, list, free ? e : null);
+    else if (free) speakFree(my, list, e);
     else speakDevice(my, list);
   });
   return true;
 }
 
-/** AI 목소리 토막: 첫 토막은 220자 안팎(빨리 시작), 나머지는 600자 안팎(요청 수를 줄여 한도에 덜 걸리게) */
-function aiPieces(segments) {
-  const all = piecesOf(segments, 220);
-  const out = [];
-  for (const p of all) {
-    const last = out[out.length - 1];
-    if (out.length >= 2 && last.page === p.page && last.say.length + p.say.length < 600) out[out.length - 1] = { page: p.page, raw: `${last.raw} ${p.raw}`, say: `${last.say} ${p.say}` };
-    else out.push(p);
-  }
-  return out;
+/** 무료 AI 목소리 토막: 120자 안팎(모델이 한 번에 읽기 좋은 길이). 첫 토막은 60자 안팎으로 짧게 해 빨리 시작한다 */
+export function freePieces(segments) {
+  const all = piecesOf(segments, 120);
+  if (!all.length || all[0].say.length <= 70) return all;
+  return [...piecesOf([{ page: all[0].page, text: all[0].raw }], 60), ...all.slice(1)];
 }
 
 const setPiece = (p) => { state = { ...state, piece: p ? { page: p.page, raw: p.raw, say: p.say } : null }; emit(); };
@@ -224,63 +228,69 @@ function speakDevice(my, parts) {
 function finish() { stopClock(); audio = null; nativeSession = null; current = null; state = { label: null, paused: false, text: "", piece: null }; emit(); }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const engineName = (e) => (e.engine === "gemini" ? "Gemini" : "ChatGPT");
 
 /**
- * AI 목소리 한 토막: 세 번까지(1초·3초 쉬고) 다시 받는다. 성공하면 { ok, value }, 끝내 안 되면 { ok:false, error }
+ * 무료 AI 목소리 한 토막: 두 번까지 만들어 본다. 성공하면 { ok, value: { mime, data(base64), wav } }
  */
-async function synthesizeRetry(my, text, e) {
+async function freeRetry(my, text, e) {
   let last = null;
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 2; k++) {
     if (my !== token) return { ok: false, error: "cancelled" };
-    const r = await window.yeobaek.ai.synthesize(text, { engine: e.engine, voice: e.voice, model: e.model }).catch((err) => ({ ok: false, error: String(err?.message ?? err) }));
-    if (r?.ok) return r;
-    last = r;
-    if (k < 2) await wait(k ? 3000 : 1000);
+    try {
+      const r = await freeVoice.synthesize(text, { voice: e.voice, speed: 1.05, signal: making?.signal });
+      return { ok: true, value: { mime: "audio/wav", wav: r.wav, data: base64(new Uint8Array(r.wav)) } };
+    } catch (err) {
+      if (my !== token || err?.code === "cancelled") return { ok: false, error: "cancelled" };
+      last = { ok: false, error: String(err?.message ?? err), code: err?.code };
+      if (err?.code === "setup" || err?.code === "empty") break;
+      await wait(500);
+    }
   }
   return last ?? { ok: false, error: "알 수 없는 오류" };
 }
 
 /**
- * AI 목소리 토막들을 차례로 받아 넘긴다(받는 순서 = 읽는 순서). onClip(k, clip | null) — null이면 그 토막은 기기 목소리로.
- * 연달아 세 토막이 실패하면 나머지는 받지 않고 모두 null로 넘긴다
+ * 무료 AI 목소리 토막들을 차례로 만들어 넘긴다(만드는 순서 = 읽는 순서). onClip(k, clip | null) — null이면 그 토막은 기기 목소리로.
+ * 연달아 세 토막이 실패하면(또는 목소리 파일이 없어졌으면) 나머지는 만들지 않고 모두 null로 넘긴다
  */
 async function fetchClips(my, parts, e, onClip, ahead = () => true) {
   let fails = 0;
   for (let k = 0; k < parts.length; k++) {
-    while (my === token && !ahead(k)) await wait(400);
+    while (my === token && !ahead(k)) await wait(200);
     if (my !== token) return;
     if (fails >= 3) { onClip(k, null); continue; }
-    const r = await synthesizeRetry(my, parts[k].say, e);
+    const r = await freeRetry(my, parts[k].say, e);
     if (my !== token) return;
     if (r.ok) { fails = 0; onClip(k, r.value); continue; }
-    fails++;
+    fails = r.code === "setup" ? 3 : fails + 1;
     notice(fails >= 3
-      ? `${engineName(e)} 목소리를 계속 받지 못해 남은 글은 기기 목소리로 읽습니다 · ${r.error}`
-      : `${engineName(e)} 목소리를 받지 못한 한 토막만 기기 목소리로 읽습니다 · ${r.error}`);
+      ? `무료 AI 목소리로 계속 만들지 못해 남은 글은 기기 목소리로 읽습니다 · ${r.error}`
+      : `무료 AI 목소리로 만들지 못한 한 토막만 기기 목소리로 읽습니다 · ${r.error}`);
     onClip(k, null);
   }
 }
 
-/** 데스크톱: 받은 소리를 웹에서 튼다. 두 토막 앞까지 미리 받는다 */
-async function speakAI(my, parts, e) {
+/** 데스크톱: 만든 소리를 웹에서 튼다. 두 토막 앞까지 미리 만든다 */
+async function speakFree(my, parts, e) {
   const clips = new Map();
   let played = 0;
   fetchClips(my, parts, e, (k, clip) => clips.set(k, clip), (k) => k <= played + 2);
   for (let k = 0; k < parts.length; k++) {
-    while (my === token && !clips.has(k)) await wait(120);
+    while (my === token && !clips.has(k)) await wait(80);
     if (my !== token) return;
     const clip = clips.get(k);
     clips.delete(k);
     setPiece(parts[k]);
     if (clip) {
-      audio = new Audio(clipURL(clip));
+      const url = URL.createObjectURL(new Blob([clip.wav], { type: "audio/wav" }));
+      audio = new Audio(url);
       audio.playbackRate = rate;
       audio.preservesPitch = true;
       const a = audio;
       const tick = setInterval(() => { if (a.duration > 0 && !a.paused) progress(a.currentTime / a.duration); }, 100);
       await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; audio.play().catch(resolve); });
       clearInterval(tick);
+      URL.revokeObjectURL(url);
     } else {
       await new Promise((resolve) => {
         const u = new SpeechSynthesisUtterance(parts[k].say);
@@ -299,7 +309,7 @@ async function speakAI(my, parts, e) {
 }
 
 /**
- * 휴대폰: 앱 재생 대기열에 넣는다. 기기 목소리 토막은 한꺼번에, AI 목소리는 받는 대로(재생을 기다리지 않고) 넣는다.
+ * 휴대폰: 앱 재생 대기열에 넣는다. 기기 목소리 토막은 한꺼번에, 무료 AI 목소리는 만드는 대로(재생을 기다리지 않고) 넣는다.
  * 앱이 __folane.audio(session, type, index)로 알려 주면 지금 읽는 토막을 표시하고, 다 읽으면 끝낸다
  */
 function speakNative(my, parts, e) {
@@ -344,6 +354,8 @@ export function pauseOrResume() {
 
 export function stopSpeaking() {
   token++;
+  making?.abort();
+  making = null;
   stopClock();
   queue = [];
   if (nativeSession) { nativeAudio()?.stop(); nativeSession = null; }

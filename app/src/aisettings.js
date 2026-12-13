@@ -1,6 +1,8 @@
 // AI 설정 창: 쓸 AI를 고르고, 키(또는 내 컴퓨터 AI 주소)를 넣어 연결을 확인하고, 모델을 고른다.
+import { abilitiesSection } from "./aiabilities.js";
 import { el, iconEl } from "./lib/util.js";
 import { brandIcon } from "./lib/ai.js";
+import { FREE_VOICES, FREE_VOICE_SIZE_MB, FREE_VOICE_LICENSE, freeVoice } from "./lib/freevoice.js";
 
 const root = document.getElementById("app");
 const api = window.yeobaek.ai;
@@ -15,6 +17,7 @@ const ICON = { gemini: "sparkle", openai: "chatSparkle", anthropic: "chatSparkle
 
 const SAMPLE = "안녕하십니까. 이 목소리로 문서를 읽어 드립니다. 밑줄 친 대목도, 메모도 이렇게 들을 수 있습니다.";
 let preview = null;
+let previewURL = null;
 // 1.25 새 배치(사용자 요청 “AI 설정 창 디자인과 배치를 바꿔 줘, UI·UX를 신경 써”): 왼쪽 항목 목록 + 오른쪽 내용.
 // ‘답하는 AI’는 AI를 한 줄씩 짧게 늘어놓고 고른 AI의 연결·모델·저장을 바로 옆에 둔다(전에는 카드 아래로 밀려 스크롤해야 보였다)
 /** 웹사이트 개인정보 처리방침 4번 표와 같은 내용(2026-11-21 각 회사 공식 문서 확인) */
@@ -28,6 +31,8 @@ const PROVIDER_POLICIES = [
 ];
 const PRIVACY_URL = "https://peanutjes.github.io/folane-website/privacy.html";
 const TABS = [["connect", "답하는 AI", "chatSparkle"], ["local", "내 컴퓨터 AI", "desktop"], ["speech", "소리로 읽기", "speaker"], ["translate", "고른 글 번역", "translate"], ["team", "여러 AI 함께 쓰기", "sparkle"], ["privacy", "개인정보 보호 및 보안", "warning"]];
+// 1.38.15: AI별로 되는 것(aiabilities.js)을 ‘답하는 AI’ 다음 칸으로
+TABS.splice(1, 0, ["abilities", "AI별로 되는 것", "sparkle"]);
 const savedTab = (() => { try { return localStorage.getItem("folane.aiTab"); } catch { return null; } })();
 const state = { tab: TABS.some(([id]) => id === savedTab) ? savedTab : "connect", speech: null, status: null, chosen: null, models: null, recommended: null, descriptions: {}, model: null, checking: false, message: null, error: null, key: "", base: "" };
 let keyTimer = null;
@@ -51,7 +56,7 @@ function applySpot(spot) {
   state.spotTimer = setTimeout(() => { state.spot = null; document.querySelectorAll(".spot").forEach((n) => n.classList.remove("spot")); document.querySelector(".spot-tag")?.remove(); }, 7000);
 }
 applySpot(new URLSearchParams(location.search).get("spot"));
-if (new URLSearchParams(location.search).get("tab") === "local") state.tab = "local";
+{ const t = new URLSearchParams(location.search).get("tab"); if (["local", "speech", "abilities", "translate", "team", "privacy"].includes(t)) state.tab = t; }
 window.yeobaek.on("ai:tab", (tab) => { if (state.status && TABS.some(([id]) => id === tab)) setTab(tab); });
 window.yeobaek.on("ai:spot", (spot) => { if (!state.status) return; applySpot(spot); pick(state.chosen); });
 window.yeobaek.on("ai:pick", (provider) => { if (state.status && ORDER.includes(provider)) { state.tab = "connect"; pick(provider); } });
@@ -73,6 +78,12 @@ async function load() {
   ORDER = ORDER.filter((id) => state.status.providers[id]);
   const sp = await api.speechSettings?.();
   state.speech = sp?.ok ? sp.value : null;
+  await refreshFreeVoice();
+  // 예전 유료 목소리(Gemini·ChatGPT) 설정: 받아 둔 파일이 있으면 무료 AI 목소리로, 없으면 기기 목소리로 바꿔 둔다
+  if (state.speech?.legacy) {
+    const r = await api.saveSpeech({ engine: state.fv.installed ? "free" : "device", voice: state.speech.voice });
+    if (r?.ok) state.speech = r.value;
+  }
   state.tr = await window.yeobaek.translate?.settings?.().catch(() => null);
   // 이 기기에 없는 AI(예: 웹·iOS에서 기기 안 AI)를 골라 열었으면 평소처럼 고른다(1.38.11, 없는 칸을 그리다 창이 비었다)
   if (!ORDER.includes(state.chosen)) state.chosen = null;
@@ -323,7 +334,7 @@ function render() {
       fields.append(
         el("div.row", {}, el(`button.btn.siwc${state.signingIn ? ".busy" : ""}`, { type: "button", disabled: state.signingIn, onclick: () => chatgptSignIn(false) }, state.signingIn ? el("span.spin", { "aria-hidden": "true" }) : el("img.siwc-logo", { src: "assets/chatgpt-logo-white.svg", alt: "", width: 18, height: 18 }), state.signingIn ? "브라우저에서 로그인하는 중…" : "Continue with ChatGPT"),
           state.signingIn ? el("button.link-btn", { type: "button", text: "멈추기", onclick: () => api.chatgptCancel() }) : null),
-        el("div.hint", { text: "기본 브라우저에서 OpenAI 로그인 화면이 열립니다. Folane은 비밀번호를 받지 않고, 허락받은 연결 정보만 이 기기에 암호화해 둡니다. ChatGPT Plus·Pro 등 플랜 사용량으로 답을 받고, 한도를 다 쓰면 멈춥니다(유료 API로 넘기지 않습니다). 소리로 읽기의 AI 목소리는 이 연결로 만들 수 없습니다." }));
+        el("div.hint", { text: "기본 브라우저에서 OpenAI 로그인 화면이 열립니다. Folane은 비밀번호를 받지 않고, 허락받은 연결 정보만 이 기기에 암호화해 둡니다. ChatGPT Plus·Pro 등 플랜 사용량으로 답을 받고, 한도를 다 쓰면 멈춥니다(유료 API로 넘기지 않습니다)." }));
     } else {
       fields.append(el("div.siwc-on", {}, brandIcon("openai"),
         el("div", {}, el("strong", { text: acc.sharing ? (st.provider === "chatgpt" ? "ChatGPT 플랜으로 쓰는 중" : "ChatGPT 플랜 연결됨") : "로그인됨 · 플랜 사용 허락 전" }), el("div.hint", { text: [acc.name, acc.email].filter(Boolean).join(" · ") || "ChatGPT 계정" })),
@@ -401,6 +412,7 @@ function render() {
     : state.tab === "team" ? teamSection()
     : state.tab === "privacy" ? privacy
     : state.tab === "local" ? localSection()
+    : state.tab === "abilities" ? abilitiesSection(st)
     : el("div.as-connect", {}, cards, fields);
   root.replaceChildren(
     el("header.as-head", {}, el("h1", { text: "AI 설정" }), now),
@@ -462,62 +474,116 @@ function translateSection() {
     el("div.row", {}, el("span", { text: "번역할 말 " }), select));
 }
 
-/** 소리로 읽기 목소리(1.15): 기기 목소리·Gemini·ChatGPT 가운데 고르고 요금을 보여 준다. Claude는 목소리 기능이 없다 */
+/**
+ * 소리로 읽기 목소리: 기기 목소리 또는 무료 AI 목소리(Supertonic 3, 이 기기 안에서 만듦). 2026-12-13에 유료 Gemini·ChatGPT 목소리를 뺐다.
+ * 무료 AI 목소리는 처음 한 번 목소리 파일(약 410MB)을 받는다. 받는 동안 진행은 다시 그리지 않고 막대·글자만 바꾼다
+ */
 function speechSection() {
   const sp = state.speech;
-  const st0 = state.status;
-  if (!sp) return null;
+  const fv = state.fv;
+  if (!sp || !fv) return null;
+  const free = sp.engine === "free" && fv.installed;
   const save = async (values) => {
     const r = await api.saveSpeech(values);
     if (r.ok) { state.speech = r.value; state.speechError = null; render(); }
   };
-  const won = (usd) => Math.round(usd * sp.wonPerUSD);
-  const options = ["device", "gemini", "openai", "anthropic"].map((id) => {
-    const e = sp.engines[id];
-    const on = sp.engine === id;
-    const input = el("input", { type: "radio", name: "speech-engine", value: id, checked: on, disabled: !!e.unavailable || (!e.ready && id !== "device") });
-    input.addEventListener("change", () => save({ engine: id, voice: null, model: null }));
-    const cheapest = e.models ? Math.min(...e.models.map((m) => m.perMinuteUSD)) : 0;
-    const price = id === "device" ? "무료" : e.unavailable ? "쓸 수 없음" : `1분 약 ${won(cheapest)}원부터${e.models.some((m) => m.free) ? " · 무료 키 한도 안에서는 무료" : ""}`;
-    const why = e.unavailable ? null : !e.ready && id !== "device" ? el("button.link-btn", { type: "button", text: `${id === "gemini" ? "Gemini" : "ChatGPT"} 키 넣으러 가기`, onclick: () => pick(id) }) : null;
-    return el(`label.sp-option${on ? ".on" : ""}${input.disabled ? ".off" : ""}`, {},
-      input,
-      id === "device" ? iconEl("speaker") : brandIcon(id),
-      el("div", {},
-        el("div.sp-head", {}, el("span.sp-name", { text: e.label }), el("span.sp-price", { text: price })),
-        el("div.sp-note", { text: e.note }), why));
-  });
-  const eng = sp.engines[sp.engine];
-  // 모델(1.16)·목소리: 모델마다 값이 다르고, 고른 모델이 낼 수 있는 목소리만 보인다
-  const voiceRow = sp.engine !== "device" ? (() => {
-    const model = el("select", { "aria-label": "목소리 모델" }, eng.models.map((m) => el("option", { value: m.id, text: `${m.label} — 1분 약 ${won(m.perMinuteUSD)}원`, selected: m.id === sp.model })));
-    model.addEventListener("change", () => save({ model: model.value, voice: null }));
-    const select = el("select", { "aria-label": "목소리" }, sp.voices.map((v) => el("option", { value: v.id, text: v.label, selected: v.id === sp.voice })));
-    select.addEventListener("change", () => save({ voice: select.value }));
-    return el("div.sp-pick", {},
-      el("label", {}, el("span", { text: "모델" }), model),
-      el("label", {}, el("span", { text: "목소리" }), select),
-      el("div.sp-now", { text: `지금 고른 것: ${sp.price}` }));
-  })() : null;
-  const listen = el("button.btn", { type: "button", onclick: async () => {
-    preview?.pause(); speechSynthesis.cancel();
-    if (sp.engine === "device") { const u = new SpeechSynthesisUtterance(SAMPLE); u.lang = "ko-KR"; speechSynthesis.speak(u); return; }
-    listen.disabled = true; listen.textContent = "목소리 받는 중…";
-    const r = await api.synthesize(SAMPLE, { engine: sp.engine, voice: sp.voice, model: sp.model });
-    listen.disabled = false; listen.textContent = "미리 듣기";
-    if (!r.ok) { state.speechError = r.error; render(); return; }
-    preview = new Audio(`data:${r.value.mime};base64,${r.value.data}`);
-    preview.play().catch((err) => { state.speechError = `소리를 틀지 못했습니다. ${err?.message ?? err}`; render(); });
-  } }, "미리 듣기");
+  const radio = (id, on, disabled) => {
+    const input = el("input", { type: "radio", name: "speech-engine", value: id, checked: on, disabled });
+    input.addEventListener("change", () => save({ engine: id }));
+    return input;
+  };
+  const device = el(`div.sp-option${!free ? ".on" : ""}`, {},
+    el("label.sp-main", {}, radio("device", !free, false), iconEl("speaker"),
+      el("div", {}, el("div.sp-name", { text: "기기 목소리" }), el("div.sp-note", { text: "이 기기에 든 목소리로 읽습니다. 인터넷이 필요 없습니다." }))));
+  let controls;
+  if (fv.supported === false) controls = el("div.sp-note", { text: "이 기기에서는 무료 AI 목소리를 쓸 수 없습니다." });
+  else if (fv.installed) {
+    const select = el("select", { "aria-label": "목소리" }, FREE_VOICES.map((v) => el("option", { value: v.id, text: v.label, selected: v.id === sp.voice })));
+    select.addEventListener("change", () => save({ engine: "free", voice: select.value }));
+    controls = el("div.sp-ctl", {},
+      el("label.sp-voice", {}, el("span", { text: "목소리" }), select),
+      el("button.btn.small", { type: "button", text: "지우기", onclick: removeFreeVoice }));
+  } else if (fv.installing) {
+    controls = el("div.sp-ctl.col", {},
+      el("div.fv-bar", { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(FREE_VOICE_SIZE_MB), "aria-valuenow": String(fv.mb) }, el("i", { style: `width:${Math.min(100, (fv.mb / FREE_VOICE_SIZE_MB) * 100)}%` })),
+      el("div.sp-ctl", {},
+        el("span.fv-mb", { text: `받는 중… ${fv.mb}MB / ${FREE_VOICE_SIZE_MB}MB` }),
+        el("button.btn.small", { type: "button", text: "멈추기", onclick: () => freeVoice.cancel() })));
+  } else {
+    controls = el("div.sp-ctl", {}, el("button.btn.small.primary", { type: "button", text: "받기", onclick: installFreeVoice }));
+  }
+  const freeCard = el(`div.sp-option${free ? ".on" : ""}`, {},
+    el("label.sp-main", {}, radio("free", free, !fv.installed), iconEl("sparkle"),
+      el("div", {}, el("div.sp-name", { text: "무료 AI 목소리" }),
+        el("div.sp-note", { text: `사람이 읽듯 자연스러운 목소리입니다. 처음 한 번 목소리 파일(약 ${FREE_VOICE_SIZE_MB}MB)을 받으면 그 뒤로는 인터넷 없이 이 기기 안에서 만듭니다. 읽는 글은 밖으로 나가지 않습니다.` }))),
+    controls);
+  const listen = el("button.btn", { type: "button", disabled: !!fv.installing || !!state.sampling, onclick: () => playSample(free) }, state.sampling ? "만드는 중…" : "들어 보기");
   return el("section.ai-team.sp", {},
     el("h2", { text: "소리로 읽기 목소리" }),
-    el("p", { text: "‘이 쪽 소리로 읽기’, 막대의 스피커 단추, 메모 읽기에 쓸 목소리입니다. AI 목소리는 사람이 읽듯 자연스럽지만 글을 그 회사로 보내고, 유료 키는 읽은 길이만큼 요금이 나갑니다. AI 목소리가 안 되면(한도·인터넷) 남은 글은 기기 목소리로 읽습니다." }),
-    st0.providers.chatgpt ? el("p.sp-foot", { text: "‘ChatGPT 구독 (로그인)’으로는 목소리를 만들 수 없습니다. OpenAI가 다른 앱에 글 답변만 열어 두었기 때문입니다. ChatGPT 목소리는 OpenAI API 키가 있어야 하고, 무료로 쓰려면 기기 목소리나 Gemini 무료 키를 고르십시오." }) : null,
-    el("div.sp-options", {}, options),
-    voiceRow,
+    el("p", { text: "‘이 쪽 소리로 읽기’, 막대의 스피커 단추, 메모 읽기에 쓸 목소리입니다." }),
+    el("div.sp-options", {}, device, freeCard),
     el("div.row", {}, listen),
     state.speechError ? el("div.err", { text: state.speechError }) : null,
-    el("p.sp-foot", { text: `요금은 ${sp.checked} 기준 각 회사 공개 가격을 1달러 ${sp.wonPerUSD.toLocaleString("ko-KR")}원으로 셈한 값입니다. 한국어는 1분에 300자 남짓 읽어서, 한 쪽(약 2분)을 읽으면 추천 모델로 Gemini 약 ${won(sp.engines.gemini.models[0].perMinuteUSD * 2)}원, ChatGPT 약 ${won(sp.engines.openai.models[0].perMinuteUSD * 2)}원입니다. ‘파일로 저장…’도 고른 목소리로 만듭니다.` }));
+    el("p.sp-foot", {}, "Supertone의 Supertonic 3 모델(OpenRAIL-M)과 onnxruntime(MIT)으로 만듭니다. ",
+      el("a", { href: FREE_VOICE_LICENSE, text: "라이선스", onclick: (e) => { e.preventDefault(); window.yeobaek.openExternal(FREE_VOICE_LICENSE); } })));
+}
+
+async function refreshFreeVoice() {
+  const st = await freeVoice.state().catch(() => null);
+  state.fv = { ...(state.fv ?? {}), installed: !!st?.installed, installing: !!st?.installing, supported: st?.supported ?? false, mb: st?.progressMB ?? state.fv?.mb ?? 0 };
+}
+
+async function installFreeVoice() {
+  state.speechError = null;
+  state.fv = { ...state.fv, installing: true, mb: 0 };
+  render();
+  const job = freeVoice.install(({ mb }) => {
+    state.fv.mb = mb;
+    // 다시 그리지 않고 막대와 글자만
+    const bar = root.querySelector(".fv-bar");
+    if (bar) { bar.firstChild.style.width = `${Math.min(100, (mb / FREE_VOICE_SIZE_MB) * 100)}%`; bar.setAttribute("aria-valuenow", String(mb)); }
+    const t = root.querySelector(".fv-mb");
+    if (t) t.textContent = `받는 중… ${mb}MB / ${FREE_VOICE_SIZE_MB}MB`;
+  });
+  render();
+  const r = await job;
+  await refreshFreeVoice();
+  if (r.ok) {
+    const saved = await api.saveSpeech({ engine: "free", voice: state.speech?.voice ?? "F1" });
+    if (saved.ok) state.speech = saved.value;
+  } else state.speechError = r.error;
+  render();
+}
+
+async function removeFreeVoice() {
+  if (!confirm(`받은 목소리 파일(약 ${FREE_VOICE_SIZE_MB}MB)을 지우겠습니까? 다시 쓰려면 다시 받아야 합니다.`)) return;
+  const r = await freeVoice.remove();
+  if (!r.ok) state.speechError = r.error;
+  const saved = await api.saveSpeech({ engine: "device" });
+  if (saved.ok) state.speech = saved.value;
+  await refreshFreeVoice();
+  render();
+}
+
+/** 들어 보기: 고른 목소리로 짧은 글을 읽는다(무료 AI 목소리는 이 기기에서 만든 뒤 튼다) */
+async function playSample(free) {
+  preview?.pause();
+  speechSynthesis.cancel();
+  state.speechError = null;
+  if (!free) { const u = new SpeechSynthesisUtterance(SAMPLE); u.lang = "ko-KR"; speechSynthesis.speak(u); return; }
+  state.sampling = true;
+  render();
+  try {
+    const r = await freeVoice.synthesize(SAMPLE, { voice: state.speech?.voice ?? "F1" });
+    if (previewURL) URL.revokeObjectURL(previewURL);
+    previewURL = URL.createObjectURL(new Blob([r.wav], { type: "audio/wav" }));
+    preview = new Audio(previewURL);
+    preview.play().catch((err) => { state.speechError = `소리를 틀지 못했습니다. ${err?.message ?? err}`; render(); });
+  } catch (err) {
+    state.speechError = `무료 AI 목소리로 만들지 못했습니다. ${err?.message ?? err}`;
+  }
+  state.sampling = false;
+  render();
 }
 
 /** 여러 AI 함께 쓰기(1.12): 키·모델을 넣은 AI 가운데 함께 쓸 것을 고르고, 답을 합칠지와 정리 맡을 AI를 정한다 */

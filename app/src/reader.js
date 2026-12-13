@@ -111,6 +111,51 @@ export function glyphRects(range) {
   return sawText ? out : [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 2);
 }
 
+/**
+ * 고른 범위가 낱말 처음에서 시작하는지·낱말 끝에서 끝나는지와 그 글자 자리(화면 좌표). 앞(뒤) 글자가 빈칸이거나,
+ * 다른 줄이거나, 떨어진 조각이면 낱말 경계로 본다. "(K." 의 K처럼 붙은 문장 부호 뒤에서 시작하면 맞추지 않는다(null)
+ */
+export function wordEdges(range, container) {
+  const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer;
+  const inRange = [];
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.currentNode.nodeType === Node.TEXT_NODE ? w.currentNode : w.nextNode(); n; n = w.nextNode()) {
+    if (!range.intersectsNode(n) || n.parentElement?.closest(".endOfContent")) continue;
+    let a = n === range.startContainer ? range.startOffset : 0;
+    let b = n === range.endContainer ? range.endOffset : n.length;
+    while (a < b && /\s/.test(n.data[a])) a++;
+    while (b > a && /\s/.test(n.data[b - 1])) b--;
+    if (b > a) inRange.push([n, a, b]);
+  }
+  if (!inRange.length) return null;
+  const piece = document.createRange();
+  const box = (n, o) => { piece.setStart(n, o); piece.setEnd(n, o + 1); return piece.getBoundingClientRect(); };
+  const step = (n, back) => { const t = document.createTreeWalker(container, NodeFilter.SHOW_TEXT); t.currentNode = n; return back ? t.previousNode() : t.nextNode(); };
+  // 바로 이웃 글자(빈칸이면 빈칸 그대로). 이웃 조각이 다른 줄이거나 띄어 있으면 빈칸으로 친다
+  const neighbor = (n, o, back) => {
+    if (back ? o > 0 : o < n.length - 1) return n.data[back ? o - 1 : o + 1];
+    const m = step(n, back);
+    if (!m || !m.length) return " ";
+    const k = back ? m.length - 1 : 0;
+    const here = box(n, o), there = box(m, k), h = Math.max(here.height, 1);
+    if (Math.abs((here.top + here.bottom) / 2 - (there.top + there.bottom) / 2) > 0.5 * h) return " ";
+    if ((back ? here.left - there.right : there.left - here.right) > 0.15 * h) return " ";
+    return m.data[k];
+  };
+  const [sn, sa] = inRange[0];
+  const [en, , eb] = inRange[inRange.length - 1];
+  // 조각(span) 안에서 몇째 낱말인지: 조각 상자는 PDF 자리와 맞으므로, 그림에서 조각 안 낱말을 세어 같은 차례의 낱말에 맞춘다
+  const edge = (n, o, back) => {
+    if (!/\s/.test(neighbor(n, o, back))) return null;
+    const r = box(n, o);
+    const words = [...n.data.matchAll(/\S+/g)];
+    const index = back ? words.findIndex((m) => m.index === o) : words.findIndex((m) => m.index + m[0].length === o + 1);
+    const sb = n.parentElement?.getBoundingClientRect();
+    return { x: back ? r.left : r.right, y: (r.top + r.bottom) / 2, index, count: words.length, span: sb ? { left: sb.left, right: sb.right } : null };
+  };
+  return { start: edge(sn, sa, true), end: edge(en, eb - 1, false) };
+}
+
 export class Reader {
   constructor(root, doc, info) {
     this.root = root;
@@ -169,7 +214,7 @@ export class Reader {
     this.voiceBusy = new Map();
     voice.onSpeech((s) => { this.renderSpeaking(s); this.followSpeaking(s); });
     voice.onSpeechProgress?.((f) => this.followProgress(f));
-    window.addEventListener("folane:page-ref", (e) => this.goToCited(e.detail.label, e.detail.quote));
+    window.addEventListener("folane:page-ref", (e) => this.openCited(e.detail));
     voice.onSpeechNotice((m) => this.toast(m));
     window.yeobaek.on("ai:transcribe-progress", (p) => {
       for (const [id, job] of this.voiceBusy ?? []) {
@@ -180,7 +225,6 @@ export class Reader {
         this.rail.refreshVoice?.(id);
       }
     });
-    window.yeobaek.on("speech:progress", ({ k, n }) => { if (n > 1 && k < n) this.toast(`AI 목소리로 만드는 중… ${k + 1}/${n}`, 4000); });
     // 터치 기기(안드로이드): 펜·손가락 입력을 직접 나눈다(lib/touchinput.js)
     this.touchMode = wantsTouchMode();
     installTouchInput(this);
@@ -1617,6 +1661,7 @@ export class Reader {
     const range = sel.getRangeAt(0);
     if (!this.container.contains(range.commonAncestorContainer)) return null;
     const rects = glyphRects(range);
+    const edges = fast || this.noWordSnap ? null : wordEdges(range, this.container); // noWordSnap: 시험에서 예전 방식과 견줄 때만
     const byPage = new Map();
     for (const r of rects) {
       const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
@@ -1631,7 +1676,7 @@ export class Reader {
       const stray = strayTest(list, gs);
       if (stray) drop.set(page, stray);
       const merged = mergeLines(stray ? list.filter((r) => !stray(r)) : list, gs);
-      return { page, rects: fast ? merged : this.trimToInk(page, merged) };
+      return { page, rects: fast ? merged : this.trimToInk(page, merged, edges) };
     }).filter((p) => p.rects.length);
     if (!parts.length) return null;
     // 줄바꿈 자리: 낱말 가운데서 바뀐 한글 줄은 붙이고 나머지는 띄운다(1.38.7, citenote.js joinLines)
@@ -1647,7 +1692,7 @@ export class Reader {
    * 줄 끝까지 고르면 칠한 자리가 마지막 글자를 지나 여백까지 갔다. 그림의 바탕색과 다른 점이 있는 마지막 세로줄을 찾아 그 바깥만 잘라 낸다.
    * 줄이기만 하고 늘리지 않는다. 그림이 없거나 글자 점을 못 찾으면 그대로 둔다.
    */
-  trimToInk(page, rects) {
+  trimToInk(page, rects, edges = null) {
     const c = this.pageView(page)?.canvas;
     if (!c?.width || !rects.length) return rects;
     const cr = c.getBoundingClientRect();
@@ -1661,10 +1706,16 @@ export class Reader {
       const r = this.pdfRectToClient(page, q);
       if (!r) return q;
       const h = r.bottom - r.top;
-      const x0 = Math.max(0, Math.floor((r.left - cr.left) * sx)), x1 = Math.min(c.width, Math.ceil((r.right - cr.left) * sx));
+      // 낱말 처음·끝에 맞출 쪽은 그 바깥까지 넓혀 읽는다(글자 층 자리가 실제 글자보다 앞서거나 뒤처져 있을 수 있다)
+      const near = (e, x) => e && e.y >= r.top && e.y <= r.bottom && Math.abs(e.x - x) < 1.5 * h;
+      const snapL = near(edges?.start, r.left), snapR = near(edges?.end, r.right);
+      const ox0 = Math.max(0, Math.floor((r.left - cr.left) * sx)), ox1 = Math.min(c.width, Math.ceil((r.right - cr.left) * sx));
+      const spanL = snapL && edges.start.span ? edges.start.span.left : r.left, spanR = snapR && edges.end.span ? edges.end.span.right : r.right;
+      const x0 = snapL ? Math.max(0, Math.floor((Math.min(r.left, spanL) - 1.5 * h - cr.left) * sx)) : ox0;
+      const x1 = snapR ? Math.min(c.width, Math.ceil((Math.max(r.right, spanR) + 1.5 * h - cr.left) * sx)) : ox1;
       const y0 = Math.max(0, Math.floor((r.top + 0.12 * h - cr.top) * sy)), y1 = Math.min(c.height, Math.ceil((r.bottom - 0.12 * h - cr.top) * sy));
       const w = x1 - x0, hh = y1 - y0;
-      if (w < 3 || hh < 2) return q;
+      if (ox1 - ox0 < 3 || hh < 2) return q;
       let d;
       try { d = ctx.getImageData(x0, y0, w, hh).data; } catch { return q; }
       // 바탕: 가장 흔한 밝기 칸. 글자: 바탕과 밝기 차가 큰 점
@@ -1673,15 +1724,66 @@ export class Reader {
       for (let i = 0; i < d.length; i += 16) hist[Math.min(15, lum(i) >> 4)]++;
       const bg = hist.indexOf(Math.max(...hist)) * 16 + 8;
       const isInk = (x) => { for (let y = 0; y < hh; y++) { const i = (y * w + x) * 4; if (Math.abs(lum(i) - bg) > 60) return true; } return false; };
+      const col = new Uint8Array(w);
+      for (let x = 0; x < w; x++) col[x] = isInk(x) ? 1 : 0;
+      const a = ox0 - x0, b = ox1 - x0;
       let first = -1, last = -1;
-      for (let x = 0; x < w; x++) if (isInk(x)) { first = x; break; }
-      if (first < 0) return BLANK;
-      for (let x = w - 1; x >= first; x--) if (isInk(x)) { last = x; break; }
-      const inkL = cr.left + (x0 + first) / sx, inkR = cr.left + (x0 + last + 1) / sx;
+      for (let x = a; x < b; x++) if (col[x]) { first = x; break; }
+      if (first < 0 && !snapL && !snapR) return BLANK;
+      if (first >= 0) for (let x = b - 1; x >= first; x--) if (col[x]) { last = x; break; }
       const pad = 0.08 * h;
       let left = r.left, right = r.right;
-      if (right - inkR > 0.3 * h) right = inkR + pad;
-      if (inkL - left > 0.3 * h) left = inkL - pad;
+      if (first >= 0) {
+        const inkL = cr.left + (x0 + first) / sx, inkR = cr.left + (x0 + last + 1) / sx;
+        if (right - inkR > 0.3 * h) right = inkR + pad;
+        if (inkL - left > 0.3 * h) left = inkL - pad;
+      }
+      // 낱말 처음·끝 맞추기(2026-12-13 사용자 캡처: 'young 앞 "rs: "까지 칠하고, while의 w는 빠짐).
+      // 글자 층은 PDF 글꼴 대신 깐 글꼴의 글자 폭으로 조각 안 글자 자리를 나눠서, 줄 가운데에서 시작·끝나면 자리가 반 낱말쯤 밀린다.
+      // 고른 글이 낱말 처음(앞이 빈칸)에서 시작하면 쪽 그림에서 가장 가까운 낱말 처음(앞에 빈칸 폭만큼 바탕이 있는 첫 글자 세로줄)에 맞춘다. 끝도 같다
+      const gap = Math.max(2, Math.round(0.14 * h * sx)), reach = 1.2 * h * sx;
+      const blankRun = (x, dir) => { let n = 0; for (let i = x + dir; i >= 0 && i < w && !col[i]; i += dir) n++; return n; };
+      const edgeOf = (dir) => {
+        if (dir < 0 ? x0 === 0 : x1 === c.width) return true;
+        return false;
+      };
+      const pick = (target, isEdge) => {
+        let best = -1;
+        for (let x = 0; x < w; x++) if (isEdge(x) && Math.abs(x - target) <= reach && (best < 0 || Math.abs(x - target) < Math.abs(best - target))) best = x;
+        return best;
+      };
+      // 조각 안 낱말 덩어리(그림): 조각 상자 안에서 빈칸 폭 이상 바탕이 이어지면 낱말이 나뉜다
+      const segsIn = (sp) => {
+        if (!sp) return null;
+        const a0 = Math.max(0, Math.floor((sp.left - cr.left) * sx) - x0), b0 = Math.min(w, Math.ceil((sp.right - cr.left) * sx) - x0);
+        const out = []; let x = a0;
+        while (x < b0) {
+          if (!col[x]) { x++; continue; }
+          let e = x, run = 0, k = x;
+          while (k < b0) { if (col[k]) { e = k; run = 0; } else if (++run >= gap) break; k++; }
+          out.push([x, e]); x = e + 1 + run;
+        }
+        return out;
+      };
+      let doneL = false, doneR = false;
+      if (snapL && edges.start.index >= 0) {
+        const segs = segsIn(edges.start.span);
+        if (segs && segs.length === edges.start.count) { left = cr.left + (x0 + segs[edges.start.index][0]) / sx - pad; doneL = true; }
+      }
+      if (snapR && edges.end.index >= 0) {
+        const segs = segsIn(edges.end.span);
+        if (segs && segs.length === edges.end.count) { right = cr.left + (x0 + segs[edges.end.index][1] + 1) / sx + pad; doneR = true; }
+      }
+      if (snapL && !doneL) {
+        const sx0 = pick((r.left - cr.left) * sx - x0, (x) => col[x] && (blankRun(x, -1) >= gap || (blankRun(x, -1) === x && edgeOf(-1))));
+        if (sx0 >= 0) left = cr.left + (x0 + sx0) / sx - pad;
+      }
+      if (snapR && !doneR) {
+        const sx1 = pick((r.right - cr.left) * sx - x0, (x) => col[x] && (blankRun(x, 1) >= gap || (blankRun(x, 1) === w - 1 - x && edgeOf(1))));
+        if (sx1 >= 0) right = cr.left + (x0 + sx1 + 1) / sx + pad;
+      }
+      if (first < 0 && left === r.left && right === r.right) return BLANK;
+      if (right - left < 0.3 * h) return q;
       if (left === r.left && right === r.right) return q;
       return this.clientRectToPdf(page, { left, right, top: r.top, bottom: r.bottom }).map((v) => Math.round(v * 100) / 100);
     });
@@ -2581,9 +2683,22 @@ export class Reader {
   }
 
   /** AI 답의 쪽수 단추: 인쇄된 쪽수 label의 쪽으로 가서 근거 구절(quote)을 칠한다 */
-  async goToCited(label, quote) {
+  /**
+   * 답 속 근거 단추(1.38.15): ‘《첨부 이름》 N쪽’이면 첨부한 그 문서를 옆 창에 열어 그 쪽으로 가고, 아니면 이 문서에서 찾는다.
+   * 첨부 쪽 번호는 첨부를 읽을 때 붙인 차례 번호(1부터)라 인쇄된 쪽수가 아니라 차례로 찾는다
+   */
+  openCited({ label, quote, doc }) {
+    const same = !doc || doc === this.doc?.name;
+    if (same) return this.goToCited(label, quote);
+    const where = this.aiPanel?.attachedPaths?.[doc] ?? this.aiPanel?.thread?.attachedPaths?.[doc]
+      ?? this.marks.map((m) => m.ai?.attachedPaths?.[doc]).find(Boolean);
+    if (!where || !window.yeobaek.ai.openBeside) { this.toast(`‘${doc}’ 파일 자리를 몰라 열지 못했습니다. 그 문서를 직접 열어 ${label}쪽을 보십시오`, 4800); return; }
+    window.yeobaek.ai.openBeside([where], { label, quote, byIndex: true }).then((n) => { if (!n) this.toast(`‘${doc}’ 파일을 찾지 못했습니다. 옮기거나 지웠는지 확인하십시오`, 4800); });
+  }
+
+  async goToCited(label, quote, { byIndex = false } = {}) {
     if (!this.pdf) return;
-    const labels = await this.pageLabels();
+    const labels = byIndex ? [] : await this.pageLabels();
     const here = (this.viewer.currentPageNumber ?? 1) - 1;
     const hits = labels.map((l, i) => (l === String(label) ? i : -1)).filter((i) => i >= 0);
     const i = hits.length ? hits.reduce((p, k) => (Math.abs(k - here) < Math.abs(p - here) ? k : p)) : Number(label) - 1;
@@ -2598,7 +2713,8 @@ export class Reader {
       try { globalThis.CSS?.highlights?.set("folane-cite", new Highlight(range)); } catch { /* 칠하기를 못 하는 웹뷰 */ }
       range.startContainer.parentElement?.scrollIntoView({ block: "center", behavior: "smooth" });
       clearTimeout(this.citeTimer);
-      this.citeTimer = setTimeout(() => { try { globalThis.CSS?.highlights?.delete("folane-cite"); } catch { /* 없음 */ } }, 8000);
+      // 근거 구절은 10초 동안만 칠한다(2026-12-13 “누르고 10초 뒤 자동으로 그 부분 꺼지는 방식”)
+      this.citeTimer = setTimeout(() => { try { globalThis.CSS?.highlights?.delete("folane-cite"); } catch { /* 없음 */ } }, 10000);
     };
     paint();
   }
@@ -2834,18 +2950,38 @@ export class Reader {
     run();
   }
 
-  /** 읽은 소리를 WAV 파일로(지금 읽는 글, 없으면 이 쪽) */
+  /**
+   * 읽은 소리를 WAV 파일로(지금 읽는 글, 없으면 이 쪽).
+   * 무료 AI 목소리를 골라 두었으면 저장할 곳을 먼저 고르고 이 기기 안에서 만든다. 못 만들면 같은 곳에 기기 목소리로 저장한다
+   */
   async saveSpeech(text = null, name = null) {
     const i = (this.viewer.currentPageNumber ?? 1) - 1;
     const body = text ?? (voice.speechState().label ? voice.speechState().text : voice.cleanForSpeech(await this.readablePageText(i)));
     if (!String(body || "").trim()) { this.toast("읽을 글이 없습니다"); return null; }
-    const sp = await window.yeobaek.ai.speechSettings?.().catch(() => null);
-    const aiVoice = sp?.ok && sp.value.engine !== "device" && sp.value.ready;
-    this.toast(aiVoice ? "AI 목소리로 소리 파일을 만드는 중… 글이 길면 몇 분 걸립니다" : "읽은 소리를 파일로 저장하는 중…", 6000);
-    const r = await window.yeobaek.saveSpeech(body, name ?? `${this.doc.name.replace(/\.pdf$/i, "")} ${i + 1}쪽 읽기`);
+    const fileName = name ?? `${this.doc.name.replace(/\.pdf$/i, "")} ${i + 1}쪽 읽기`;
+    const engine = await voice.currentEngine();
+    let r;
+    if (engine.engine === "free") {
+      // 데스크톱은 저장할 곳을 먼저 고른다(만든 뒤에 고르기를 취소하면 몇 분 만든 것이 버려지므로). 휴대폰·웹은 만든 뒤 고른다
+      const pick = window.yeobaek.chooseSpeechFile ? await window.yeobaek.chooseSpeechFile(fileName) : { ok: true, token: null };
+      if (!pick?.ok) return pick ?? { ok: false, canceled: true };
+      this.toast("무료 AI 목소리로 소리 파일을 만드는 중입니다. 글이 길면 몇 분 걸립니다", 6000);
+      let fellBack = null, made = null;
+      try {
+        const { freeVoice, voiceLabel } = await import("./lib/freevoice.js");
+        made = await freeVoice.synthesize(body, { voice: engine.voice, onPiece: (k, n) => { if (n > 2 && k > 0) this.toast(`무료 AI 목소리로 만드는 중… ${k + 1}/${n}`, 4000); } });
+        r = await window.yeobaek.saveSpeech(body, fileName, { token: pick.token, wav: new Uint8Array(made.wav), voice: `무료 AI 목소리 · ${voiceLabel(engine.voice)}` });
+      } catch (err) {
+        fellBack = err?.message ?? String(err);
+      }
+      if (!made) r = await window.yeobaek.saveSpeech(body, fileName, { token: pick.token, fellBack });
+    } else {
+      this.toast("읽은 소리를 파일로 저장하는 중…", 6000);
+      r = await window.yeobaek.saveSpeech(body, fileName);
+    }
     if (r.canceled) return r;
     if (!r.ok) { this.toast(r.error); return r; }
-    this.toast(r.ai ? `${r.voice} 목소리로 저장했습니다` : r.fellBack ? `AI 목소리로 만들지 못해 기기 목소리로 저장했습니다 · ${r.fellBack}` : "소리 파일로 저장했습니다", r.fellBack ? 6000 : 3200);
+    this.toast(r.ai ? "무료 AI 목소리로 저장했습니다" : r.fellBack ? `무료 AI 목소리로 만들지 못해 기기 목소리로 저장했습니다 · ${r.fellBack}` : "소리 파일로 저장했습니다", r.fellBack ? 6000 : 3200);
     if (!this.info.selftest) window.yeobaek.revealFile(r.path);
     return r;
   }
@@ -4167,6 +4303,7 @@ export class Reader {
   /** folane:// 링크로 열었을 때(1.26): 그 표시가 있으면 표시로, 없으면 그 쪽으로 */
   jumpTo(jump) {
     if (!jump || !this.pdf) return;
+    if (jump.cite) { this.goToCited(jump.cite.label, jump.cite.quote, { byIndex: Boolean(jump.cite.byIndex) }); return; }
     const m = jump.mark && this.mark(jump.mark);
     if (m) { this.revealMark(m.id); this.selectMark(m.id); return; }
     const page = Math.min(this.pdf.numPages, Math.max(1, Number(jump.page) || 1));

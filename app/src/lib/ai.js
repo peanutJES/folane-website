@@ -1,6 +1,7 @@
 // AI 요청 도우미(화면 쪽). 키와 실제 요청은 메인 프로세스(ai.js)가 맡고, 여기서는 조각을 받아 요청별로 나눠 준다.
 import { el, uuid, iconEl } from "./util.js";
 import { splitDiagrams, renderDiagram } from "./diagram.js";
+import { splitStudio, renderMindMap, renderQuiz, renderCards, renderScript } from "./studio.js";
 
 const handlers = new Map();
 let wired = false;
@@ -46,13 +47,21 @@ export function providerLabel(thread) {
 }
 
 /** AI 답을 안전하게 그린다: 글자는 모두 텍스트로 넣고, **굵게**·목록·문단·표·제목만 알아본다. */
-export function renderAnswer(text, { width = 300 } = {}) {
+export function renderAnswer(text, { width = 300, title } = {}) {
   const box = el("div.md");
-  // ```도식 블록은 상자와 화살표로 그린다(알아볼 수 없으면 글 그대로)
-  for (const part of splitDiagrams(String(text || "").replace(/\r/g, ""))) {
-    if (part.diagram) box.append(el("figure.dg", {}, renderDiagram(part.diagram, width)));
-    else if (part.source !== undefined) box.append(el("pre.dg-src", { text: part.source.trim() }));
-    else renderBlocks(box, part.text);
+  const decorate = (node) => linkPages(node);
+  // 1.38.15 문서로 만들기: ```마인드맵·```퀴즈·```카드·```대본은 움직이는 화면으로(lib/studio.js)
+  for (const big of splitStudio(String(text || "").replace(/\r/g, ""))) {
+    if (big.studio === "mindmap") { box.append(renderMindMap(big.source)); continue; }
+    if (big.studio === "quiz") { box.append(renderQuiz(big.source, { decorate })); continue; }
+    if (big.studio === "cards") { box.append(renderCards(big.source, { decorate })); continue; }
+    if (big.studio === "script") { box.append(renderScript(big.source, { title })); continue; }
+    // ```도식 블록은 상자와 화살표로 그린다(알아볼 수 없으면 글 그대로)
+    for (const part of splitDiagrams(big.text)) {
+      if (part.diagram) box.append(el("figure.dg", {}, renderDiagram(part.diagram, width)));
+      else if (part.source !== undefined) box.append(el("pre.dg-src", { text: part.source.trim() }));
+      else renderBlocks(box, part.text);
+    }
   }
   linkPages(box);
   return box;
@@ -62,7 +71,8 @@ export function renderAnswer(text, { width = 300 } = {}) {
  * 답 속 쪽수·근거를 누를 수 있게(1.24, 2026-11-14 사용자 요청 “쪽수와 근거를 볼 수 있게, 누르면 그리로 이동”).
  * ‘222쪽’, ‘222–223쪽’, ‘(222쪽: “본문 구절”)’을 찾아 단추로 바꾼다. 누르면 folane:page-ref 알림(문서 화면이 그 쪽으로 가서 구절을 칠한다)
  */
-const PAGE_REF = /(\d{1,4})(?:\s*[-–~]\s*\d{1,4})?\s*쪽(?:\s*[:：,]\s*[“"‘']([^”"’']{4,240})[”"’'])?/g;
+// 1.38.15: 앞에 《파일 이름》이 붙으면 AI에 첨부한 문서의 쪽이다 → 그 문서를 옆 창에 열고 그리로 간다
+const PAGE_REF = /(?:《([^》]{1,160})》\s*)?(\d{1,4})(?:\s*[-–~]\s*\d{1,4})?\s*쪽(?:\s*[:：,]\s*[“"‘']([^”"’']{4,240})[”"’'])?/g;
 export function linkPages(root) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const nodes = [];
@@ -73,8 +83,9 @@ export function linkPages(root) {
     let at = 0;
     for (const m of s.matchAll(PAGE_REF)) {
       if (m.index > at) frag.append(s.slice(at, m.index));
-      const b = el("button.page-ref", { type: "button", title: m[2] ? "이 쪽으로 가서 근거 구절을 칠합니다" : "이 쪽으로 갑니다", text: m[0] });
-      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); window.dispatchEvent(new CustomEvent("folane:page-ref", { detail: { label: m[1], quote: m[2] ?? null } })); });
+      const doc = m[1]?.trim() || null;
+      const b = el("button.page-ref", { type: "button", title: doc ? `‘${doc}’을 열어 이 쪽의 근거 구절을 10초 동안 칠합니다` : m[3] ? "이 쪽으로 가서 근거 구절을 10초 동안 칠합니다" : "이 쪽으로 갑니다", text: m[0] });
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); window.dispatchEvent(new CustomEvent("folane:page-ref", { detail: { label: m[2], quote: m[3] ?? null, doc } })); });
       frag.append(b);
       at = m.index + m[0].length;
     }
