@@ -1,7 +1,7 @@
 // AI 요청 도우미(화면 쪽). 키와 실제 요청은 메인 프로세스(ai.js)가 맡고, 여기서는 조각을 받아 요청별로 나눠 준다.
 import { el, uuid, iconEl } from "./util.js";
 import { splitDiagrams, renderDiagram } from "./diagram.js";
-import { splitStudio, renderMindMap, renderQuiz, renderCards, renderScript } from "./studio.js";
+import { splitStudio, renderMindMap, renderQuiz, renderCards, renderScript, renderTimeline, renderInfographic } from "./studio.js";
 
 const handlers = new Map();
 let wired = false;
@@ -47,15 +47,18 @@ export function providerLabel(thread) {
 }
 
 /** AI 답을 안전하게 그린다: 글자는 모두 텍스트로 넣고, **굵게**·목록·문단·표·제목만 알아본다. */
-export function renderAnswer(text, { width = 300, title } = {}) {
+export function renderAnswer(text, { width = 300, title, tool = null, auto = false } = {}) {
   const box = el("div.md");
   const decorate = (node) => linkPages(node);
   // 1.38.15 문서로 만들기: ```마인드맵·```퀴즈·```카드·```대본은 움직이는 화면으로(lib/studio.js)
-  for (const big of splitStudio(String(text || "").replace(/\r/g, ""))) {
-    if (big.studio === "mindmap") { box.append(renderMindMap(big.source)); continue; }
+  // 1.38.16: ```연표·```인포그래픽은 그림으로. tool(문서로 만들기로 시킨 일)이 있으면 울타리 없이 온 답도 알아본다, auto면 팟캐스트 음성을 저절로 만든다
+  for (const big of splitStudio(String(text || "").replace(/\r/g, ""), tool)) {
+    if (big.studio === "mindmap") { box.append(renderMindMap(big.source, { title })); continue; }
     if (big.studio === "quiz") { box.append(renderQuiz(big.source, { decorate })); continue; }
-    if (big.studio === "cards") { box.append(renderCards(big.source, { decorate })); continue; }
-    if (big.studio === "script") { box.append(renderScript(big.source, { title })); continue; }
+    if (big.studio === "cards") { box.append(renderCards(big.source, { decorate, title })); continue; }
+    if (big.studio === "script") { box.append(renderScript(big.source, { title, auto })); continue; }
+    if (big.studio === "timeline") { box.append(renderTimeline(big.source, { title, decorate })); continue; }
+    if (big.studio === "infographic") { box.append(renderInfographic(big.source, { title })); continue; }
     // ```도식 블록은 상자와 화살표로 그린다(알아볼 수 없으면 글 그대로)
     for (const part of splitDiagrams(big.text)) {
       if (part.diagram) box.append(el("figure.dg", {}, renderDiagram(part.diagram, width)));

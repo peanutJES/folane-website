@@ -305,9 +305,9 @@ export class AIPanel {
         } }, k.label)))), this.studioTiles(st));
     }
     if (this.thread) {
-      const first = { role: "user", text: this.thread.question, files: this.thread.attachedFiles };
+      const first = { role: "user", text: this.thread.question, files: this.thread.attachedFiles, studio: this.thread.studio ?? null };
       const all = [first, ...this.thread.messages];
-      all.forEach((msg, i) => log.append(this.bubble(msg, i === all.length - 1 && msg.role === "assistant" && this.justAnswered)));
+      all.forEach((msg, i) => log.append(this.bubble(msg, i === all.length - 1 && msg.role === "assistant" && this.justAnswered, all[i - 1]?.role === "user" ? all[i - 1].studio : null)));
       this.justAnswered = false;
     }
     if (this.job) {
@@ -420,7 +420,7 @@ export class AIPanel {
     if (follow && atBottom && log) log.scrollTop = log.scrollHeight;
   }
 
-  bubble(msg, fresh = false) {
+  bubble(msg, fresh = false, tool = null) {
     if (msg.role === "user") {
       return msg.files?.length
         ? el("div.q-wrap", {}, richText("div.q", msg.text), el("div.q-files", { text: msg.files.map((f) => `📎 ${f}`).join("  ") }))
@@ -430,7 +430,7 @@ export class AIPanel {
     const keep = el("button.link-btn", { type: "button", text: "메모로 남기기", onclick: () => this.keepAsNote(msg.text) });
     const meta = msg.ms ? el("span.a-meta", { text: `${msg.who ? `${msg.who} · ` : ""}${(msg.ms / 1000).toFixed(1)}초` }) : null;
     const report = el("button.link-btn.a-report", { type: "button", text: "신고", title: "부적절하거나 틀린 AI 답을 알리십시오", onclick: () => reportAI({ provider: this.thread?.provider, model: this.thread?.model, version: this.reader.info?.version }) });
-    return el(`div.a${fresh ? ".fresh" : ""}`, {}, renderAnswer(msg.text, { title: this.reader.doc?.name }), el("div.a-tools", {}, keep, copy, meta, report));
+    return el(`div.a${fresh ? ".fresh" : ""}`, {}, renderAnswer(msg.text, { title: this.reader.doc?.name, tool, auto: fresh }), el("div.a-tools", {}, keep, copy, meta, report));
   }
 
   /** 멈추기: 본문을 모으는 중(아직 보내기 전)이면 그냥 그만둔다 */

@@ -123,6 +123,19 @@ const GUIDES = [
         act: { label: "AI별로 되는 것 보기", run: () => window.yeobaek.ai.openSettings?.(null, "abilities") }, next: "마치기" },
     ],
   },
+  // 1.38.16(사용자 “마인드맵이나 그런 기능들 글로만 나오고 실제로 음성 파일이라든가 이미지라든가 제공 안하던데”): 그림·소리 파일
+  {
+    version: "1.38.16",
+    title: "1.38.16에서 새로 생긴 것",
+    summary: "문서로 만들기의 마인드맵·연표·인포그래픽이 그림 파일로, 팟캐스트가 소리 파일로 나오는 것을 움직이는 그림으로 짚어 봅니다. 30초쯤 걸립니다.",
+    steps: [
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".st-box") ?? r.aiButton, gif: "assets/studio-pictures.gif", gifAlt: "마인드맵 가지를 펴고 크게 본 뒤 그림으로 저장하고, 인포그래픽도 그림으로 저장하는 모습",
+        title: "마인드맵·연표·인포그래픽은 그림으로", text: "문서로 만들기의 마인드맵·연표·인포그래픽이 그림으로 나옵니다. 마인드맵은 가지 끝 동그라미로 펴고 접고, ‘크게 보기’에서 전체를 끌어 옮기며 봅니다. ‘그림으로 저장’을 누르면 PNG 파일이 됩니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".st-tile") ?? r.aiButton, gif: "assets/studio-podcast-audio.gif", gifAlt: "팟캐스트 대본이 오자 음성이 만들어지고, 줄을 눌러 그 대목부터 들은 뒤 소리 파일로 저장하는 모습",
+        title: "팟캐스트는 소리 파일로", text: "무료 AI 목소리를 받아 두었으면 대본이 오자마자 음성을 만들고, 다 되면 바로 듣습니다. 줄을 누르면 그 대목부터 듣고, ‘소리 파일로 저장’은 WAV 파일을 만듭니다. 외우기 카드는 ‘카드 파일로 저장’으로 CSV 파일을 만들어 암기 앱에서 씁니다.",
+        act: { label: "소리로 읽기 열기", run: () => window.yeobaek.ai.openSettings?.(null, "speech") }, next: "마치기" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];
