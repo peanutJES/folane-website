@@ -9,6 +9,7 @@ import { COLORS, PEN, colorByKey, colorFor, css, nearest } from "./lib/colors.js
 import { PenBar, EraserBar, widthButtons, widthControl } from "./penbar.js";
 import { caretNear } from "./lib/caret.js";
 import { gutters, strayTest, mergeLines } from "./lib/columns.js";
+import { orderDrops, isAfter } from "./lib/readorder.js";
 import { citationIn, findInText, findReference, footnoteNumber, findFootnote } from "./lib/intext.js";
 import { resolve, resolveTitle, isLookupTerm } from "./lib/lookup.js";
 import { icon } from "./icons.js";
@@ -89,7 +90,7 @@ const TEXT_TOOLS_UP = new Set(["select", "highlight", "underline", "strike"]);
  * range.getClientRects()는 줄 끝 빈칸 조각이나 통째로 들어간 조각의 상자까지 돌려준다. PDF에 따라 그 빈칸 조각이
  * 줄 끝에서 오른쪽 여백까지 길게 잡혀 있어, 칠한 자리가 고른 글보다 길어졌다. 글자 조각마다 앞뒤 빈칸을 덜어 내고 잰다.
  */
-export function glyphRects(range) {
+export function glyphRects(range, fit = null) {
   const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer;
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const piece = document.createRange();
@@ -105,7 +106,7 @@ export function glyphRects(range) {
     while (b > a && /\s/.test(n.data[b - 1])) b--;
     if (b <= a) continue;
     piece.setStart(n, a); piece.setEnd(n, b);
-    for (const r of piece.getClientRects()) if (r.width > 0.3 && r.height > 1) out.push(r);
+    for (const r of piece.getClientRects()) if (r.width > 0.3 && r.height > 1) out.push(fit ? fit(n, r) : r);
   }
   // 글자 조각이 하나도 없는 범위(글자 층 밖)일 때만 예전 방식으로
   return sawText ? out : [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 2);
@@ -115,7 +116,7 @@ export function glyphRects(range) {
  * 고른 범위가 낱말 처음에서 시작하는지·낱말 끝에서 끝나는지와 그 글자 자리(화면 좌표). 앞(뒤) 글자가 빈칸이거나,
  * 다른 줄이거나, 떨어진 조각이면 낱말 경계로 본다. "(K." 의 K처럼 붙은 문장 부호 뒤에서 시작하면 맞추지 않는다(null)
  */
-export function wordEdges(range, container) {
+export function wordEdges(range, container, fit = null) {
   const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer;
   const inRange = [];
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -147,10 +148,12 @@ export function wordEdges(range, container) {
   // 조각(span) 안에서 몇째 낱말인지: 조각 상자는 PDF 자리와 맞으므로, 그림에서 조각 안 낱말을 세어 같은 차례의 낱말에 맞춘다
   const edge = (n, o, back) => {
     if (!/\s/.test(neighbor(n, o, back))) return null;
-    const r = box(n, o);
+    // fit: 칠할 사각형과 같은 기준(PDF에 적힌 글자 너비)으로 옮긴다
+    const r = fit ? fit(n, box(n, o)) : box(n, o);
     const words = [...n.data.matchAll(/\S+/g)];
     const index = back ? words.findIndex((m) => m.index === o) : words.findIndex((m) => m.index + m[0].length === o + 1);
-    const sb = n.parentElement?.getBoundingClientRect();
+    const sb0 = n.parentElement?.getBoundingClientRect();
+    const sb = sb0 && fit ? fit(n, sb0) : sb0;
     return { x: back ? r.left : r.right, y: (r.top + r.bottom) / 2, index, count: words.length, span: sb ? { left: sb.left, right: sb.right } : null };
   };
   return { start: edge(sn, sa, true), end: edge(en, eb - 1, false) };
@@ -193,7 +196,8 @@ export class Reader {
     /** 마지막으로 다시 읽은 고른 글(물어보기 칸의 ‘고른 부분’이 바로 쓴다) */
     this.screenCache = null;
     this.status = "";
-    this.save = debounce(() => this.saveNow(), 800);
+    // 자동 저장은 그사이 다른 저장(PDF로 저장 등)이 이미 다 담았으면 쓰지 않는다(아스트라 29차)
+    this.save = debounce(() => this.saveNow({ auto: true }), 800);
     this.relayout = this.relayout.bind(this);
     this.pendingFrame = 0;
   }
@@ -586,6 +590,9 @@ export class Reader {
         }
       }
     });
+    // 글자 층이 그려지면 PDF에 적힌 글자 조각 자리도 미리 읽어 둔다(읽는 순서 자르기용, loadTextGeo)
+    // 앞뒤 두 쪽 글 자리도 미리 읽어 둔다(머리말이 쪽마다 되풀이되는지 견줄 때 화면에 없는 쪽도 쓴다)
+    this.eventBus.on("textlayerrendered", ({ pageNumber }) => { for (let d = -2; d <= 2; d++) if (pageNumber - 1 + d >= 0 && pageNumber - 1 + d < (this.pdf?.numPages ?? 0)) this.loadTextGeo(pageNumber - 1 + d); });
     this.eventBus.on("pagerendered", ({ pageNumber }) => {
       this.drawPage(pageNumber - 1);
       this.drawLinks(pageNumber - 1);
@@ -603,8 +610,9 @@ export class Reader {
       this.onContextMenu(e);
     });
     document.addEventListener("selectionchange", () => {
+      if (this.swapping) return;
       const info = this.selectionInfo({ fast: true });
-      if (info) this.lastPicked = { text: info.text, page: info.parts[0].page };
+      if (info) this.lastPicked = { text: info.text, page: info.parts[0].page, pages: [...new Set(info.parts.map((q) => q.page))] };
     });
     this.container.addEventListener("mousedown", () => { this.lastPicked = null; });
     // 메모 쪽지(와 그림)는 눌러 끌면 옮겨진다. 글자 선택보다 먼저 받는다.
@@ -624,7 +632,7 @@ export class Reader {
     // (1.21.28, 사용자 “2쪽 메모를 1쪽으로 옮기면 아이콘이 안 보인다”: 전에는 원래 쪽 밖 좌표가 되어 가려졌다)
     const c0 = this.pdfToClient(hit.page, hit.point[0], hit.point[1]);
     const grab = c0 ? [c0[0] - e.clientX, c0[1] - e.clientY] : [0, 0];
-    const before = this.snapshot();
+    const before = this.holdSnapshot();
     let moved = false;
     const move = (ev) => {
       if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
@@ -647,8 +655,7 @@ export class Reader {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       if (moved) {
-        this.undoStack.push(before);
-        this.redoStack = [];
+        if (this.pushHeld(before)) this.redoStack = [];
         this.changed();
       }
       if (this.tool === "note") this.setTool("select");
@@ -674,7 +681,7 @@ export class Reader {
       const c = corners.find(([cx, cy]) => Math.hypot(cx - start[0], cy - start[1]) < tol);
       if (c) anchor = [c[2], c[3]];
     }
-    const before = this.snapshot();
+    const before = this.holdSnapshot();
     const aspect = (orig[3] - orig[1]) / Math.max(orig[2] - orig[0], 1);
     let moved = false;
     this.selectedId = hit.id;
@@ -698,8 +705,7 @@ export class Reader {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       if (moved) {
-        this.undoStack.push(before);
-        this.redoStack = [];
+        if (this.pushHeld(before)) this.redoStack = [];
         this.changed();
       }
       this.selectMark(hit.id);
@@ -775,7 +781,7 @@ export class Reader {
     if (info) {
       const c = this.screenCache;
       const text = c && c.layer === info.text && c.page === info.parts[0].page ? c.text : info.text;
-      return { text, page: info.parts[0].page };
+      return { text, page: info.parts[0].page, pages: [...new Set(info.parts.map((q) => q.page))] };
     }
     if (this.lastPicked) return this.lastPicked;
     const m = this.selectedId ? this.mark(this.selectedId) : null;
@@ -783,14 +789,59 @@ export class Reader {
     return null;
   }
 
-  async loadPdf(bytes, keepPosition = false) {
+  async loadPdf(bytes, keepPosition = false, onInstall = null) {
+    this.bumpDocGen(!keepPosition);
+    // 바꾸는 동안 시작한 읽기·인식은 이 세대 번호를 갖는다. 끝나도 버린다(아스트라 5차: 바꾸기 전에 끝난 인식 결과가 이미 옮긴 칸에 들어감)
+    this.reloadGen = this.docGen;
+    // 옛 문서에서 고른 글도 버린다(아스트라 5차: 다시 읽은 뒤 옛 고른 글이 ‘이 부분’으로 감). 바꾸는 동안 고른 글도 기억하지 않는다(6차)
+    this.lastPicked = null;
+    let swapped;
+    // 바꾸기가 끝나면 true, 실패하면 false: 기다리던 AI 질문은 실패하면 그만둔다(아스트라 7차: 실패한 뒤 옛 문서 글을 보냄)
+    this.swapping = new Promise((r) => { swapped = r; });
     if (keepPosition) this.restore = { scale: this.viewer.currentScaleValue, top: this.container.scrollTop };
     // fontExtraProperties: 글꼴 실제 이름(번역에서 다른 프로그램의 글자 인식 층을 알아보는 데 쓴다, 1.21.21)
-    const task = pdfjsLib.getDocument({ data: bytes.slice(0), ...PDF_RESOURCES, fontExtraProperties: true });
-    const pdf = await task.promise;
+    let pdf;
+    try {
+      const task = pdfjsLib.getDocument({ data: bytes.slice(0), ...PDF_RESOURCES, fontExtraProperties: true });
+      pdf = await task.promise;
+    } catch (err) {
+      // 쪽 편집 뒤 새 PDF를 못 읽었으면 쪽마다 둔 인식 결과는 화면 쪽과 어긋날 수 있다: 버리고, 기다리던 AI 질문은 그만두게 실패 시각을 남긴다(아스트라 12차)
+      // 쪽 상태(표시·인식 결과·되돌리기 목록)는 새 PDF가 들어올 때 바꾸므로 여기서는 그대로다(아스트라 19차)
+      this.loadFailedAt = Date.now();
+      this.swapping = null; this.structPending = false; swapped(false);
+      // 화면 문서는 그대로다: 세대를 올려 이제부터 하는 인식은 받게 한다(아스트라 15차: 실패 뒤 새 인식 결과까지 버림)
+      this.bumpDocGen(false);
+      throw err;
+    }
     const old = this.pdf;
     this.pdf = pdf;
+    if (!keepPosition) { this.docMismatch = false; window.__folaneDocMismatch = false; }
+    // 쪽 편집의 표시·인식 결과 옮기기와 되돌리기 목록은 화면 문서가 바뀌는 바로 이때 한다. 그 전에 바꾸면 기다리는 사이 칠한 표시가
+    // 화면과 다른 쪽 차례로 저장된다(아스트라 19차). 쪽 차례 세대도 올려, 끄는 동안 잡아 둔 옛 차례 되돌리기 상태를 넣지 않게 한다(20차)
+    if (onInstall && this.structPending) {
+      this.orderGen = (this.orderGen ?? 0) + 1;
+      // 쪽 차례가 바뀌면 떠 있는 고른 글 막대와 고른 글을 버린다: 옛 쪽 번호로 칠하거나 고치면 다른 쪽에 들어간다(아스트라 28차)
+      this.hideBar();
+      this.clearSelection?.();
+    }
+    onInstall?.();
+    // 쪽 편집으로 바뀐 PDF가 들어오는 바로 그때 쪽 차례 열쇠를 바꾼다(아스트라 10차: 들어온 뒤 열쇠를 바꾸기 전까지 옛 질문의 인식 근거로 칠함)
+    if (this.structPending) { this.structPending = false; this.bumpStructKey(); }
+    this.lastPicked = null;
+    this.swapping = null;
+    swapped(true);
+    // 새 PDF로 바꾼 뒤에도 한 번 더 올린다: 옛 PDF를 읽는 사이(올린 뒤·바꾸기 전)에 시작한 읽기가 새 문서에 들어가지 않게(아스트라 4차). 쪽 차례 열쇠는 그대로
+    this.bumpDocGen(false);
     this.textCache.clear();
+    this.textGeoJobs?.clear(); this.textGeoReady?.clear();
+    // 쪽 번호로 기억한 판정·인식 실패는 쪽을 지우거나 옮기면 다른 쪽을 가리킨다(아스트라 검수). 새 문서면 문서 판정도 다시
+    this.layerJudges?.clear(); this.ocrFailed?.clear(); this.brokenPages?.clear();
+    // 다른 문서를 열면 글자 인식 결과도 비운다(쪽을 지우거나 옮길 때는 부르는 쪽에서 새 차례로 옮겨 둔다)
+    if (!keepPosition) { this.docLayerVerdict = undefined; this.verdictJob = null; this.verdictFailAt = 0; this.ocrText = new Map(); this.ocrWords = new Map(); }
+    // 문서를 다시 읽으면 칠해 보이던 근거 자리와 기다리던 근거 찾기를 거둔다
+    this.citeSeq = (this.citeSeq ?? 0) + 1;
+    clearTimeout(this.citeTimer); clearTimeout(this.citeRetry);
+    this.citeFlash = null;
     this.readCache?.clear();
     this.erasableCache?.clear();
     this.viewer.setDocument(pdf);
@@ -828,26 +879,59 @@ export class Reader {
     this.container.append(this.noteAddRow);
   }
 
+  /**
+   * 쪽 더하기·지우기·옮기기에서 원본은 바뀌었는데 새 PDF를 화면에 넣지 못한 때: 원본을 한 번 더 맞바꿔 화면에 남은 문서로 돌리고
+   * 표시·인식 결과·되돌리기 목록을 편집 전으로 돌려놓는다. 원본도 못 돌리면 이 문서의 인식 근거와 쪽 편집을 막는다(아스트라 16차)
+   */
+  async rollbackForward(token) {
+    // 쪽 상태는 새 PDF가 들어올 때만 바뀌므로 그대로다. 원본만 화면에 남은 문서로 돌린다(아스트라 19차)
+    const again = await Promise.resolve(window.yeobaek.baseSwap(token)).catch(() => null);
+    if (!again?.ok) this.markMismatch();
+    this.toast(again?.ok ? "페이지를 바꾸지 못했습니다" : "문서를 닫았다가 다시 여십시오");
+  }
+
+  /** 원본과 화면 문서가 어긋났다: 쪽마다 둔 인식 결과를 버리고, 인식 근거·쪽 편집·AI 질문을 다시 열 때까지 막는다 */
+  markMismatch() {
+    this.ocrText.clear(); this.ocrWords?.clear();
+    this.docMismatch = true;
+    window.__folaneDocMismatch = true;
+    // 저장을 멈춘다: 원본 쪽 차례와 표시 자리가 어긋나 저장하면 엉뚱한 쪽에 남는다(아스트라 17차)
+    clearTimeout(this.lightTimer);
+    this.status = "저장 안 됨 · 문서를 닫았다가 다시 여십시오";
+    this.updateTitle?.();
+  }
+
   /** 노트(또는 PDF) 끝에(after가 있으면 그 페이지 뒤에) 같은 종이 한 페이지를 더한다. 되돌리기는 지우개처럼 원본 맞바꾸기 */
   async addNotePage({ after = null } = {}) {
-    if (!this.pdf || !window.yeobaek.appendPages || this.addingPage || this.pageBusy) return;
+    if (!this.pdf || !window.yeobaek.appendPages || this.pageEditing || this.swapping || this.docMismatch) return;
+    if (this.ocrState === "running") { this.toast("글자 인식이 끝난 뒤 다시 하십시오"); return; }
+    this.bumpDocGen();
     this.addingPage = true;
     try {
       const n = this.pdf.numPages;
       const at = Number.isInteger(after) && after < n - 1 ? after + 1 : null;
-      const before = at == null ? null : this.snapshot();
-      const ocr = at == null ? null : [...this.ocrText];
       const r = await window.yeobaek.appendPages(1, at);
       if (!r?.ok) { this.toast(r?.error || "페이지를 추가하지 못했습니다"); return; }
-      if (at != null) {
-        // 뒤 페이지의 표시는 한 칸씩 밀린다
-        const map = new Map(Array.from({ length: n }, (_, i) => [i, i < at ? i : i + 1]));
-        this.marks = remapMarks(this.marks, map);
-        this.ocrText = new Map([...this.ocrText].map(([i, t]) => [map.get(i), t]));
+      // 새 PDF가 들어오는 때: 그때까지 칠한 표시까지 담아 되돌리기 항목을 만들고 뒤 페이지의 표시를 한 칸씩 민다
+      const install = () => {
+        // 끝에 더해도 표시를 함께 담는다: 되돌리면 새 쪽에 단 메모도 빠지고, 다시 하면 돌아온다(아스트라 20차: 남은 메모가 다음에 더한 쪽에 붙음)
+        const entry = { base: r.token, marks: this.snapshot(), ocr: [...this.ocrText] };
+        if (at != null) {
+          const map = new Map(Array.from({ length: n }, (_, i) => [i, i < at ? i : i + 1]));
+          this.marks = remapMarks(this.marks, map);
+          this.ocrText = new Map([...this.ocrText].map(([i, t]) => [map.get(i), t]));
+          this.ocrWords = new Map([...(this.ocrWords ?? [])].map(([i, w]) => [map.get(i), w]));
+        }
+        this.undoStack.push(entry);
+        this.redoStack = [];
+      };
+      this.structPending = true;
+      const shown = this.pdf;
+      try {
+        await this.loadPdf(r.bytes, true, install);
+      } catch {
+        if (this.pdf === shown) { await this.rollbackForward(r.token); return; }
       }
-      this.undoStack.push(at == null ? { base: r.token } : { base: r.token, marks: before, ocr });
-      this.redoStack = [];
-      await this.loadPdf(r.bytes, true);
       this.changed();
       const target = at ?? this.pdf.numPages - 1;
       setTimeout(() => this.goToPage(target), 250);
@@ -862,22 +946,33 @@ export class Reader {
    * 표시·글자 인식 결과도 같은 차례로 옮기고, 되돌리기 한 번에 PDF와 표시가 함께 돌아온다
    */
   async reorderPages(order, { focus = 0, done = "" } = {}) {
-    if (!this.pdf || !window.yeobaek.reorderPages || this.pageBusy) return false;
+    if (!this.pdf || !window.yeobaek.reorderPages || this.pageEditing || this.swapping || this.docMismatch) return false;
+    if (this.ocrState === "running") { this.toast("글자 인식이 끝난 뒤 다시 하십시오"); return false; }
     this.pageBusy = true;
+    this.bumpDocGen();
     document.body.classList.add("page-busy");
     try {
-      const before = this.snapshot();
-      const ocr = [...this.ocrText];
       const r = await window.yeobaek.reorderPages(order);
       if (!r?.ok) { this.toast(r?.error || "페이지를 바꾸지 못했습니다"); return false; }
-      const map = new Map(order.map((old, k) => [old, k]));
-      this.marks = remapMarks(this.marks, map);
-      this.ocrText = new Map([...this.ocrText].filter(([i]) => map.has(i)).map(([i, t]) => [map.get(i), t]));
-      this.undoStack.push({ base: r.token, marks: before, ocr });
-      this.redoStack = [];
-      this.memoSession = null;
+      // 새 PDF가 들어오는 때: 그때까지 칠한 표시까지 담아 되돌리기 항목을 만들고 표시·인식 결과를 새 차례로 옮긴다
+      const install = () => {
+        const entry = { base: r.token, marks: this.snapshot(), ocr: [...this.ocrText] };
+        const map = new Map(order.map((old, k) => [old, k]));
+        this.marks = remapMarks(this.marks, map);
+        this.ocrText = new Map([...this.ocrText].filter(([i]) => map.has(i)).map(([i, t]) => [map.get(i), t]));
+        this.ocrWords = new Map([...(this.ocrWords ?? [])].filter(([i]) => map.has(i)).map(([i, w]) => [map.get(i), w]));
+        this.undoStack.push(entry);
+        this.redoStack = [];
+        this.memoSession = null;
+      };
       this.hideBar?.();
-      await this.loadPdf(r.bytes, true);
+      this.structPending = true;
+      const shown = this.pdf;
+      try {
+        await this.loadPdf(r.bytes, true, install);
+      } catch {
+        if (this.pdf === shown) { await this.rollbackForward(r.token); return false; }
+      }
       this.changed();
       const go = Math.max(0, Math.min(focus, this.pdf.numPages - 1));
       setTimeout(() => { this.goToPage(go); this.sidebar.flash?.(go); }, 120);
@@ -932,10 +1027,13 @@ export class Reader {
   /** 화면 좌표(client)가 어느 쪽 위인지. 없으면 -1. nearest면 가장 가까운 쪽 */
   pageAt(x, y, nearest = false) {
     let best = -1, bestD = Infinity;
+    // 고른 범위 하나를 칠할 자리로 바꾸는 동안은 쪽 상자를 한 번만 잰다(아스트라 검수: 500쪽 문서에서 글자마다 모든 쪽을 다시 잼)
+    const memo = this.fitMemo;
+    let boxes = memo?.get("pages");
+    if (memo && !boxes) { boxes = Array.from({ length: this.pdf?.numPages ?? 0 }, (_, i) => this.pageView(i)?.div?.getBoundingClientRect() ?? null); memo.set("pages", boxes); }
     for (let i = 0; i < (this.pdf?.numPages ?? 0); i++) {
-      const div = this.pageView(i)?.div;
-      if (!div) continue;
-      const r = div.getBoundingClientRect();
+      const r = boxes ? boxes[i] : this.pageView(i)?.div?.getBoundingClientRect();
+      if (!r) continue;
       if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i;
       if (nearest) {
         const d = Math.max(r.top - y, 0, y - r.bottom) + Math.max(r.left - x, 0, x - r.right);
@@ -1181,6 +1279,13 @@ export class Reader {
       if (this.preview.glow) add("path", { d, fill: "none", stroke: css(this.penColor(), 0.25), "stroke-width": this.penWidth + 6, "stroke-linecap": "round" });
       inkPath(add, vp, pts, this.penWidth, css(this.penColor()));
     }
+    // AI 근거 구절(10초 동안): 하이라이트와 같은 자리에 파란 띠
+    if (!print && this.citeFlash?.page === index) {
+      for (const r of this.citeFlash.rects) {
+        const b = rectOf(r);
+        add("rect", { x: b.x - 1, y: b.y - 1, width: b.w + 2, height: b.h + 2, rx: 3, class: "cite-flash" });
+      }
+    }
     return svg;
   }
 
@@ -1319,15 +1424,127 @@ export class Reader {
     this.save();
   }
 
+  /**
+   * 원본을 맞바꾸는 되돌리기·다시 하기(쪽 더하기·옮기기·지우개). 한 번에 하나만 한다: 겹치면 늦게 끝난 쪽이 화면을 덮어 보이는 쪽과 인식 결과가 엇갈린다.
+   * 맞바꾸기가 실패하면 쪽 상태와 되돌리기 목록을 그대로 돌려놓는다(아스트라 13차)
+   */
+  swapEntry(top, isUndo) {
+    const pages = top.marks != null;
+    // 맞바꾸기를 부른 때부터 새 PDF가 들어올 때까지는 다른 맞바꾸기·쪽 편집을 받지 않고, 글자 인식 결과를 두지 않고, AI 질문도 기다린다(아스트라 11·14차)
+    this.pageUndoing = (this.pageUndoing ?? 0) + 1;
+    // 새 PDF가 들어오는 때에만 쪽 상태를 맞바꾸고 항목을 옮긴다. 기다리는 사이 칠한 표시는 화면 그대로의 쪽 차례로 남고 맞바꾸면 그 상태와 함께 간다.
+    // 그사이 쌓인 되돌리기 항목은 옛 쪽 차례로 만든 것이라 뺀다(아스트라 19차)
+    const install = () => {
+      const from = isUndo ? this.undoStack : this.redoStack;
+      const k = from.lastIndexOf(top);
+      if (k >= 0) from.splice(k);
+      this.swapPageState(top);
+      (isUndo ? this.redoStack : this.undoStack).push(top);
+      this.memoSession = null;
+    };
+    return (async () => {
+      let r;
+      try { r = await window.yeobaek.baseSwap(top.base); } catch { r = null; }
+      if (!r?.ok) { this.toast(r?.error || "되돌리지 못했습니다"); return false; }
+      if (pages) this.structPending = true;
+      const shown = this.pdf;
+      try {
+        await this.loadPdf(r.bytes, true, install);
+      } catch {
+        // 새 PDF가 이미 화면에 들어간 뒤의 실패(쪽 목록 그리기 등)면 맞바꾸기는 된 것이다(아스트라 15차)
+        if (this.pdf !== shown) { this.changed(); return true; }
+        // 원본은 이미 맞바꿨으니 한 번 더 맞바꿔 화면에 남은 문서와 맞춘다. 쪽 상태는 바뀌지 않았다. 그것도 안 되면 막는다
+        const again = await Promise.resolve(window.yeobaek.baseSwap(top.base)).catch(() => null);
+        if (!again?.ok) { this.markMismatch(); if (top.ocr) top.ocr = []; }
+        this.toast(again?.ok ? "문서를 다시 읽지 못했습니다" : "문서를 닫았다가 다시 여십시오");
+        return false;
+      }
+      this.changed();
+      return true;
+    })().finally(() => { this.pageUndoing--; });
+  }
+
+
+  /** 끄는 동작(쪽지·그림·글상자 옮기기, 지우개)이 시작할 때 되돌리기 상태를 잡아 둔다 */
+  holdSnapshot() { return { snap: this.snapshot(), gen: this.orderGen ?? 0 }; }
+
+  /** 잡아 둔 상태를 되돌리기 목록에 넣는다. 그사이 쪽 편집이 화면에 들어와 쪽 차례가 바뀌었으면 옛 차례라 넣지 않는다(아스트라 20차) */
+  pushHeld(h) {
+    if ((this.orderGen ?? 0) !== h.gen) return false;
+    this.undoStack.push(h.snap);
+    if (this.undoStack.length > 200) this.undoStack.shift();
+    return true;
+  }
+
+  /**
+   * 쪽 편집·문서 다시 읽기가 끝날 때까지 기다린다. 원본은 새 쪽 차례인데 표시는 아직 옛 차례인 사이에 저장·내보내기를 하면
+   * 표시가 다른 쪽에 남는다(아스트라 20차). 끝나지 않거나 원본과 화면이 어긋났으면 false
+   */
+  async settled(timeout = 30000) {
+    const t0 = Date.now();
+    while ((this.pageEditing || this.swapping) && Date.now() - t0 < timeout) await new Promise((r) => setTimeout(r, 50));
+    return !(this.pageEditing || this.swapping) && !this.docMismatch;
+  }
+
+  /**
+   * 바뀐 차례(rev)는 ‘편집됨’이 될 때마다 하나씩 오르고, 저장이 끝나면 그 저장을 시작할 때의 차례를 ‘저장한 차례’로 남긴다.
+   * 저장하지 않은 것이 있는지는 상태 글이 아니라 이 두 차례로 본다: 늦게 끝난 옛 저장이 ‘저장됨’을 띄워도 그 뒤 고친 것이 남는다(아스트라 23차)
+   */
+  get status() { return this._status ?? ""; }
+  set status(v) {
+    if (v === "편집됨") this.rev = (this.rev ?? 0) + 1;
+    this._status = v;
+  }
+
+  /** 저장하지 않은 표시가 있는가(암호 걸린 PDF·원본 파일처럼 저장할 수 없는 문서도 바뀐 것이 있으면 참: 떠날 때 묻는다) */
+  dirty() {
+    return (this.rev ?? 0) !== (this.savedRev ?? 0);
+  }
+
+  /** 저장했다고 알렸던 쓰기가 나중에 실패했다(웹 저장소): 다시 저장할 것으로 둔다 */
+  markUnsaved() {
+    this.savedRev = -1;
+    this.status = "저장 못 함";
+    this.updateTitle?.();
+  }
+
+  /**
+   * 원본을 바꾼 결과(글자 고치기·지우개, 되돌리기 번호 r.token)를 화면에 들인다. 들이는 동안은 저장을 기다리게 하고,
+   * 새 PDF가 들어오기 전에 실패하면 원본도 되돌린다: 실패했다고 알린 편집이 닫을 때 저장되면 안 된다(아스트라 22차)
+   */
+  async installHostEdit(r) {
+    this.pageUndoing = (this.pageUndoing ?? 0) + 1;
+    try {
+      const shown = this.pdf;
+      try {
+        await this.loadPdf(r.bytes, true, () => { this.undoStack.push({ base: r.token }); this.redoStack = []; });
+      } catch (err) {
+        if (this.pdf !== shown) { this.changed(); return true; }
+        const again = await Promise.resolve(window.yeobaek.baseSwap(r.token)).catch(() => null);
+        if (!again?.ok) this.markMismatch();
+        throw err;
+      }
+      this.changed();
+      return true;
+    } finally {
+      this.pageUndoing--;
+    }
+  }
+
+  /** 쪽을 바꾸거나 문서를 다시 읽는 중이면 되돌리기·다시 하기를 받지 않는다 */
+  pageWorkBusy() {
+    if (this.docMismatch) { this.toast("문서를 닫았다가 다시 여십시오"); return true; }
+    if (this.ocrState === "running") { this.toast("글자 인식이 끝난 뒤 다시 하십시오"); return true; }
+    if (!(this.pageEditing || this.swapping)) return false;
+    this.toast(this.savingAs ? "PDF로 저장이 끝난 뒤 다시 하십시오" : "페이지 작업이 끝난 뒤 다시 하십시오");
+    return true;
+  }
+
   undo() {
     if (!this.undoStack.length) return;
     const top = this.undoStack[this.undoStack.length - 1];
-    if (typeof top === "object" && top?.base != null) {
-      this.undoStack.pop();
-      this.swapPageState(top);
-      this.redoStack.push(top);
-      return this.swapBase(top.base);
-    }
+    // 원본을 맞바꾸는 항목만 쪽 작업·글자 인식이 끝나기를 기다린다. 표시만 되돌리는 것은 언제든 된다(아스트라 19차)
+    if (typeof top === "object" && top?.base != null) return this.pageWorkBusy() ? undefined : this.swapEntry(top, true);
     this.redoStack.push(this.snapshot());
     this.marks = JSON.parse(this.undoStack.pop());
     this.memoSession = null;
@@ -1337,12 +1554,7 @@ export class Reader {
   redo() {
     if (!this.redoStack.length) return;
     const top = this.redoStack[this.redoStack.length - 1];
-    if (typeof top === "object" && top?.base != null) {
-      this.redoStack.pop();
-      this.swapPageState(top);
-      this.undoStack.push(top);
-      return this.swapBase(top.base);
-    }
+    if (typeof top === "object" && top?.base != null) return this.pageWorkBusy() ? undefined : this.swapEntry(top, false);
     this.undoStack.push(this.snapshot());
     this.marks = JSON.parse(this.redoStack.pop());
     this.changed();
@@ -1351,9 +1563,11 @@ export class Reader {
   /** 페이지 삭제·이동의 되돌리기: 원본과 함께 표시·글자 인식 결과도 맞바꾼다(1.38.8) */
   swapPageState(entry) {
     if (entry.marks == null) return;
+    this.bumpDocGen();
     const marks = this.snapshot(), ocr = [...this.ocrText];
     this.marks = JSON.parse(entry.marks);
     this.ocrText = new Map(entry.ocr || []);
+    this.ocrWords = new Map();
     entry.marks = marks;
     entry.ocr = ocr;
     this.memoSession = null;
@@ -1660,8 +1874,18 @@ export class Reader {
     if (!cleanText(raw)) return null;
     const range = sel.getRangeAt(0);
     if (!this.container.contains(range.commonAncestorContainer)) return null;
-    const rects = glyphRects(range);
-    const edges = fast || this.noWordSnap ? null : wordEdges(range, this.container); // noWordSnap: 시험에서 예전 방식과 견줄 때만
+    return this.partsForRange(range, raw, { fast });
+  }
+
+  /** 글자 층 범위 → 칠할 쪽별 사각형과 글(고른 글·AI 근거 구절이 같이 쓴다) */
+  partsForRange(range, raw = range.toString(), opts = {}) {
+    return this.withFitMemo(() => this.partsForRangeNow(range, raw, opts));
+  }
+
+  partsForRangeNow(range, raw, { fast = false } = {}) {
+    const fit = (n, r) => this.fitToGlyphs(n, r);
+    const rects = glyphRects(range, fit);
+    const edges = fast || this.noWordSnap ? null : wordEdges(range, this.container, fit); // noWordSnap: 시험에서 예전 방식과 견줄 때만
     const byPage = new Map();
     for (const r of rects) {
       const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
@@ -1669,12 +1893,27 @@ export class Reader {
       if (!byPage.has(page)) byPage.set(page, []);
       byPage.get(page).push(this.clientRectToPdf(page, r));
     }
+    // 읽는 순서로 다시 자르기(1.38.17): 시작 글자보다 앞, 끝 글자보다 뒤에 보이는 조각(엉뚱하게 적힌 표·다른 단)과
+    // 쪽을 넘길 때의 머리말·쪽 번호를 뺀다. noReadOrder: 시험에서 예전 방식과 견줄 때만
+    const order0 = this.noReadOrder ? new Map() : this.readOrderDrops(range, [...byPage.keys()]);
+    // 고른 범위의 처음·끝 글자는 어느 단계에서도 빼지 않는다(아스트라 검수: 읽는 순서로는 남긴 오른쪽 단 끝 글자를 다른 단 조각 빼기가 지웠다)
+    const ends = this.noReadOrder ? null : this.readOrderLast?.ends;
+    const isEnd = (page, r) => !!ends && [ends.A, ends.B].some((e) => e && e.page === page &&
+      Math.min(r[2], e.box[2]) - Math.max(r[0], e.box[0]) > 0.3 * Math.min(r[2] - r[0], e.box[2] - e.box[0]) &&
+      Math.min(r[3], e.box[3]) - Math.max(r[1], e.box[1]) > 0.3 * Math.min(r[3] - r[1], e.box[3] - e.box[1]));
+    const order = new Map([...order0].map(([page, test]) => [page, (r) => !isEnd(page, r) && test(r)]));
     // 여러 단 쪽: 단 사이 빈 곳을 넘어 한 줄로 칠하지 않고, 다른 단에서 딸려 온 조각은 뺀다(1.38.2)
     const drop = new Map();
-    const parts = [...byPage.entries()].sort((a, b) => a[0] - b[0]).map(([page, list]) => {
+    const parts = [...byPage.entries()].sort((a, b) => a[0] - b[0]).map(([page, all]) => {
+      const out = order.get(page);
+      const list = out ? all.filter((r) => !out(r)) : all;
+      if (!list.length) { if (out) drop.set(page, out); return { page, rects: [] }; }
       const gs = gutters(this.pageTextBoxes(page), Math.min(...list.map((r) => r[1])), Math.max(...list.map((r) => r[3])));
-      const stray = strayTest(list, gs);
-      if (stray) drop.set(page, stray);
+      // 읽는 순서로 자른 쪽에는 예전의 ‘다른 단 조각 빼기’를 쓰지 않는다. 읽는 순서가 일부러 남긴 다른 단 줄(왼쪽 단 끝까지 고르고 오른쪽 단 위로 넘어감)과
+      // 표의 드문 칸을 빼 버렸다(아스트라 4차). 읽는 순서를 못 쓴 쪽(돌린 쪽·오른쪽부터 쓰는 글·오류)에만 쓴다
+      const stray0 = ends && !this.readOrderLast?.skipped ? null : strayTest(list, gs);
+      const stray = stray0 && ((r) => !isEnd(page, r) && stray0(r));
+      if (stray || out) drop.set(page, (r) => !!(out?.(r) || stray?.(r)));
       const merged = mergeLines(stray ? list.filter((r) => !stray(r)) : list, gs);
       return { page, rects: fast ? merged : this.trimToInk(page, merged, edges) };
     }).filter((p) => p.rects.length);
@@ -1682,7 +1921,8 @@ export class Reader {
     // 줄바꿈 자리: 낱말 가운데서 바뀐 한글 줄은 붙이고 나머지는 띄운다(1.38.7, citenote.js joinLines)
     const join = (t) => cleanText(globalThis.FolaneCiteNote?.joinLines ? globalThis.FolaneCiteNote.joinLines(t, this.pageTextNow(parts[0].page)) : t);
     const text = join(raw);
-    const kept = drop.size ? join(this.rangeTextWithout(range, drop)) : text;
+    // 쪽을 넘겨 고르면 범위가 그 사이 쪽의 표시 층(글상자 글)도 지나므로 글자 층 글만 다시 모은다
+    const kept = drop.size || byPage.size > 1 ? join(this.rangeTextWithout(range, drop)) : text;
     return { text: kept || text, parts };
   }
 
@@ -1693,8 +1933,10 @@ export class Reader {
    * 줄이기만 하고 늘리지 않는다. 그림이 없거나 글자 점을 못 찾으면 그대로 둔다.
    */
   trimToInk(page, rects, edges = null) {
-    const c = this.pageView(page)?.canvas;
+    const pv = this.pageView(page), c = pv?.canvas;
     if (!c?.width || !rects.length) return rects;
+    // 쪽 그림을 다 그리기 전(확대 직후·느린 기기)이면 그림을 믿지 않고 그대로 둔다(안드로이드 에뮬레이터: 덜 그린 검은 쪽에서 줄이 통째로 빠짐)
+    if (pv.renderingState !== undefined && pv.renderingState !== 3) return rects;
     const cr = c.getBoundingClientRect();
     if (cr.width < 2 || cr.height < 2) return rects;
     let ctx;
@@ -1729,7 +1971,9 @@ export class Reader {
       const a = ox0 - x0, b = ox1 - x0;
       let first = -1, last = -1;
       for (let x = a; x < b; x++) if (col[x]) { first = x; break; }
-      if (first < 0 && !snapL && !snapR) return BLANK;
+      // 바탕이 어두운데 글자 점이 없으면 덜 그린 그림일 수 있어 줄을 빼지 않는다(흰 종이의 빈칸만 뺀다)
+      if (first < 0 && !snapL && !snapR) return bg < 96 ? q : BLANK;
+      if (first < 0 && bg < 96) return q;
       if (first >= 0) for (let x = b - 1; x >= first; x--) if (col[x]) { last = x; break; }
       const pad = 0.08 * h;
       let left = r.left, right = r.right;
@@ -1795,15 +2039,197 @@ export class Reader {
 
   /** 쪽 글자 층 조각들의 자리(PDF 좌표) */
   pageTextBoxes(page) {
-    const layer = this.pageView(page)?.div?.querySelector(".textLayer");
+    // 1.38.2 단 사이 지키기: 칠할 사각형도 PDF 글자 너비로 맞추므로(fitToGlyphs) 같은 기준의 상자로 견준다
+    return this.pageTextItems(page).map((it) => it.box);
+  }
+
+  /**
+   * PDF에 적힌 글자 조각 자리(PDF 좌표). 글자 층 span과 같은 차례(빈 글 조각은 span이 없으므로 뺀다).
+   * 글자 층 span의 너비는 대신 쓰는 글꼴로 잰 것이라, 영문이 섞인 줄은 실제 글자보다 30pt 넘게 넓게 잡혀 옆 단까지 덮기도 했다
+   * (한국어 논문 검사: 두 단 사이를 못 찾아 단을 넘겨 끈 줄이 모두 빠짐). 읽는 순서 자르기는 이 자리로 한다
+   */
+  loadTextGeo(page) {
+    if (!this.pdf || page < 0) return null;
+    const jobs = (this.textGeoJobs ??= new Map()), ready = (this.textGeoReady ??= new Map());
+    if (jobs.has(page)) return jobs.get(page);
+    const pdf = this.pdf;
+    const job = (async () => {
+      const pg = await pdf.getPage(page + 1);
+      const tc = await pg.getTextContent({ includeMarkedContent: true, disableNormalization: true });
+      return tc.items.filter((it) => it.str !== undefined && it.str !== "").map((it) => {
+        const [a, b, c, d, e, f] = it.transform;
+        if (Math.abs(b) > 1e-3 || Math.abs(c) > 1e-3 || a <= 0 || d <= 0 || !(it.width > 0)) return null;
+        return { str: it.str, box: [e, f - 0.2 * d, e + it.width, f + 0.8 * d] };
+      });
+    })().then((geo) => { if (this.pdf === pdf) ready.set(page, geo); return geo; }, () => { if (jobs.get(page) === job) jobs.delete(page); return null; });
+    jobs.set(page, job);
+    return job;
+  }
+
+  /**
+   * 고른 범위 하나를 칠할 자리로 바꾸는 동안 글자 층 조각 목록·맞춘 너비를 한 번만 잰다(아스트라 검수: 글자마다 쪽 전체 span을
+   * 다시 세어, 5천 글자를 고르면 끄는 동안 멈칫했다)
+   */
+  withFitMemo(fn) {
+    if (this.fitMemo) return fn();
+    this.fitMemo = new Map();
+    try { return fn(); } finally { this.fitMemo = null; }
+  }
+
+  /** 머리말 견주기용 다른 쪽 글 조각: 글자 층이 있으면 그것, 없으면 PDF에서 읽어 둔 글 자리(가로 글만) */
+  peerTextItems(page) {
+    const dom = this.pageTextItems(page);
+    if (dom.length) return dom;
+    const geo = this.textGeoReady?.get(page);
+    if (geo === undefined) { this.loadTextGeo(page); return []; }
+    return (geo ?? []).filter(Boolean).map((g) => ({ box: g.box, dom: g.box, len: g.str.trim().length, text: g.str.trim(), dir: "ltr" })).filter((it) => it.len);
+  }
+
+  /** 쪽 글자 층 조각들의 자리(PDF 좌표)와 글자 수. 글자 층이 다시 그려지면(확대 포함) 새로 잰다 */
+  pageTextItems(page) {
+    const memo = this.fitMemo, key = `items:${page}`;
+    if (memo?.has(key)) return memo.get(key);
+    const pv = this.pageView(page);
+    const layer = pv?.div?.querySelector(".textLayer");
     if (!layer) return [];
-    const out = [];
-    for (const s of layer.querySelectorAll("span")) {
-      if (!s.textContent.trim() || s.querySelector("span")) continue;
+    const leaf = itemSpans(layer);
+    const rotation = pv.viewport?.rotation ?? 0, scale = pv.viewport?.scale ?? 1;
+    const geo = this.textGeoReady?.get(page);
+    if (geo === undefined) this.loadTextGeo(page);
+    const aligned = !!geo && geo.length === leaf.length;
+    const cached = (this.textItemCache ??= new WeakMap()).get(layer);
+    // 확대하면 pdf.js가 같은 글자 층의 span을 고쳐 그려, 수만 보면 전 배율의 자리를 그대로 썼다(아스트라 검수). 같은 배율로 다시 깔 때도 있어 span 몇 개의 너비도 견준다
+    // 모든 span의 너비로 만든 지문(아스트라 4차: 처음·가운데·끝 셋만 보면 둘째 span만 바뀐 것을 놓침)
+    let sig = 0;
+    for (let i = 0; i < leaf.length; i++) sig = (Math.imul(sig, 31) + Math.round(leaf[i].getBoundingClientRect().width * 2)) | 0;
+    if (cached && cached.count === leaf.length && cached.rotation === rotation && cached.scale === scale && cached.aligned === aligned && cached.sig === sig) { memo?.set(key, cached.items); return cached.items; }
+    const items = [];
+    leaf.forEach((s, k) => {
+      const t = s.textContent.trim();
+      if (!t) return;
       const b = s.getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) out.push(this.clientRectToPdf(page, b));
+      if (!(b.width > 0 && b.height > 0)) return;
+      const dom = this.clientRectToPdf(page, b);
+      const g = aligned && geo[k] && geo[k].str === s.textContent ? geo[k].box : null;
+      items.push({ box: g ? [g[0], dom[1], g[2], dom[3]] : dom, dom, len: t.length, text: t, dir: s.dir || "ltr" });
+    });
+    if (items.length) this.textItemCache.set(layer, { count: leaf.length, rotation, scale, aligned, sig, items });
+    memo?.set(key, items);
+    return items;
+  }
+
+  /** 쪽 글자 층의 span → PDF에 적힌 그 조각의 글자 상자. 글자 층이 다시 그려지면 새로 맞춘다 */
+  spanGlyphBoxes(page) {
+    const memo = this.fitMemo, key = `glyph:${page}`;
+    if (memo?.has(key)) return memo.get(key);
+    const layer = this.pageView(page)?.div?.querySelector(".textLayer");
+    if (!layer) return null;
+    const geo = this.textGeoReady?.get(page);
+    if (!geo) { if (geo === undefined) this.loadTextGeo(page); return null; }
+    const leaf = itemSpans(layer);
+    const cached = (this.spanGlyphCache ??= new WeakMap()).get(layer);
+    let map = cached && cached.count === leaf.length && cached.geo === geo ? cached.map : null;
+    if (!map) {
+      map = new Map();
+      if (geo.length === leaf.length) leaf.forEach((s, k) => { if (geo[k] && geo[k].str === s.textContent) map.set(s, geo[k].box); });
+      this.spanGlyphCache.set(layer, { count: leaf.length, geo, map });
     }
-    return out;
+    memo?.set(key, map);
+    return map;
+  }
+
+  /**
+   * 칠할 화면 사각형을 PDF에 적힌 글자 너비에 맞춘다. 한글·영문이 섞인 줄에서 글자 층 span이 실제 글자보다 넓게 잡혀
+   * 왼쪽 단 줄을 칠하면 오른쪽 단 첫 글자 몇 개까지 칠해졌다(쪽 그림으로 끝을 맞추는 일도 거기 있는 오른쪽 단 글자에 걸려 못 줄였다).
+   * 넓거나 좁게 잡힌 span만 그 안에서 같은 비율로 맞춘다
+   */
+  fitToGlyphs(node, r) {
+    // 찾기 강조(pdf.js가 글 조각 span 안에 끼우는 span) 안의 글자도 그 글 조각으로 맞춘다(아스트라 검수)
+    let s = node.parentElement;
+    while (s?.parentElement && s.parentElement.tagName === "SPAN" && !s.parentElement.classList.contains("markedContent")) s = s.parentElement;
+    const pageEl = s?.closest(".page[data-page-number]");
+    if (!pageEl) return r;
+    const page = Number(pageEl.dataset.pageNumber) - 1;
+    if ((this.pageView(page)?.viewport?.rotation ?? 0) % 360) return r;
+    const memo = this.fitMemo;
+    let fit = memo?.get(s);
+    if (fit === undefined) {
+      fit = null;
+      const g = this.spanGlyphBoxes(page)?.get(s);
+      const sb = g && s.getBoundingClientRect();
+      if (sb && sb.width > 0) {
+        const dom = this.clientRectToPdf(page, sb);
+        const c = this.pdfRectToClient(page, [g[0], dom[1], g[2], dom[3]]);
+        const k = c && c.right > c.left ? (c.right - c.left) / sb.width : 1;
+        // 비율이 작아도 긴 줄은 몇 점씩 넘친다(안드로이드: 0.979인데 5점 넘침). 1.5px 넘게 넓으면 줄이고, 좁으면 늘린다(아스트라 검수: 좁게 잡힌 span은 끝 글자를 덜 칠함)
+        if (Math.abs(sb.width * (1 - k)) > 1.5 && k < 1.6) fit = { k, from: sb.left, to: c.left };
+      }
+      memo?.set(s, fit);
+    }
+    if (!fit) return r;
+    const L = fit.to + (r.left - fit.from) * fit.k, R = fit.to + (r.right - fit.from) * fit.k;
+    return { left: L, right: R, top: r.top, bottom: r.bottom, width: R - L, height: r.height, x: L, y: r.top };
+  }
+
+
+  /**
+   * 고른 범위의 시작·끝 글자(빈칸 아닌 첫 글자와 마지막 글자)의 쪽과 자리(PDF 좌표). 읽는 순서로 앞뒤가 바뀌어 있으면 바꿔 준다
+   * (PDF에 적힌 순서가 화면과 달라, 아래에서 위로 고른 것처럼 범위가 뒤집혀 잡히는 문서).
+   */
+  rangeAnchors(range) {
+    const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer;
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let first = null, last = null;
+    for (let n = w.currentNode.nodeType === Node.TEXT_NODE ? w.currentNode : w.nextNode(); n; n = w.nextNode()) {
+      if (!range.intersectsNode(n) || !n.parentElement?.closest(".textLayer") || n.parentElement.closest(".endOfContent")) continue;
+      let a = n === range.startContainer ? range.startOffset : 0;
+      let b = n === range.endContainer ? range.endOffset : n.length;
+      while (a < b && /\s/.test(n.data[a])) a++;
+      while (b > a && /\s/.test(n.data[b - 1])) b--;
+      if (b <= a) continue;
+      if (!first) first = [n, a];
+      last = [n, b - 1];
+    }
+    if (!first) return null;
+    const piece = document.createRange();
+    const at = ([n, o]) => {
+      piece.setStart(n, o); piece.setEnd(n, o + 1);
+      const r = [...piece.getClientRects()].find((q) => q.width > 0 && q.height > 0) ?? piece.getBoundingClientRect();
+      if (!r || r.width <= 0) return null;
+      // 쪽은 글자가 든 쪽 요소로 정한다: 줄 끝 글자 상자가 쪽 밖으로 조금 삐져나온 PDF가 있어 자리로 찾으면 놓친다
+      const pv = n.parentElement?.closest(".page[data-page-number]");
+      const page = pv ? Number(pv.dataset.pageNumber) - 1 : this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
+      // 칠할 사각형과 같은 기준: 그 글자가 든 조각(span)의 PDF 글자 너비로 맞춘다
+      return page < 0 || !Number.isFinite(page) ? null : { page, box: this.clientRectToPdf(page, this.fitToGlyphs(n, r)) };
+    };
+    let A = at(first), B = at(last);
+    if (!A || !B) return null;
+    if (A.page === B.page && isAfter(A, B, this.pageTextItems(A.page))) [A, B] = [B, A];
+    return { A, B };
+  }
+
+  /** 읽는 순서로 고른 범위 밖인 조각을 쪽마다 묻는 함수(readorder.js orderDrops) */
+  readOrderDrops(range, pages) {
+    try {
+      const ends = this.rangeAnchors(range);
+      this.readOrderLast = { ends };
+      if (!ends) return new Map();
+      const list = [...new Set([...pages, ends.A.page, ends.B.page])].sort((a, b) => a - b);
+      const odd = list.some((page) => {
+        if ((this.pageView(page)?.viewport?.rotation ?? 0) % 360) return true;
+        const its = this.pageTextItems(page);
+        return its.length && its.filter((it) => it.dir !== "ltr").length > 0.3 * its.length;
+      });
+      if (odd) { this.readOrderLast = { ends, skipped: "rotated-or-rtl" }; return new Map(); }
+      const near = { count: this.pdf.numPages, itemsOf: (q) => this.peerTextItems(q) };
+      const drops = orderDrops(list, ends.A, ends.B, (page) => this.pageTextItems(page), (page) => this.pageView(page)?.pdfPage?.view ?? null, near);
+      // 견주는 사각형은 부르는 쪽에서 이미 글자 너비로 맞춰 온다(fitToGlyphs). 여기서 다시 옮기면 겹친 조각 기준으로 잘못 옮겨졌다(여백 세로 글)
+      return drops;
+    } catch (err) {
+      this.readOrderLast = { err: String(err) };
+      console.warn("읽는 순서 자르기 실패", err);
+      return new Map();
+    }
   }
 
   /** 고른 범위의 글 가운데 drop(쪽마다 버릴 상자인지 묻는 함수)에 걸린 조각을 뺀 글 */
@@ -1813,15 +2239,16 @@ export class Reader {
     const piece = document.createRange();
     for (let n = w.currentNode; n; n = w.nextNode()) {
       if (!range.intersectsNode(n)) continue;
-      if (n.nodeType === Node.ELEMENT_NODE) { if (n.tagName === "BR") out += "\n"; continue; }
+      if (n.nodeType === Node.ELEMENT_NODE) { if (n.tagName === "BR" && n.closest(".textLayer")) out += "\n"; continue; }
+      if (!n.parentElement?.closest(".textLayer") || n.parentElement.closest(".endOfContent")) continue;
       const a = n === range.startContainer ? range.startOffset : 0;
       const b = n === range.endContainer ? range.endOffset : n.length;
       if (b <= a) continue;
       piece.setStart(n, a); piece.setEnd(n, b);
-      const r = piece.getBoundingClientRect();
-      const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
+      const r0 = piece.getBoundingClientRect();
+      const page = this.pageAt(r0.left + r0.width / 2, r0.top + r0.height / 2);
       const test = drop.get(page);
-      if (test && r.width > 0 && test(this.clientRectToPdf(page, r))) continue;
+      if (test && r0.width > 0 && test(this.clientRectToPdf(page, this.fitToGlyphs(n, r0)))) continue;
       out += n.data.slice(a, b);
     }
     return out;
@@ -2024,6 +2451,8 @@ export class Reader {
   // ---------- 떠 있는 막대 ----------
 
   showBar(target) {
+    // 막대를 띄운 때의 쪽 차례를 적어 둔다(아스트라 28차)
+    if (target && typeof target === "object") target.gen = this.orderGen ?? 0;
     this.bar = target;
     this.positionBar(true);
     this.emitGuide("bar:shown");
@@ -2152,6 +2581,8 @@ export class Reader {
           if (this.bar) return this.barColor(key);
           if (!snap) return;
           if (snap.type === "mark") { this.setColor(snap.id, key); return; }
+          // 색을 고르는 사이 쪽 차례가 바뀌었으면 옛 쪽 번호로 칠하지 않는다(아스트라 28차)
+          if ((snap.gen ?? 0) !== (this.orderGen ?? 0)) { this.toast("페이지가 바뀌어 칠하지 않았습니다. 다시 고르십시오"); return; }
           this.bar = snap; this.barColor(key);
         });
         addBtn.addEventListener("click", () => { snap = this.bar; }, true);
@@ -2232,7 +2663,7 @@ export class Reader {
   /** 고른 글이 걸친 줄을 본문에서 고친다(글자 도구, 1.11) */
   barEditText() {
     if (this.bar?.type !== "text") return;
-    const info = { text: this.bar.text, parts: this.bar.parts };
+    const info = { text: this.bar.text, parts: this.bar.parts, gen: this.bar.gen };
     this.hideBar();
     this.clearSelection();
     beginBodyEdit(this, info);
@@ -2652,20 +3083,30 @@ export class Reader {
    * 쪽마다 문서에 인쇄된 쪽수(1.24, 사용자 “PDF상 1쪽이지만 222쪽이면 222쪽”). PDF의 쪽 이름표가 있으면 그것,
    * 없으면 쪽 위·아래 끝의 숫자만 있는 글 조각을 읽어 PDF 순서와의 차이(대부분 같은 값)를 모든 쪽에 맞춘다. 못 찾으면 PDF 순서
    */
-  async pageLabels() {
+  async pageLabels(cancel = null) {
     if (this.labelCache?.pdf === this.pdf) return this.labelCache.labels;
-    const n = this.pdf.numPages;
+    const pdf = this.pdf;
+    const labels0 = await this.pageLabelsOf(pdf, cancel);
+    // 읽는 사이 다른 문서로 바뀌었으면 기억하지 않는다(아스트라 4차: 늦게 끝난 이름표가 새 문서에 붙음)
+    if (this.pdf === pdf && !cancel?.()) this.labelCache = { pdf, labels: labels0 };
+    return labels0;
+  }
+
+  async pageLabelsOf(pdf, cancel) {
+    const n = pdf.numPages;
     let labels = null;
     try {
-      const l = await this.pdf.getPageLabels();
+      const l = await pdf.getPageLabels();
       if (l && l.length === n && l.some((x, i) => x && x !== String(i + 1))) labels = l.map((x, i) => (x && x.trim()) || String(i + 1));
     } catch { /* 이름표 없음 */ }
     if (!labels) {
       const votes = new Map();
       const seen = [];
       for (let i = 0; i < Math.min(n, 60); i++) {
+        // 멈추면 그만 읽고 기억하지 않는다(아스트라 검수: 멈춘 뒤에도 60쪽을 다 읽음)
+        if (cancel?.()) return Array.from({ length: n }, (_, k) => String(k + 1));
         try {
-          const page = await this.pdf.getPage(i + 1);
+          const page = await pdf.getPage(i + 1);
           const h = page.view[3] - page.view[1];
           const tc = await page.getTextContent();
           const nums = tc.items.filter((it) => /^\d{1,4}$/.test(String(it.str).trim()) && (it.transform[5] > h * 0.9 || it.transform[5] < h * 0.1)).map((it) => Number(it.str.trim()));
@@ -2677,9 +3118,7 @@ export class Reader {
       const found = seen.filter(Boolean).length;
       if (best && best[0] !== 0 && best[1] >= Math.max(2, found * 0.5)) labels = Array.from({ length: n }, (_, i) => String(i + 1 + best[0]));
     }
-    labels ??= Array.from({ length: n }, (_, i) => String(i + 1));
-    this.labelCache = { pdf: this.pdf, labels };
-    return labels;
+    return labels ?? Array.from({ length: n }, (_, i) => String(i + 1));
   }
 
   /** AI 답의 쪽수 단추: 인쇄된 쪽수 label의 쪽으로 가서 근거 구절(quote)을 칠한다 */
@@ -2698,7 +3137,10 @@ export class Reader {
 
   async goToCited(label, quote, { byIndex = false } = {}) {
     if (!this.pdf) return;
+    const seq = (this.citeSeq = (this.citeSeq ?? 0) + 1);
+    clearTimeout(this.citeRetry);
     const labels = byIndex ? [] : await this.pageLabels();
+    if (seq !== this.citeSeq) return;
     const here = (this.viewer.currentPageNumber ?? 1) - 1;
     const hits = labels.map((l, i) => (l === String(label) ? i : -1)).filter((i) => i >= 0);
     const i = hits.length ? hits.reduce((p, k) => (Math.abs(k - here) < Math.abs(p - here) ? k : p)) : Number(label) - 1;
@@ -2706,17 +3148,155 @@ export class Reader {
     this.viewer.scrollPageIntoView({ pageNumber: i + 1 });
     if (!quote) return;
     let tries = 0;
-    const paint = () => {
-      const layer = this.viewer.getPageView(i)?.div?.querySelector(".textLayer");
-      const range = layer && findRange(layer, quote);
-      if (!range) { if (++tries < 10) setTimeout(paint, 250); else this.toast("그 쪽에서 근거 구절을 찾지 못했습니다. 쪽만 열었습니다"); return; }
-      try { globalThis.CSS?.highlights?.set("folane-cite", new Highlight(range)); } catch { /* 칠하기를 못 하는 웹뷰 */ }
-      range.startContainer.parentElement?.scrollIntoView({ block: "center", behavior: "smooth" });
-      clearTimeout(this.citeTimer);
-      // 근거 구절은 10초 동안만 칠한다(2026-12-13 “누르고 10초 뒤 자동으로 그 부분 꺼지는 방식”)
-      this.citeTimer = setTimeout(() => { try { globalThis.CSS?.highlights?.delete("folane-cite"); } catch { /* 없음 */ } }, 10000);
+    const later = () => { this.citeRetry = setTimeout(paint, 250); };
+    const paint = async () => {
+      if (seq !== this.citeSeq || !this.pdf) return;
+      const pv = this.viewer.getPageView(i);
+      const layer = pv?.div?.querySelector(".textLayer");
+      const spans = !!layer?.querySelector("span");
+      // 글자 층이 다 그려졌는지(pdf.js가 끝에 endOfContent를 붙인다). 글자 층이 없는 그림 쪽은 글자 인식으로 찾는다
+      const layerDone = spans || !!layer?.querySelector(".endOfContent") || tries >= 8;
+      if (!pv?.canvas?.width || !layerDone) { if (++tries < 16) later(); else this.toast("그 쪽을 그리지 못해 근거 구절을 표시하지 못했습니다"); return; }
+      // 1.38.17(사용자 “AI가 이상하게 출처 잡고, 실제 페이지 어느 부분인지 짚어 주는 것도 이상함”):
+      // 글자 층이 깨진 문서는 AI가 받은 글이 글자 인식한 글이라 글자 층에서 찾지 않고 인식한 낱말 자리에서 찾는다.
+      // 칠할 자리는 하이라이트와 같은 방식(글자 조각 → 쪽 그림의 글자 끝에 맞춤)으로 정해, 글자 층 상자가 실제 글자와 어긋난 PDF에서도 맞게 짚는다
+      let rects = null;
+      // 인식한 낱말로 찾는 것은 지금 대화가 AI에게 보낸 글에 이 쪽의 인식한 글이 들어 있고, 그 뒤로 쪽 차례가 그대로일 때만(아스트라 7·8차:
+      // 보내지 않은 쪽, 다른 질문의 인식 글, 쪽을 옮긴 뒤 다른 쪽 인식 글로 칠함). 아니면 글자 층에서만 찾고, 못 찾으면 쪽만 연다
+      const thread = this.aiPanel?.thread;
+      const ocrOk = !!thread?.ocrPages?.includes(i) && thread.ocrDoc === this.structKey && !this.pageEditing && !this.swapping && !this.docMismatch;
+      if (ocrOk && (this.brokenLayer === true || this.brokenPages?.has(i) || !spans)) rects = await this.ocrQuoteRects(i, quote);
+      if (seq !== this.citeSeq) return;
+      if (!rects && spans) {
+        const range = findRange(layer, quote);
+        const part = range && this.partsForRange(range)?.parts.find((p) => p.page === i);
+        rects = part?.rects ?? null;
+      }
+      // AI가 이 쪽의 글자 인식 글을 받았으면(그림 위주 쪽) 인식한 낱말에서도 찾는다(아스트라 5차: AI가 받은 근거를 찾지 못함)
+      // 지금 대화가 AI에게 보낸 글에 이 쪽의 인식한 글이 들어 있을 때만(아스트라 7차: 다른 질문에서 인식했거나, 범위를 골라 보내지 않은 쪽의 인식 글로 칠함)
+      if (!rects && spans && ocrOk && !(this.brokenLayer === true || this.brokenPages?.has(i))) {
+        rects = await this.ocrQuoteRects(i, quote);
+        if (seq !== this.citeSeq) return;
+      }
+      if (!rects?.length) { this.toast("그 쪽에서 근거 구절을 찾지 못했습니다. 쪽만 열었습니다"); return; }
+      this.flashCite(i, rects);
     };
     paint();
+  }
+
+  /** 근거 구절 자리를 잠깐 칠한다(10초 뒤 저절로 꺼짐, 2026-12-13 “누르고 10초 뒤 자동으로 그 부분 꺼지는 방식”) */
+  flashCite(page, rects) {
+    const old = this.citeFlash?.page;
+    this.citeFlash = { page, rects };
+    if (old != null && old !== page) this.drawPage(old);
+    this.drawPage(page);
+    const top = Math.max(...rects.map((r) => r[3]));
+    const c = this.pdfToClient(page, rects[0][0], top);
+    const box = this.container.getBoundingClientRect();
+    if (c) this.container.scrollBy({ top: c[1] - box.top - box.height * 0.4, behavior: "smooth" });
+    clearTimeout(this.citeTimer);
+    this.citeTimer = setTimeout(() => { const p = this.citeFlash?.page; this.citeFlash = null; if (p != null) this.drawPage(p); }, 10000);
+  }
+
+  /**
+   * 문서 세대: 쪽을 지우거나 옮기거나 더하거나 다른 문서를 열면 올린다. 그 전에 시작한 글자 인식·쪽 글 읽기 결과는 버린다
+   * (아스트라 검수: 쪽을 옮기는 동안 새 PDF를 읽기 전에 끝난 인식 결과가 이미 옮긴 쪽 번호에 들어갔다)
+   */
+  /** 쪽 차례 열쇠만 새로(쪽 편집이 끝나 새 PDF가 들어온 뒤: 편집하는 사이에 시작한 질문의 인식 근거를 버리게, 아스트라 9차) */
+  bumpStructKey() { this.structKey = `${READER_SESSION}:${(this.structSeq = (this.structSeq ?? 0) + 1)}`; }
+
+  bumpDocGen(structural = true) {
+    this.docGen = (this.docGen ?? 0) + 1;
+    // 쪽 차례가 바뀌는 일(다른 문서·쪽 더하기·지우기·옮기기)마다 새 열쇠. AI 대화에 적어 둔 인식 근거 쪽은 열쇠가 같을 때만 쓴다(아스트라 8차: 쪽을 옮긴 뒤 다른 쪽 인식 글로 칠함)
+    if (structural || !this.structKey) this.structKey = `${READER_SESSION}:${(this.structSeq = (this.structSeq ?? 0) + 1)}`;
+    this.layerJudges?.clear(); this.ocrFailed?.clear(); this.brokenPages?.clear(); this.ocrPages?.clear();
+  }
+
+  /**
+   * 글자 인식 결과를 둔다. 인식하는 사이 문서가 바뀌었으면(쪽 삭제·이동·다른 문서) 버린다(아스트라 검수: 지운 쪽의 인식 결과가
+   * 새 문서의 같은 번호 쪽에 들어가 AI에게 갔다). gen: 인식을 시작할 때의 문서 세대. 돌려주는 것: 쪽 글(버렸으면 null)
+   */
+  /** 쪽을 더하거나 옮기거나 그 되돌리기를 하는 중인지(보이는 쪽과 쪽마다 둔 결과가 잠깐 어긋난다) */
+  // PDF로 저장(원본 바꾸기)도 쪽 작업으로 친다: 그동안 쪽 편집·되돌리기를 받지 않고, 저장·닫기는 끝나기를 기다린다(아스트라 26차)
+  // 원본 글자 고치기·지우개처럼 원본에 쓰는 중(hostEditing)도 같다(아스트라 27차)
+  get pageEditing() { return !!(this.pageBusy || this.addingPage || (this.pageUndoing ?? 0) > 0 || this.structPending || this.savingAs || (this.hostEditing ?? 0) > 0); }
+
+  keepOcr(gen, index, r, pdf = this.pdf) {
+    if ((this.docGen ?? 0) !== gen || this.pdf !== pdf || gen === this.reloadGen || this.pageEditing || this.docMismatch) return null;
+    const lines = r?.lines ?? [];
+    const text = lines.map((l) => l.map((w) => w.text).join(" ")).join("\n").normalize("NFC");
+    this.ocrText.set(index, text);
+    (this.ocrWords ??= new Map()).set(index, lines.flatMap((l, li) => l.map((w) => ({ ...w, line: li }))));
+    return text;
+  }
+
+  /** 쪽 하나를 글자 인식한다(문맥·근거 찾기). 돌려주는 것: 쪽 글, 실패하거나 문서가 바뀌었으면 null */
+  async ocrPageText(index) {
+    const pdf = this.pdf, gen = this.docGen ?? 0;
+    if (!pdf) return null;
+    try {
+      const { runOCR } = await import("./ocr.js");
+      const [r] = await runOCR(pdf, [index]);
+      return this.keepOcr(gen, index, r, pdf);
+    } catch { return null; }
+  }
+
+  /** 글자 층이 깨진 쪽: 글자 인식한 낱말에서 근거 구절을 찾아 줄마다 사각형(PDF 좌표) */
+  async ocrQuoteRects(index, quote) {
+    const pdf = this.pdf, gen = this.docGen ?? 0;
+    try {
+      let words = this.ocrWords?.get(index);
+      const failed = this.ocrFailed?.get(index);
+      if (!words && failed && Date.now() - failed < 30000) return null;
+      if (!words) {
+        const { runOCR } = await import("./ocr.js");
+        const [r] = await runOCR(pdf, [index]);
+        if (this.keepOcr(gen, index, r, pdf) == null) return null;
+        words = this.ocrWords.get(index);
+      }
+      let flat = "";
+      const at = [];
+      words.forEach((w, k) => { for (const ch of String(w.text).normalize("NFC")) { const c = normChar(ch); flat += c; for (let j = 0; j < c.length; j++) at.push(k); } });
+      const hit = fuzzyFind(flat, normText(quote), ocrEq);
+      if (!hit) return null;
+      // 낱말 가운데서 시작하고 그 앞이 부정 접두어면 다른 문장이다(아스트라 4차)
+      const w0 = at[hit.start], from = at.indexOf(w0);
+      if (/^[\p{L}]/u.test(normText(quote))) {
+        // 낱말 안 앞 글자들의 끝 부분 어디든 부정 접두어면 거부(‘영구비공개’의 ‘비’, 아스트라 15차)
+        if (hit.start > from) { const pre = flat.slice(from, hit.start); for (let k = 0; k < pre.length; k++) if (NEG_PREFIX.test(pre.slice(k).toLowerCase())) return null; }
+        // 글자 인식이 한 낱말을 둘로 나눈 것(‘un safe’). 영어 낱말 in은 따로 쓰이므로 보지 않는다
+        if (hit.start === from && w0 > 0 && /^(un|non|dis|im|il|ir|불|비|무|미|반|몰)$/i.test(String(words[w0 - 1].text).normalize("NFC")) && words[w0 - 1].line === words[w0].line) return null;
+        // 한글은 앞 줄 끝에 남은 부정 접두어도 본다(줄 끝 ‘미’ + 다음 줄 ‘승인’, 아스트라 9차)
+        // 앞 줄 끝 낱말이 부정 접두어 글자로 끝나면 한 낱말이 줄에서 나뉜 것인지 알 수 없다(‘영구비’ / ‘공개’, 아스트라 13차)
+        if (hit.start === from && w0 > 0 && words[w0 - 1].line !== words[w0].line && /[불비무미반몰]$/.test(String(words[w0 - 1].text).normalize("NFC").trim()) && /^\p{Script=Hangul}/u.test(String(words[w0].text).normalize("NFC"))) return null;
+      }
+      // 수는 찾은 낱말 사이의 문장 부호 낱말까지 넣어 견주고, 따로 인식된 앞 부호(‘−’)와 뒤 기호(‘%’)도 본다(아스트라 8차: 따로 떨어진 −·%를 버린 채 견줌)
+      const idx = [...new Set(at.slice(hit.start, hit.start + hit.len))];
+      const k0 = Math.min(...idx), k1 = Math.max(...idx);
+      const wt = (w) => String(w?.text ?? "").normalize("NFC").trim();
+      const span = words.slice(k0, k1 + 1);
+      const pw = words[k0 - 1], ppw = words[k0 - 2];
+      // 수 앞에 따로 선 붙임표·빼기는 부호로 본다(글자 인식은 빼기를 붙임표로 읽는다). 앞 낱말이 수로 끝나면 범위(‘3 - 5’)
+      // 줄 끝에 남은 부호도 본다(아스트라 10차: 앞 줄 끝 ‘−’). 부호 앞 낱말이 수로 끝나면(‘3 - 5’, ‘Group 5 − 5’) 범위인지 음수인지 몰라 칠하지 않는다(아스트라 11차)
+      const signW = /^\.?\d/.test(wt(words[k0])) && pw && /^[-+\u2212\u2013\u2014]$/.test(wt(pw));
+      if (signW && ppw && /\p{N}$/u.test(wt(ppw))) return null;
+      // 부호가 붙은 낱말(‘–5’, ‘−5’) 앞 낱말이 수로 끝나도 범위인지 음수인지 모른다(‘3 –5’, ‘Group 5 −5’, 아스트라 12차)
+      if (/^[-+\u2212\u2013\u2014]\.?\d/.test(wt(words[k0])) && pw && /\p{N}$/u.test(wt(pw))) return null;
+      const leadW = signW ? pw : null;
+      const tailW = [];
+      for (let k = k1 + 1; k <= k1 + 2 && words[k] && words[k].line === words[k1].line && !/[\p{L}\p{N}]/u.test(wt(words[k])); k++) tailW.push(words[k]);
+      // 찾은 낱말과 구절을 같은 규칙으로 읽고 견준다(ocrNumbers: 따로 선 붙임표는 앞이 수가 아니면 빼기, 글자에 붙은 붙임표도 양쪽 같게. 아스트라 9~11차)
+      const seq = [...span, ...tailW];
+      const found = (leadW ? (wt(leadW) === "+" ? "+" : "\u2212") : "") + ocrNumbers(seq.map(wt).join(" "));
+      const q = ocrNumbers(quote);
+      if (!numbersAgree(q, found)) return null;
+      const used = [...span];
+      if (leadW && /^[-+]/.test(numberTokens(q)[0] ?? "")) used.unshift(leadW);
+      if (/[%‰]/.test(quote)) used.push(...tailW.filter((w) => /[%‰]/.test(wt(w))));
+      const lines = new Map();
+      for (const w of used) { const b = lines.get(w.line); lines.set(w.line, b ? [Math.min(b[0], w.box[0]), Math.min(b[1], w.box[1]), Math.max(b[2], w.box[2]), Math.max(b[3], w.box[3])] : [...w.box]); }
+      return [...lines.values()];
+    } catch { if ((this.docGen ?? 0) === gen) (this.ocrFailed ??= new Map()).set(index, Date.now()); return null; }
   }
 
   /** a~b쪽(1부터)을 쪽마다 [{ page, text }]로(‘읽는 곳 따라가기’가 쪽을 알게) */
@@ -2857,6 +3437,7 @@ export class Reader {
    * 글자·표시는 그대로라 찾기·밑줄은 그대로 된다. 원본 파일은 바꾸지 않는다.
    */
   openCompress() {
+    if (this.docMismatch) { this.toast("문서를 닫았다가 다시 여십시오"); return; }
     if (!this.pdf || !window.yeobaek.compressPdf) return;
     // 2026-11-03 사용자 요청 “얼마나 압축돼 얼마나 줄었는지 보이게, 진행 바로 인터랙티브하게”: 열면 바로 줄여 보고, 단계를 바꾸면 다시 계산해
     // 전·후 크기 막대와 줄어든 비율을 보여 준 뒤 저장한다. 계산한 결과는 저장할 때 그대로 쓴다
@@ -2904,6 +3485,7 @@ export class Reader {
       status.textContent = "그림을 살펴보는 중…";
       afterBar.style.width = "0%"; afterVal.textContent = "…";
       try {
+        if (!(await this.settled())) throw new Error("문서를 닫았다가 다시 여십시오");
         const r = await window.yeobaek.compressPdf(marks(), level, { preview: true, fresh: first });
         first = false;
         if (closed) return;
@@ -2932,7 +3514,9 @@ export class Reader {
       if (!result) return;
       save.disabled = true;
       status.textContent = "저장할 곳을 고르는 중…";
-      const r = await window.yeobaek.compressPdf(marks(), level).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      const r = (await this.settled())
+        ? await window.yeobaek.compressPdf(marks(), level).catch((e) => ({ ok: false, error: String(e.message || e) }))
+        : { ok: false, error: "문서를 닫았다가 다시 여십시오" };
       if (r?.ok) {
         close();
         this.toast(r.after < r.before ? `${mb(r.before)} → ${mb(r.after)} (${Math.round((1 - r.after / r.before) * 100)}% 작게) · ${r.name}에 저장했습니다` : `크기는 그대로입니다 · ${r.name}에 저장했습니다`, 6000);
@@ -3151,6 +3735,7 @@ export class Reader {
    * force가 아니면 앱이 덜 믿을 만한 결과(confident=false)만 묻는다. AI 답은 원문에 실제로 있는 글일 때만 쓰고(verifySubstring), 같은 구절은 다시 묻지 않는다
    */
   async alignWithAI(found, render, button, force) {
+    if (this.docMismatch) { this.toast("문서를 닫았다가 다시 여십시오"); return; }
     const status = await window.yeobaek.ai.status().catch(() => null);
     if (!status?.ready) return;
     const card = this.sourceCard?.card;
@@ -3165,6 +3750,7 @@ export class Reader {
     for (const r of todo) {
       const key = `${r.source.length}:${r.source.slice(0, 40)}:${r.trRange.join("-")}`;
       let got = this.alignCache.get(key);
+      if (this.docMismatch) { this.aligning = false; button.disabled = false; if (this.sourceCard?.card === card) render(); return; }
       if (got === undefined) {
         const res = await Promise.race([
           window.yeobaek.ai.ask(`align-${Date.now()}-${my}`, { kind: "align", prompt: alignPrompt(r), messages: [] }),
@@ -3462,7 +4048,7 @@ export class Reader {
   eraserRadius() { return (this.touchMode ? 14 : 9) * (this.eraserScale ?? 1); }
 
   startErasing(x, y) {
-    this.erasing = { targets: [], last: [x, y], before: this.snapshot(), live: false };
+    this.erasing = { targets: [], last: [x, y], before: this.holdSnapshot(), live: false };
     this.showEraserCursor(x, y);
     this.eraseAt(x, y);
   }
@@ -3625,9 +4211,7 @@ export class Reader {
     if (!this.touchMode || this.tool !== "eraser") this.hideEraserCursor();
     if (live) {
       // 끄는 동안 지운 것을 되돌리기 한 번으로
-      this.undoStack.push(before);
-      if (this.undoStack.length > 200) this.undoStack.shift();
-      this.redoStack = [];
+      if (this.pushHeld(before)) this.redoStack = [];
       this.hideBar();
       this.changed();
     }
@@ -3635,23 +4219,18 @@ export class Reader {
     const byPage = {};
     for (const t of targets.filter((t) => t.type === "drawn")) (byPage[t.page] = byPage[t.page] ?? []).push(t.id);
     if (Object.keys(byPage).length) {
-      const r = await window.yeobaek.erase(byPage);
-      if (!r.ok) { this.toast(`지우지 못했습니다: ${r.error}`); this.drawAll(); return; }
-      this.undoStack.push({ base: r.token });
-      this.redoStack = [];
-      await this.loadPdf(r.bytes, true);
-      this.changed();
+      // 지울 자리는 쪽 번호로 원본에 보낸다: 쪽 편집이 끝나기를 기다리고, 그사이 쪽 차례가 바뀌었으면 지우지 않는다(아스트라 20차)
+      if (!(await this.settled()) || (before && (this.orderGen ?? 0) !== before.gen)) { this.toast("페이지가 바뀌어 지우지 않았습니다. 다시 지우십시오"); this.drawAll(); return; }
+      this.hostEditing = (this.hostEditing ?? 0) + 1;
+      try {
+        const r = await window.yeobaek.erase(byPage);
+        if (!r.ok) { this.toast(`지우지 못했습니다: ${r.error}`); this.drawAll(); return; }
+        try { await this.installHostEdit(r); } catch (err) { this.toast(`지우지 못했습니다: ${err?.message ?? err}`); }
+      } finally {
+        this.hostEditing--;
+      }
     }
     this.drawAll();
-  }
-
-  /** 지우개로 바꾼 원본을 되돌리기·다시 하기(같은 번호로 맞바꾼다) */
-  async swapBase(token) {
-    const r = await window.yeobaek.baseSwap(token);
-    if (!r.ok) { this.toast(r.error); return false; }
-    await this.loadPdf(r.bytes, true);
-    this.changed();
-    return true;
   }
 
   stagePoint(x, y) {
@@ -3909,8 +4488,12 @@ export class Reader {
   // 고른 글을 쓸 때 그 자리를 글자 인식과 견주고, 다르면 인식한 글을 쓴다. 한 번 멀쩡하다고 나오면 그 문서는 더 보지 않는다.
 
   /** 고른 자리의 화면 글자. sel = { text, parts } */
-  async screenText(sel) {
+  async screenText(sel, { force = false } = {}) {
     const layer = sel?.text ?? "";
+    if (force && sel?.parts?.[0] && this.pdf) {
+      // 문서 판정과 상관없이 이 고른 자리만 화면 글자로 읽는다(깨진 쪽이 몇 쪽뿐인 문서). 실패하면 null
+      try { const { readSelection } = await import("./ocr.js"); return await readSelection(this.pdf, sel.parts[0], layer); } catch { return null; }
+    }
     if (this.brokenLayer === false || !sel?.parts?.[0] || !this.pdf) return layer;
     // 1.35.5(사용자 “모바일에서 참고문헌 찾기가 안 된다”): 휴대폰 웹뷰에서는 글자 인식이 끝나지 않거나 아주 오래 걸려
     // ‘고른 글을 확인하는 중…’에서 문헌 찾기·AI 설명이 멈췄다. 15초 안에 못 끝내거나 실패하면 글자 층을 그대로 쓴다
@@ -3945,21 +4528,72 @@ export class Reader {
 
   /** 쪽 하나를 글자 인식해 글자 층과 견준다(문서마다 한 번). true 깨짐 · false 멀쩡 · null 판정 못 함(글이 적거나 인식 실패) */
   judgeLayer(index) {
-    if (this.layerJudge) return this.layerJudge;
-    this.layerJudge = (async () => {
+    // 쪽마다 따로 기억한다: 전에는 문서에 하나만 둬서, 표지를 골라 ‘멀쩡’이 나오면 다른 쪽을 물어도 표지 판정이 돌아왔다
+    const jobs = (this.layerJudges ??= new Map());
+    if (jobs.has(index)) return jobs.get(index);
+    const pdf = this.pdf, gen = this.docGen ?? 0;
+    const job = (async () => {
       try {
         const layerText = await this.pageText(index);
         if (layerText.replace(/\s/g, "").length < 40) return null;
         const { runOCR } = await import("./ocr.js");
-        const [r] = await runOCR(this.pdf, [index]);
+        const [r] = await runOCR(pdf, [index]);
+        if ((this.docGen ?? 0) !== gen) return null;
         const seen = (r?.lines ?? []).map((l) => l.map((w) => w.text).join(" ")).join("\n").normalize("NFC");
         if (seen.replace(/\s/g, "").length < 30) return null;
-        this.ocrText.set(index, seen);
+        this.keepOcr(gen, index, r, pdf);
         // 번역의 textOverlap과 같은 기준(짧은 쪽을 분모로 한 글자 쌍 겹침): 정상은 0.7 넘게, 깨진 층은 0.2 아래
         return overlapText(layerText, seen) < 0.35;
-      } catch { return null; } finally { setTimeout(() => { if (this.brokenLayer === null) this.layerJudge = null; }, 0); }
+      } catch { return null; }
     })();
-    return this.layerJudge;
+    jobs.set(index, job);
+    job.then((v) => { if (v == null && jobs.get(index) === job) jobs.delete(index); });
+    return job;
+  }
+
+  /**
+   * AI에게 문서를 보내기 전에 글자 층이 깨졌는지 정한다(1.38.17, 사용자 캡처: 근거가 ‘표표앱리생수페화…’처럼 나옴).
+   * 전에는 글을 골라야만 판정해서, 문서 전체를 AI에게 보낼 때(팟캐스트·요약·질문) 깨진 글이 그대로 갔다.
+   * 글이 많은 쪽 두 개를 겉모양으로 보고, 한국어가 흔한 글자(조사·어미)를 너무 적게 쓰면 한 쪽을 글자 인식해 견준다.
+   * 멀쩡해 보이면 그냥 둔다(글자 인식 없이 바로 보냄). 돌려주는 것: brokenLayer
+   */
+  async ensureLayerVerdict(cancel = null) {
+    if (!this.pdf) return this.brokenLayer;
+    if (this.brokenLayer === true) return true;
+    // 아스트라 검수: 표지 문구를 먼저 골라 ‘멀쩡’(brokenLayer=false)이 되면 둘째 쪽부터 깨진 문서도 판정을 건너뛰었다.
+    // 문서 전체 판정은 따로 한 번만 한다
+    if (this.docLayerVerdict !== undefined) return this.docLayerVerdict;
+    if (this.verdictJob) return this.verdictJob;
+    if (this.verdictFailAt && Date.now() - this.verdictFailAt < 60000) return null;
+    const pdf = this.pdf;
+    this.verdictJob = (async () => {
+      try {
+        const pages = [];
+        for (let i = 0; i < Math.min(pdf.numPages, 6); i++) { if (cancel?.()) return null; pages.push([i, await this.pageText(i).catch(() => "")]); }
+        pages.sort((a, b) => b[1].length - a[1].length);
+        const sample = pages.slice(0, 2).filter(([, t]) => t.replace(/\s/g, "").length >= 40);
+        let v = null;
+        if (sample.length) {
+          const covs = sample.map(([, t]) => koreanCoverage(t));
+          // 겉모양만 보고 정하는 것은 아주 심할 때(두 쪽 모두 흔한 글자가 8% 아래 · 깨진 글자 기호가 많음)뿐이다.
+          // 시도 이름만 나열한 통계표(0.15)·영문 약어 목록처럼 멀쩡한 쪽도 낮게 나오므로, 의심스러우면 한 쪽을 글자 인식해 견준다
+          if (covs.every((c) => c !== null && c < 0.08) || sample.every(([, t]) => layerVerdict(t) === true && /[\uFFFD\uE000-\uF8FF]/.test(t))) v = true;
+          else {
+            const k = sample.findIndex(([, t], j) => layerVerdict(t) === true || (covs[j] !== null && covs[j] < 0.3));
+            const android = document.documentElement.classList.contains("platform-android") && !globalThis.__FOLANE_IOS;
+            if (k >= 0 && !android) { if (cancel?.()) return null; v = (await this.judgeLayer(sample[k][0])) ?? null; }
+            else v = k >= 0 ? null : false;
+          }
+        }
+        if (this.pdf !== pdf) return null;
+        // 판정 못 한 것(인식 실패·글이 적음)은 기억하지 않고 1분 뒤 다시 본다(아스트라 검수: 두 번 실패하면 영영 다시 보지 않았다)
+        if (v === null) { this.verdictFailAt = Date.now(); return null; }
+        this.docLayerVerdict = v;
+        if (v === true) this.brokenLayer = true;
+        return v;
+      } catch { return null; } finally { this.verdictJob = null; }
+    })();
+    return this.verdictJob;
   }
 
   /** 방금 만든 표시의 글을 화면 글자로 고친다(글자 층이 깨진 문서에서만 바뀐다) */
@@ -3974,30 +4608,39 @@ export class Reader {
   }
 
   /** 쪽 본문(문맥): 글자 층이 깨진 문서면 그 쪽을 글자 인식한 글. wait가 아니면 기다리지 않고 시작만 한다. */
-  async contextPage(index, wait = true) {
+  async contextPage(index, wait = true, cancel = null) {
     await this.pageText(index);
-    if (this.brokenLayer !== true || this.ocrText.has(index)) return;
-    const job = (async () => {
-      try {
-        const { runOCR } = await import("./ocr.js");
-        const [r] = await runOCR(this.pdf, [index]);
-        this.ocrText.set(index, (r?.lines ?? []).map((l) => l.map((w) => w.text).join(" ")).join("\n").normalize("NFC"));
-      } catch { /* 글자 층 그대로 */ }
-    })();
-    if (wait) await job;
+    if (cancel?.()) return false;
+    if (this.brokenLayer !== true) return undefined;
+    if (this.ocrText.has(index)) return true;
+    // 글자가 거의 없는 쪽(그림·빈 쪽)은 빈 글로 둔다(깨진 글자 층을 대신 쓰지 않게). 낱말 자리도 두어 근거 찾기가 다시 인식하지 않는다
+    const job = this.ocrPageText(index).then((t) => t != null);
+    return wait ? job : undefined;
+  }
+
+  /** 문서 판정과 따로, 이 쪽 글이 눈에 띄게 깨졌는지(바꿈 글자 �·사용자 영역 글자가 많음). 앞 6쪽만 보는 문서 판정이 놓친 쪽용 */
+  strongBroken(text) {
+    const t = String(text || "").replace(/\s/g, "");
+    const bad = (t.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
+    // 짧은 글(고른 글 몇 글자)은 그런 글자가 두 개만 있어도(아스트라 검수: 여덟 글자 ‘��������’가 그대로 감)
+    if (t.length < 20) return bad >= 2 && bad >= 0.2 * t.length;
+    return bad >= 5 && bad >= 0.03 * t.length;
   }
 
   pageTextNow(index) {
-    return (this.brokenLayer === true && this.ocrText.get(index)) || this.textCache.get(index)?.text;
+    if ((this.brokenLayer === true || this.brokenPages?.has(index)) && this.ocrText.has(index)) return this.ocrText.get(index);
+    return this.textCache.get(index)?.text;
   }
 
   async pageText(index) {
     if (index === undefined || index < 0) return "";
     if (this.textCache.has(index)) return this.textCache.get(index).text;
-    const page = await this.pdf.getPage(index + 1);
+    const gen = this.docGen ?? 0, pdf = this.pdf;
+    const page = await pdf.getPage(index + 1);
     const content = await page.getTextContent();
     const text = content.items.map((it) => (it.str ?? "") + (it.hasEOL ? "\n" : "")).join("");
-    this.textCache.set(index, { text });
+    // 읽는 사이 쪽이 바뀌었으면 기억하지 않는다(아스트라 검수: 지운 쪽 글이 새 문서의 같은 번호 쪽 글로 남음)
+    if ((this.docGen ?? 0) === gen && this.pdf === pdf && gen !== this.reloadGen) this.textCache.set(index, { text });
     return text;
   }
 
@@ -4228,7 +4871,10 @@ export class Reader {
 
   async startOCR(only = null) {
     if (!this.scanned.length || this.ocrState === "running") return;
+    if (this.docMismatch || this.pageEditing) { this.toast(this.docMismatch ? "문서를 닫았다가 다시 여십시오" : "페이지 작업이 끝난 뒤 다시 하십시오"); return; }
     const targets = only ?? this.scanned;
+    // 인식하는 사이 쪽 차례가 바뀌면(쪽 편집은 막지만 혹시라도) 결과를 넣지 않는다: 다른 쪽에 글이 들어간다(아스트라 18차)
+    const orderKey = this.structKey;
     this.ocrState = "running";
     this.ocrStopping = false;
     this.ocrThumbPage = null;
@@ -4257,6 +4903,7 @@ export class Reader {
       const withText = pages.filter((p) => p.lines.length);
       this.ocrResult = { lines: withText.reduce((n, p) => n + p.lines.length, 0), secs: (Date.now() - this.ocrProgress.startedAt) / 1000, stopped };
       this.ocrDone = withText.length;
+      if (withText.length && (this.structKey !== orderKey || this.docMismatch)) throw new Error("인식하는 사이 페이지가 바뀌었습니다. 다시 인식하십시오");
       if (withText.length) {
         const res = await window.yeobaek.applyOCR(withText);
         if (!res.ok) throw new Error(res.error);
@@ -4279,8 +4926,30 @@ export class Reader {
 
   // ---------- 저장 ----------
 
-  async saveNow() {
+  /**
+   * 저장은 한 번에 하나씩, 부른 차례대로 한다. 겹치면 먼저 시작한 옛 저장이 늦게 끝나 새로 지운 표시를 되살린다(아스트라 24차).
+   * 차례가 오면 그때의 표시를 저장하므로 마지막 저장이 늘 가장 새 상태다
+   */
+  saveNow(opts = {}) {
+    const seq = (this.saveSeq = (this.saveSeq ?? 0) + 1);
+    const run = () => this.saveOnce(seq, opts);
+    const p = (this.savePromise ?? Promise.resolve()).then(run, run);
+    this.savePromise = p.catch(() => {});
+    return p;
+  }
+
+  async saveOnce(seq = Infinity, opts = {}) {
     if (this.doc.encrypted) return;
+    if (!(await this.settled())) {
+      if (this.docMismatch) this.status = "저장 안 됨 · 문서를 닫았다가 다시 여십시오";
+      else {
+        // 쪽 편집이 아직 끝나지 않았다: 끝나면 저장하도록 다시 걸어 둔다
+        this.status = "저장 기다리는 중 · 페이지 작업이 끝나면 저장합니다";
+        this.save();
+      }
+      this.updateTitle();
+      return { ok: false };
+    }
     // 일러스트·포토샵 원본에는 쓰지 않는다: 바뀐 채로 두고 위쪽 안내로 PDF 저장을 권한다(1.13)
     if (this.doc.source) {
       this.status = "편집됨 · PDF로 저장 전";
@@ -4289,10 +4958,17 @@ export class Reader {
       this.renderBanner();
       return { ok: false, source: true };
     }
+    // PDF로 저장이 이미 담은 상태를 그 전에 줄 선 저장이 또 쓰지 않는다(아스트라 27차)
+    if ((opts.auto || seq <= (this.cleanThrough ?? 0)) && !this.dirty()) return { ok: true, clean: true };
+    const rev = this.rev ?? 0;
     this.status = "저장 중…";
     this.updateTitle();
     const res = await window.yeobaek.saveMarks(this.marks.map(stripMark));
-    this.status = res.ok ? "저장됨" : "저장 못 함";
+    if (res.ok) this.savedRev = Math.max(this.savedRev ?? 0, rev);
+    // 저장하는 사이 또 고쳤으면 ‘저장됨’을 띄우지 않는다(그 고친 것은 곧 다시 저장한다)
+    if (!res.ok) this.status = "저장 못 함";
+    else if ((this.rev ?? 0) === rev) this.status = "저장됨";
+    else this._status = "편집됨";
     this.updateTitle();
     if (!res.ok) this.toast(res.error);
     this.lastSave = res;
@@ -4312,18 +4988,29 @@ export class Reader {
 
   /** 일러스트·포토샵 창: 표시를 넣은 PDF를 따로 만들고, 이 창은 그 PDF로 이어서 쓴다 */
   async saveAsPDF() {
-    const res = await window.yeobaek.saveAsPDF(this.marks.map(stripMark));
-    if (res.canceled) return res;
-    if (!res.ok) { this.toast(res.error); return res; }
-    this.doc.source = null;
-    this.doc.path = res.path;
-    this.doc.name = res.name;
-    this.titleName.textContent = res.name;
-    this.status = "저장됨";
-    this.updateTitle();
-    this.renderBanner();
-    this.toast(`${res.name}(으)로 저장했습니다. 이제 이 PDF에 바로 저장됩니다.`);
-    return res;
+    if (!(await this.settled())) { this.toast("문서를 닫았다가 다시 여십시오"); return { ok: false }; }
+    if (this.savingAs) return { ok: false };
+    this.savingAs = true;
+    try {
+      const rev = this.rev ?? 0;
+      const res = await window.yeobaek.saveAsPDF(this.marks.map(stripMark));
+      if (res.canceled) return res;
+      if (!res.ok) { this.toast(res.error); return res; }
+      this.doc.source = null;
+      this.doc.path = res.path;
+      this.doc.name = res.name;
+      this.titleName.textContent = res.name;
+      // 새 PDF에 그때까지의 표시를 담았다. 그사이 또 고쳤으면 그것은 아직 저장할 것으로 남는다(아스트라 24차)
+      this.savedRev = Math.max(this.savedRev ?? 0, rev);
+      // 아무것도 바뀌지 않았으면 걸려 있던 자동 저장도 거둔다(아스트라 27·28차)
+      if ((this.rev ?? 0) === rev) { this.status = "저장됨"; this.cleanThrough = this.saveSeq ?? 0; this.save.cancel?.(); } else { this._status = "편집됨"; this.save(); }
+      this.updateTitle();
+      this.renderBanner();
+      this.toast(`${res.name}(으)로 저장했습니다. 이제 이 PDF에 바로 저장됩니다.`);
+      return res;
+    } finally {
+      this.savingAs = false;
+    }
   }
 
   async flush() {
@@ -4420,9 +5107,24 @@ export class Reader {
     y.on("ui:margin", () => this.setMargin(!this.showMargin));
     y.on("ui:ai", () => this.aiPanel.toggle(true));
     y.on("ai:changed", () => { this.aiPanel.refresh(); this.refreshAIBadge(); });
-    y.on("doc:flush", async () => {
-      if (this.save.pending() || this.status === "편집됨") await this.saveNow();
-      y.flushed();
+    // 닫기·떠나기가 보낸 저장 부탁에는 번호가 붙어 온다. 답에 같은 번호를 붙여, 앞서 뒤에서 한 저장의 답을 닫기의 답으로 받지 않게 한다(아스트라 25차)
+    y.on("doc:flush", async (requestId = null) => {
+      let ok = true;
+      // 쪽 편집이 아직 화면에 들어오지 않았으면 끝날 때까지 기다렸다 저장하므로, 닫는 쪽에 시간을 더 달라고 알린다(아스트라 21차)
+      if (this.pageEditing || this.swapping) {
+        try { y.flushHold?.(); } catch {}
+        // 끝나지 않았는데 바뀐 표시가 남았으면 저장했다고 답하지 않는다. 닫는 쪽이 사용자에게 묻는다(아스트라 22차)
+        if (!(await this.settled()) && !this.docMismatch && this.dirty()) ok = false;
+      }
+      // 바뀐 것이 있을 때만 저장한다. 원본만 바뀌고 화면에 들어오지 않은 편집은 저장하지 않는다(아스트라 22차)
+      if (ok && this.dirty()) {
+        // 큰 PDF는 새 표시를 써 넣는 데 4초를 넘기기도 한다(안드로이드 에뮬레이터 3 MB 논문 5.1초). 저장을 시작했다고 알려
+        // 닫기가 4초 만에 저장을 끊지 않게 한다. 화면이 멈춰 아무 답도 없을 때만 4초 뒤에 닫힌다(2026-12-14 최종 점검)
+        try { y.flushHold?.(); } catch {}
+        const r = await this.saveNow();
+        if (r?.ok === false && !r.source && !this.docMismatch) ok = false;
+      }
+      y.flushed(ok, requestId);
     });
   }
 
@@ -4679,6 +5381,19 @@ function layerVerdict(pageText, picked = "") {
   return null;
 }
 
+/**
+ * 한국어 글이 조사·어미처럼 흔한 글자를 쓰는 비율(0~1). 한글이 200자 안 되면 null.
+ * 보통 글은 0.35 넘게(발표 장표·보고서도 0.27 넘음, 2026-12-14 한국어 PDF 71편), 글자 짝이 어긋나 깨진 층은 훨씬 낮다
+ */
+const COMMON_KO = new Set("이의다는에을를고하가한로서도과적와지기으있수것대들되며그사인니라어게면해");
+function koreanCoverage(text) {
+  const syl = String(text || "").match(/[\uAC00-\uD7A3]/g) || [];
+  if (syl.length < 200) return null;
+  let n = 0;
+  for (const c of syl) if (COMMON_KO.has(c)) n++;
+  return n / syl.length;
+}
+
 /** 글자 쌍 겹침(짧은 쪽을 분모로, translate-core textOverlap과 같은 방식) */
 function overlapText(a, b) {
   const pairs = (t) => {
@@ -4771,24 +5486,369 @@ function wordWindow(span, raw, say, f, size = 3) {
   return to > from ? spanRange(span, from, to) : null;
 }
 
+/**
+ * 근거 구절 찾기. AI가 가운데를 줄임표(…)로 뺀 구절은 토막마다 찾아 차례대로 가까이(400글자 안) 있을 때 처음부터 끝까지 칠한다(아스트라 5차)
+ */
+/** 줄임표로 뺀 자리(| = 조각 사이)에 부정어가 있는지 */
+const GAP_NEG = ["not", "never", "no", "none", "neither", "nor", "without", "안"].map((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${[...w].join("\\|?")}(?=$|[^\\p{L}\\p{N}])`, "iu"));
+function gapNegated(gap) {
+  return GAP_NEG.some((re) => re.test(gap)) || /(않|못|없|아니)/.test(gap.replace(/\|/g, ""));
+}
+
 function findSpan(layer, raw) {
+  const parts = String(raw).split(/\s*(?:\[\s*…\s*\]|\(\s*…\s*\)|…|\.{3,})\s*/).filter((t) => normText(t).length > 0);
+  if (parts.length < 2) return findSpanOne(layer, raw);
+  // 토막이 짧으면(6글자 아래, ‘not’·‘50점’) 찾지 않는다: 짧은 토막을 버리면 부정어·숫자가 빠진 채 칠해졌다(아스트라 6차)
+  if (parts.some((t) => normText(t).length < 6)) return null;
+  const hits = parts.map((t) => findSpanOne(layer, t));
+  if (hits.some((h) => !h)) return null;
+  for (let k = 1; k < hits.length; k++) {
+    const gap = hits[k].start - (hits[k - 1].start + hits[k - 1].len);
+    if (gap < 0 || gap > 400) return null;
+    // 줄임표로 뺀 자리에 부정어가 있으면 원문과 다른 뜻으로 옮긴 것이다
+    let said = "";
+    // 띄어 읽는 자리는 근거 찾기와 같은 규칙: 한 낱말을 두 조각(‘n’ ‘ot’)으로 그린 PDF도 한 낱말로 읽는다(아스트라 7차)
+    const at = hits[0].at;
+    // 조각 사이는 ‘빈칸일 수도 있는 자리’(|)로 읽는다: 조각 안의 빈칸은 빈칸, 빈칸 조각을 사이에 두면 빈칸, 바로 이어진 두 조각·줄 끝은 |
+    // 부정어가 | 를 건너 있거나 | 에서 시작·끝나도 찾는다(‘was’ ‘n’ ‘ot very’, ‘전혀’ ‘안 나타났다’, 아스트라 9·10차)
+    for (let x = hits[k - 1].start + hits[k - 1].len; x < hits[k].start; x++) {
+      const [n, i] = at[x], nx = at[x + 1];
+      said += n.data[i];
+      if (!nx) continue;
+      if (nx[0] === n) said += /\s/.test(n.data.slice(i + 1, nx[1])) ? " " : "";
+      else said += i < n.data.length - 1 || nx[1] > 0 || !(nx[2] === at[x][2] + 1 || (nx[3] && nx[2] === at[x][2] + 2)) ? " " : "|";
+    }
+    if (gapNegated(said)) return null;
+  }
+  return { at: hits[0].at, start: hits[0].start, len: hits.at(-1).start + hits.at(-1).len - hits[0].start };
+}
+
+/** 이번 실행만의 표시(쪽 차례 열쇠가 다른 실행에서 만든 대화와 겹치지 않게) */
+const READER_SESSION = Math.random().toString(36).slice(2, 10);
+
+/**
+ * 글자 인식 글의 수 읽기: 글자 인식은 빼기(−)를 붙임표로, 붙은 붙임표를 떨어진 낱말로 읽곤 한다.
+ * 따로 선 붙임표는 앞 낱말이 수로 끝나지 않으면 빼기로, 글자에 붙은 붙임표(COVID-19)는 떼어 빼기로 읽는다. 구절과 인식 글 양쪽에 똑같이 쓴다
+ */
+function ocrNumbers(str) {
+  const t = String(str).normalize("NFC").replace(/(\p{L})[-\u2013\u2014](?=\.?\d)/gu, "$1 \u2212").split(/\s+/);
+  return t.map((w, k) => (/^[-\u2013\u2014]$/.test(w) && /^\.?\d/.test(t[k + 1] ?? "") && !(k && /\p{N}$/u.test(t[k - 1])) ? "\u2212" : w)).join(" ");
+}
+
+/** 근거 찾기의 글자 자리 둘(at 항목)이 붙어 있는지: 같은 조각 안에서 이웃하거나, 바로 이어진 두 조각의 끝 글자와 첫 글자(한 낱말을 두 조각으로 나눠 그린 PDF) */
+const gluedAt = (a, b) => !!a && !!b && (a[0] === b[0] ? a[1] + 1 === b[1] : a[2] + 1 === b[2] && a[1] === a[0].data.length - 1 && b[1] === 0);
+
+function findSpanOne(layer, raw) {
   const nodes = [];
-  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  // 줄 끝(pdf.js가 넣는 BR)은 낱말 사이로 본다: 조각 차례를 하나 건너뛰어 앞뒤 조각이 붙지 않게(아스트라 8차: 두 줄 ‘was’ / ‘not’이 ‘wasnot’으로 읽혀 줄임표 틈의 not을 놓침)
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT | (NodeFilter.SHOW_ELEMENT ?? 0));
+  let ord = 0, br = false;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeType === 1) { if (n.tagName === "BR") { ord++; br = true; } continue; }
+    nodes.push([n, ord++, br]);
+    br = false;
+  }
   let flat = "";
   const at = [];
-  for (const n of nodes) for (let i = 0; i < n.data.length; i++) if (!/\s/.test(n.data[i])) { flat += n.data[i]; at.push([n, i]); }
+  // at: [조각, 조각 안 자리, 조각 차례, 바로 앞이 줄 끝인지]. 빈칸만 있는 조각을 사이에 둔 두 조각은 붙은 것이 아니다(아스트라 6차)
+  nodes.forEach(([n, ni, nb]) => { for (let i = 0; i < n.data.length; i++) if (!/\s/.test(n.data[i])) { flat += n.data[i]; at.push([n, i, ni, nb]); } });
   const want = String(raw).replace(/\s+/g, "");
   if (!want) return null;
   let start = flat.indexOf(want), len = want.length;
   if (start < 0) {
+    // 앞 40글자와 뒤 30글자가 모두 맞는 자리(가운데만 조금 다름). 끝을 못 찾으면 아래 글자 맞추기로 넘긴다
+    // (아스트라 4차: 마침표 하나 더 붙은 구절을 앞 40글자만 칠함)
     const head = want.slice(0, 40), tail = want.slice(-30);
     start = flat.indexOf(head);
-    if (start < 0) return null;
-    const end = flat.indexOf(tail, start + head.length - 1);
-    len = end > start && end - start < want.length * 1.6 ? end + tail.length - start : head.length;
+    const end = start >= 0 ? flat.indexOf(tail, start + head.length - 1) : -1;
+    if (start >= 0 && end > start && end - start < want.length * 1.6) {
+      len = end + tail.length - start;
+      if (!alignedEnough(normText(want), normText(flat.slice(start, start + len)))) start = -1;
+    } else start = -1;
   }
+  if (start < 0) {
+    // 1.38.17: AI가 따옴표·문장 부호·줄 끝 붙임표를 조금 다르게 옮기거나 조사를 바꿔 적어도 찾는다(글자·숫자만 견주고 조각 맞추기)
+    const keep = [];
+    let norm = "";
+    for (let k = 0; k < flat.length; k++) { const c = normChar(flat[k]); norm += c; for (let j = 0; j < c.length; j++) keep.push(k); }
+    const hit = fuzzyFind(norm, normText(raw));
+    if (!hit) return null;
+    start = keep[hit.start];
+    len = keep[Math.min(keep.length - 1, hit.start + hit.len - 1)] - start + 1;
+  }
+  // 구절이 ‘−5%’·‘.52’처럼 부호·소수점으로 시작하는데 비슷하게 찾느라 숫자부터 잡혔으면, 원문의 그 소수점·부호까지 앞으로 넓힌다
+  // (아스트라 9차: 마침표 하나 다른 ‘-5% …’·‘.52 …’ 구절을 못 찾음)
+  {
+    const rl = (String(raw).trim().match(/^[\u2212\-+\u2013\u2014]?\.?(?=\d)/u) || [""])[0];
+    const c = (x) => (x ? x[0].data[x[1]] : "");
+    if (rl && /\d/.test(c(at[start]))) {
+      if (rl.endsWith(".") && c(at[start - 1]) === "." && gluedAt(at[start - 1], at[start])) { start--; len++; }
+      // 넓히는 것은 원문에서도 부호일 때만: 앞이 수면 범위·빼기(‘3 - 5’, ‘3 − 5’), 붙임표는 앞 글자·숫자에 붙었거나 수와 떨어졌으면 아니다(아스트라 10차)
+      const s0 = at[start - 1], s1 = at[start - 2], cs = c(s0);
+      const isSign = cs === "\u2212" ? !(s1 && /\p{N}/u.test(c(s1)))
+        : /[-+\u2013\u2014]/.test(cs) && !(s1 && /[\p{L}\p{N}]/u.test(c(s1)) && (gluedAt(s1, s0) || !gluedAt(s0, at[start])));
+      if (/^[\u2212\-+\u2013\u2014]/.test(rl) && isSign) { start--; len++; }
+    }
+  }
+  // 낱말 가운데서 시작하고 그 앞이 부정 접두어면 다른 문장이다(아스트라 4차: ‘safe for all’이 ‘unsafe for all’ 안에서 찾아짐)
+  // 앞에 붙은 글자들이 부정 접두어면 다른 문장이다. 줄 처음에서 시작하면 앞 줄 끝에 홀로 남은 한글 접두어도 본다(‘미’ / ‘승인’, 아스트라 9·11차)
+  if (/^[\p{L}]/u.test(normText(raw))) {
+    // 붙은 글자들의 끝 부분 어디든 부정 접두어면 거부(붙어 그린 두 조각 ‘was’+‘unsafe’의 ‘asun’, 한 낱말 ‘영구비공개’의 ‘비’, 아스트라 12차)
+    // 붙은 글자들의 끝 부분 어디든 부정 접두어면 거부(‘was’+‘unsafe’의 un, ‘영구비’+‘공개’의 비, 아스트라 12·14차).
+    // 빈칸 없이 붙여 그린 굵은 ‘The main’+‘effect’도 ‘in’으로 끝나 빠진다(쪽은 열림). 소문자로 바꾸면 길이가 달라지는 글자(İ)가 있어 끝 부분마다 바꾼다
+    const run = prefixRun(at, start);
+    for (let k = 0; k < run.length; k++) if (NEG_PREFIX.test(run.slice(k).toLowerCase())) return null;
+    // 줄 처음에서 시작하고 앞 줄이 부정 접두어 글자로 끝나면(‘영구비’ / ‘공개’, ‘안건을미’ / ‘승인’) 한 낱말인지 알 수 없어 칠하지 않는다.
+    // ‘이미’ / ‘공개된’도 같은 꼴이라 함께 빠진다(쪽은 열림, 아스트라 13차)
+    if (!run && /[불비무미반몰]$/.test(wrappedWord(at, start))) return null;
+  }
+  // 숫자는 띄어쓰기와 바로 앞 부호를 살린 원래 글로 견준다(아스트라 4차: 띄어쓰기를 빼고 견주면 ‘was −5%’의 부호를 놓침)
+  // 붙어 있는지: 같은 조각 안에서 이웃하거나, 앞 조각 끝 글자와 뒤 조각 첫 글자(한 낱말·한 수를 두 조각으로 나눠 그린 PDF)
+  const glued = gluedAt;
+  const real = [];
+  for (let k = start; k < start + len; k++) { const [n, i] = at[k]; if (k > start && !glued(at[k - 1], at[k])) real.push(" "); real.push(n.data[i]); }
+  const pk = at[start - 1], nk = at[start + len];
+  const ch = (x) => x ? x[0].data[x[1]] : "";
+  const sep = (a, b) => (glued(a, b) ? "" : " ");
+  // 찾은 글이 수로 시작하면 바로 앞 부호만 그 수에 붙인다. PDF가 부호와 수를 떼어 그려도(‘−’ 조각, 빈칸 조각, ‘5%’ 조각) 놓치지 않게(아스트라 7차).
+  // 앞의 다른 수(‘Group 5 −5’의 5)는 넣지 않는다(아스트라 8차: 앞 수가 구절의 수로 잘못 맞음). 붙임표·대시는 앞이 글자·숫자가 아닐 때만 부호
+  const ppk = at[start - 2];
+  // 두 수 사이의 부호(‘3−5’, ‘Group 5 −5’)는 범위·빼기인지 음수인지 정할 수 없다: 뒤 수에서 시작하는 구절은 칠하지 않는다(아스트라 11차)
+  // 줄이 바뀌어도 같다: ‘lasted 3’ / ‘–5 days’는 범위다. ‘Figure 1’ / ‘−0.05’처럼 음수인 경우도 함께 빠진다(쪽은 열림, 아스트라 14차)
+  if (/^\.?\d/.test(ch(at[start]) + ch(at[start + 1])) && pk && /[\u2212\-+\u2013\u2014]/.test(ch(pk)) && ppk && /\p{N}/u.test(ch(ppk))) return null;
+  // 붙임표가 수에 붙어 있으면 부호다(‘was -5%’, 아스트라 9차). 앞 글자·숫자에 붙은 것(COVID-19)이나 수와 떨어지고 앞에 글자·숫자가 있는 것(‘3 - 5’)은 아니다
+  const lead = /^\.?\d/.test(ch(at[start]) + ch(at[start + 1])) && pk
+    ? ch(pk) === "\u2212" ? "\u2212"
+    : /[-+\u2013\u2014]/.test(ch(pk)) && !(ppk && /[\p{L}\p{N}]/u.test(ch(ppk)) && (glued(ppk, pk) || !glued(pk, at[start]))) ? ch(pk) : ""
+    : "";
+  // 끝 숫자 뒤의 % 같은 기호도 함께 본다(아스트라 5차: ‘5%.’ 구절에서 %가 빠짐). 빈칸을 사이에 둔 ‘5’ ‘%’도 같은 수다(아스트라 7차)
+  let after = "";
+  for (let k = start + len, prev = at[start + len - 1], n = 0; k < at.length && n < 2 && !/[\p{L}\p{N}]/u.test(at[k][0].data[at[k][1]]); prev = at[k], k++, n++) after += sep(prev, at[k]) + at[k][0].data[at[k][1]];
+  // 찾은 자리 바로 뒤·앞에 숫자가 이어지면 다른 수다(아스트라 5차: ‘50’이 ‘500’ 안에서 찾아짐)
+  const rawN = normText(raw);
+  if (/\p{N}$/u.test(rawN) && glued(at[start + len - 1], nk) && /\p{N}/u.test(ch(nk))) return null;
+  if (/\p{N}$/u.test(rawN) && glued(at[start + len - 1], nk) && /[.,]/.test(ch(nk)) && glued(nk, at[start + len + 1]) && /\p{N}/u.test(ch(at[start + len + 1]))) return null;
+  if (/^\p{N}/u.test(rawN) && glued(pk, at[start]) && /\p{N}/u.test(ch(pk))) return null;
+  // 붙은 소수점·쉼표 바로 뒤에서 시작한 수는 다른 수의 일부다(‘1,500’의 500, 아스트라 6차 · ‘.52’의 52, 아스트라 9차)
+  if (/^\p{N}/u.test(rawN) && /^\d/.test(ch(at[start])) && glued(pk, at[start]) && /[.,]/.test(ch(pk))) return null;
+  // 찾은 자리가 부호로 시작하고 구절이 그 수를 음수로 읽는데, 원문에서는 범위·빼기의 기호면(‘3 − 5’, ‘3 - 5’) 다른 뜻이다(아스트라 10차)
+  if (/^[\u2212\-+\u2013\u2014]$/.test(ch(at[start])) && /^[-+]/.test(numberTokens(raw)[0] ?? "") && pk) {
+    const cs = ch(at[start]);
+    // 앞이 수면(붙었든 떨어졌든, ‘3 –5’) 범위인지 음수인지 몰라 거부. 붙임표가 앞 글자에 붙었거나(COVID-19) 수와 떨어졌으면(‘was - 5’) 부호 아님(아스트라 12차)
+    const range = /\p{N}/u.test(ch(pk)) || (cs !== "\u2212" && /\p{L}/u.test(ch(pk)) && (glued(pk, at[start]) || !glued(at[start], at[start + 1])));
+    if (range) return null;
+  }
+  if (!numbersAgree(raw, lead + real.join("") + after)) return null;
+  // 구절이 부호째 적었고 원문의 부호가 찾은 자리 바로 앞에 있으면(조각이 나뉘거나 문장 부호가 달라 비슷하게 찾음) 부호까지 칠한다(아스트라 8차)
+  if (lead && /^[-+]/.test(numberTokens(raw)[0] ?? "")) { start--; len++; }
+  // 끝 숫자에 붙은 %는 칠할 자리에도 넣는다(아스트라 6차: ‘5%’ 구절이 5까지만 칠해짐)
+  if (/\p{N}$/u.test(rawN) && /[%‰]/.test(String(raw).replace(/\s/g, "")) && /[%‰]/.test(ch(nk))) len++;
   return { at, start, len };
+}
+
+/** 찾은 자리 바로 앞에 붙은 글자들(빈칸·문장 부호에서 멈춤, 네 글자까지) */
+const NEG_PREFIX = /^(un|non|in|im|il|ir|dis|불|비|무|미|반|몰)$/;
+/**
+ * 줄 끝에서 나뉜 한글 낱말: 찾은 자리가 줄 처음이고 앞 줄 끝에 한글 낱말이 홀로 있으면 그 낱말(‘이 안건을 미’ / ‘승인’ → ‘미’).
+ * 앞 줄 끝 낱말 전체가 부정 접두어일 때만 본다: ‘이미’ / ‘공개된’의 ‘이미’는 접두어가 아니다(아스트라 9·11차)
+ */
+function wrappedWord(at, start) {
+  const a = at[start - 1], b = at[start];
+  if (!a || !b || !b[3] || b[1] !== 0 || a[1] !== a[0].data.length - 1 || a[2] + 2 !== b[2]) return "";
+  if (!/\p{Script=Hangul}/u.test(a[0].data[a[1]]) || !/\p{Script=Hangul}/u.test(b[0].data[b[1]])) return "";
+  // 앞 줄 끝 낱말 전체를 모은다: 붙어 있는 글자만 거슬러 간다(빈칸 조각을 사이에 두고 따로 그린 ‘미’도 한 낱말, 아스트라 12차)
+  let w = "";
+  for (let k = start - 1; k >= 0 && /\p{L}/u.test(at[k][0].data[at[k][1]]); k--) {
+    w = at[k][0].data[at[k][1]] + w;
+    if (!(k > 0 && gluedAt(at[k - 1], at[k]))) break;
+  }
+  return w;
+}
+
+function prefixRun(at, start) {
+  let run = "";
+  for (let k = start - 1; k >= 0 && run.length < 4; k--) {
+    const [n, i] = at[k], [n2, i2] = at[k + 1];
+    // 같은 조각 안에서 붙어 있거나, 앞 조각의 끝 글자와 뒤 조각의 첫 글자로 붙은 것(한 낱말을 두 조각으로 나눠 그린 PDF, 아스트라 5차)
+    const glued = n === n2 ? i + 1 === i2 : at[k][2] + 1 === at[k + 1][2] && i === n.data.length - 1 && i2 === 0;
+    if (!glued || !/\p{L}/u.test(n.data[i])) break;
+    run = n.data[i] + run;
+  }
+  return run;
+}
+
+/** 견주기용 글자: 글자·숫자만 남기고 소문자로(문장 부호·따옴표·붙임표는 빈 문자열) */
+function normChar(ch) {
+  const c = ch.normalize("NFKC").toLowerCase();
+  return /[\p{L}\p{N}]/u.test(c) ? c : "";
+}
+function normText(s) { let o = ""; for (const ch of String(s).normalize("NFC")) o += normChar(ch); return o; }
+
+/**
+ * 비슷한 자리 찾기: 찾을 글을 6글자 조각으로 나눠 본문에서 같은 조각이 나오는 자리마다 ‘찾을 글이 시작할 자리’에 표를 던지고,
+ * 표가 가장 많은 자리를 고른다. 조각의 40% 넘게 맞아야 찾은 것으로 본다. 돌려주는 것: { start, len } 또는 null
+ */
+/** 글자 층에서 pdf.js 글 조각 하나하나의 span. 찾기 강조처럼 그 안에 끼운 span은 뺀다(세면 글 조각 수가 PDF와 어긋났다, 아스트라 검수) */
+function itemSpans(layer) {
+  return [...layer.querySelectorAll("span")].filter((s) => {
+    if (s.classList.contains("markedContent")) return false;
+    const up = s.parentElement?.closest("span:not(.markedContent), .textLayer");
+    return !up || up.classList.contains("textLayer");
+  });
+}
+
+/**
+ * 찾은 자리가 근거 구절과 거의 같은지(아스트라 검수: 조각 맞추기만으로는 ‘승인했다’를 ‘거부했다’ 자리에서, ‘하지 않았다’를 ‘했다’로 옮긴 구절도 찾았다).
+ * 근거 구절 전체를 찾은 자리 안 어디에 맞춰도 되게(앞뒤는 공짜) 고친 글자 수를 센다. 원문에만 있는 글자(빠뜨린 ‘않’)도 센다.
+ * 짧은 구절은 한 글자, 긴 구절은 4%(최대 4글자)까지. 그 안에서도 뜻이 바뀔 수 있는 고침은 받지 않는다(아스트라 4차: increase↔decrease는 두 글자):
+ *  - 바꾼 글자는 한글 조사·어미(는↔가, 다↔요)나 받침만 다른 글자(한↔함)일 때만. 영문·숫자 글자를 바꾼 것은 다른 문장이다
+ *  - 빠지거나 더해진 글자는 한 군데 4글자까지, 부정어(not·un·안·못·않·없·불·비·무…)가 들면 다른 문장이다
+ * eq: 같은 글자로 볼지(글자 인식한 글은 1·l, 0·o처럼 헷갈리는 글자를 같게 본다)
+ * 돌려주는 것: 맞춘 자리 { start, end }(got 안 글자 차례) 또는 null
+ */
+const NEGATION = /(not|never|non|un|안|못|않|없|아니|불|비|무|非|不|無|未)/;
+const PARTICLE = new Set([..."은는이가을를에의와과도로만께서며고다요음함임됨"]);
+const hangulParts = (c) => { const k = c.charCodeAt(0) - 0xAC00; return k >= 0 && k < 11172 ? [Math.floor(k / 588), Math.floor((k % 588) / 28), k % 28] : null; };
+function softSwap(a, b) {
+  if (PARTICLE.has(a) && PARTICLE.has(b)) return true;
+  const x = hangulParts(a), y = hangulParts(b);
+  return !!x && !!y && x[0] === y[0] && x[1] === y[1];
+}
+function alignedEnough(want, got, eq = (a, b) => a === b) {
+  if (want.length > 800) want = want.slice(0, 800);
+  const n = want.length, m = got.length;
+  if (!n || !m) return null;
+  const w = m + 1, D = new Uint16Array((n + 1) * w);
+  for (let i = 1; i <= n; i++) {
+    D[i * w] = i;
+    for (let j = 1; j <= m; j++) {
+      const sub = D[(i - 1) * w + j - 1] + (eq(want[i - 1], got[j - 1]) ? 0 : 1);
+      D[i * w + j] = Math.min(sub, D[(i - 1) * w + j] + 1, D[i * w + j - 1] + 1);
+    }
+  }
+  let jb = 0;
+  for (let j = 1; j <= m; j++) if (D[n * w + j] < D[n * w + jb]) jb = j;
+  const cost = D[n * w + jb];
+  if (cost > (n < 40 ? 1 : Math.min(4, Math.floor(0.04 * n)))) return null;
+  // 고친 자리를 모아 본다: subs = 바꾼 글자, q = 구절에만 있는 글자 자리(want), g = 원문에만 있는 글자 자리(got)
+  const runs = [];
+  let cur = null, i = n, j = jb;
+  const open = () => (cur ??= { subs: [], q: [], g: [] });
+  const close = () => { if (cur) runs.push(cur); cur = null; };
+  while (i > 0) {
+    const here = D[i * w + j];
+    if (j > 0 && here === D[(i - 1) * w + j - 1] + (eq(want[i - 1], got[j - 1]) ? 0 : 1)) {
+      if (eq(want[i - 1], got[j - 1])) close();
+      else open().subs.push([want[i - 1], got[j - 1]]);
+      i--; j--;
+    } else if (here === D[(i - 1) * w + j] + 1) { open().q.push(i - 1); i--; }
+    else { open().g.push(j - 1); j--; }
+  }
+  close();
+  // 빠지거나 더해진 글자는 같은 글자 사이에서 자리를 옮겨도 같은 고침이다(‘on|in|effective’의 in은 ‘ni’로도 잡힌다, 아스트라 6차).
+  // 옮길 수 있는 모든 자리의 글을 본다
+  const placements = (str, idx) => {
+    if (!idx.length) return [];
+    const k = idx.length, out = [];
+    let a = Math.min(...idx);
+    while (a > 0 && str[a - 1] === str[a + k - 1]) a--;
+    for (let b = a; b + k <= str.length; b++) { out.push(str.slice(b, b + k)); if (str[b] !== str[b + k]) break; }
+    return out;
+  };
+  const negative = (t) => NEGATION.test(t) || NEG_PREFIX.test(t) || /^(no|미|반|몰)$/.test(t);
+  for (const r of runs) {
+    if (r.subs.length > 1 || r.subs.some(([a, b]) => !softSwap(a, b))) return null;
+    if (r.q.length + r.g.length > 4) return null;
+    if (NEGATION.test(r.subs.flat().join(""))) return null;
+    // 빠지거나 더해진 글자가 부정 접두어 그 자체여도 다른 문장이다(아스트라 5차: ineligible↔eligible, insignificant↔significant)
+    if ([...placements(want, r.q), ...placements(got, r.g)].some(negative)) return null;
+  }
+  return { start: j, end: jb };
+}
+
+/** 글자 인식이 자주 헷갈리는 글자(1·l·i, 0·o, 5·s, 8·b)는 같은 글자로 본다 */
+const OCR_LOOKALIKE = { "1": "l", l: "l", i: "l", "|": "l", "0": "o", o: "o", "5": "s", s: "s", "8": "b", b: "b" };
+const ocrEq = (a, b) => a === b || (OCR_LOOKALIKE[a] !== undefined && OCR_LOOKALIKE[a] === OCR_LOOKALIKE[b]);
+
+function fuzzyFind(hay, want, eq = undefined) {
+  if (!hay || !want) return null;
+  const exact = hay.indexOf(want);
+  if (exact >= 0) return { start: exact, len: want.length };
+  const K = want.length < 12 ? 3 : 6;
+  if (want.length < K) return null;
+  const votes = new Map();
+  let pieces = 0;
+  for (let o = 0; o + K <= want.length; o += Math.max(1, Math.floor(K / 2))) {
+    const piece = pieces++;
+    const g = want.slice(o, o + K);
+    let from = 0, at;
+    let seen = 0;
+    while ((at = hay.indexOf(g, from)) >= 0 && seen < 50) {
+      const s0 = at - o;
+      // 같은 시작 자리 둘레(±3글자)는 한 표로 친다(조금 빠지거나 더해진 글자)
+      const key = Math.round(s0 / 4);
+      const v = votes.get(key) ?? { pieces: new Set(), first: Infinity, last: -Infinity };
+      v.pieces.add(piece); v.first = Math.min(v.first, at); v.last = Math.max(v.last, at + K);
+      votes.set(key, v);
+      from = at + 1; seen++;
+    }
+  }
+  // 이웃한 칸(시작 자리가 4글자 안쪽)끼리 합쳐 센다. 같은 조각은 한 번만(아스트라 검수: ‘연구 결과 연구 결과’에서 없는 인용 ‘연구 결과 무관’을 찾음)
+  let best = null;
+  for (const [key, v] of votes) {
+    const group = [votes.get(key - 1), v, votes.get(key + 1)].filter(Boolean);
+    const n = new Set(group.flatMap((g) => [...g.pieces])).size;
+    if (!best || n > best.n) best = { n, first: Math.min(...group.map((g) => g.first)), last: Math.max(...group.map((g) => g.last)) };
+  }
+  const need = want.length < 20 ? 0.7 : 0.4;
+  if (!best || best.n < Math.max(2, Math.ceil(pieces * need))) return null;
+  const found = { start: best.first, len: Math.max(K, best.last - best.first) };
+  // 짧은 글은 찾은 자리 글과 글자 쌍이 충분히 겹쳐야 한다
+  if (want.length < 20 && bigramDice(want, hay.slice(found.start, found.start + found.len)) < 0.7) return null;
+  // 앞뒤를 넉넉히 두고 맞추고, 칠할 자리도 맞춘 자리로 한다(아스트라 4차: 첫 조사가 달라 ‘회의에서’부터 칠함)
+  const pad = Math.max(12, Math.ceil(want.length / 4));
+  const w0 = Math.max(0, found.start - pad);
+  const fit = alignedEnough(want, hay.slice(w0, found.start + found.len + pad), eq);
+  if (!fit || fit.end <= fit.start) return null;
+  return { start: w0 + fit.start, len: fit.end - fit.start };
+}
+
+function bigramDice(a, b) {
+  const pairs = (t) => { const m = new Map(); for (let i = 0; i + 1 < t.length; i++) { const k = t.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const pa = pairs(a), pb = pairs(b);
+  let both = 0, na = 0, nb = 0;
+  for (const v of pa.values()) na += v;
+  for (const v of pb.values()) nb += v;
+  for (const [k, v] of pa) both += Math.min(v, pb.get(k) || 0);
+  return na + nb ? (2 * both) / (na + nb) : 0;
+}
+
+/**
+ * 숫자 토막(앞의 부호·소수점·퍼센트 포함). 근거를 비슷하게 찾을 때 숫자가 하나라도 다르면 다른 문장으로 본다
+ * (아스트라 검수: 원문 ‘10억원’에 AI가 ‘1.0억원’, ‘−5%’에 ‘+5%’로 적어도 근거로 칠함). 부호는 앞이 글자·숫자가 아닐 때만(COVID-19의 붙임표는 부호 아님)
+ */
+function numberTokens(s) {
+  // 빼기 기호(−, U+2212)는 앞에 글자가 붙어 있어도 부호다(조각이 나뉘어 ‘was’와 ‘−5%’가 붙어 읽힘, 아스트라 6차). 붙임표·대시는 앞이 글자·숫자면 부호가 아니다(COVID-19)
+  // 부호와 수 사이 빈칸은 붙여 읽는다(아스트라 7차: ‘−’ ‘5%’를 떼어 그린 PDF). 붙임표·더하기는 앞이 글자·숫자가 아닐 때만(‘3 - 5’ 범위는 부호 아님)
+  const t = String(s).normalize("NFKC").replace(/\u2212/g, "\u0001").replace(/[\u2013\u2014]/g, "-").replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
+    .replace(/\u0001\s+(?=\.?\d)/g, "\u0001").replace(/(^|[^\p{L}\p{N}\s])(\s*)([-+])\s+(?=\.?\d)/gu, "$1$2$3");
+  const out = [];
+  // 0 없이 쓴 소수(‘−.52’, ‘p < .05’)도 수로 본다(아스트라 7차: 통계 값이 빠짐). 앞이 글자면 소수가 아니다(Fig.3)
+  for (const m of t.matchAll(/(?<![\p{N}.])\d+(?:\.\d+)*|(?<![\p{L}\p{N}.])\.\d+/gu)) {
+    const c = t[m.index - 1], d = t[m.index - 2];
+    const sign = c === "\u0001" ? "-" : (c === "-" || c === "+") && !(d && /[\p{L}\p{N}]/u.test(d)) ? c : "";
+    const v = m[0].startsWith(".") ? "0" + m[0] : m[0];
+    out.push(sign + v + (/^\s*%/.test(t.slice(m.index + m[0].length)) ? "%" : ""));
+  }
+  return out;
+}
+function numbersAgree(quote, found) {
+  const q = numberTokens(quote);
+  if (!q.length) return true;
+  // 차례도 같아야 한다(아스트라 검수: 매출 12%·비용 34%를 매출 34%·비용 12%로 바꿔 적어도 근거로 칠함)
+  // 찾은 자리의 수도 구절의 수와 하나하나 같아야 한다: 구절에 없는 수가 끼어 있으면 다른 문장이다(아스트라 8차: ‘Group 5: 5%’가 ‘5 in both groups’로 맞음)
+  const f = numberTokens(found);
+  return f.length === q.length && f.every((x, k) => x === q[k]);
 }
 
 /** 막대 단추의 짧은 이름(1.34). 단추 설명(title)의 앞말로 고른다. 맥판 SelectionBar의 이름과 같다 */

@@ -77,10 +77,14 @@ export function mergeLines(rects, gs = []) {
     const items = row.items.sort((a, b) => a[0] - b[0]);
     const hs = items.map((r) => r[3] - r[1]).sort((a, b) => a - b);
     const h = hs[Math.floor(hs.length / 2)] || 10;
-    let cur = [...items[0]];
+    let cur = [...items[0]], last = items[0];
     for (const r of items.slice(1)) {
-      if (r[0] - cur[2] > 2 * h) { out.push(cur); cur = [...r]; continue; }
+      // 줄 높이 0.8배 넘게 떨어진 조각이 높이까지 어긋나 있으면 다른 줄(단 사이를 못 찾은 쪽에서 왼쪽 단 줄과 오른쪽 단 줄이
+      // 한 막대로 이어졌다. 안드로이드 웹뷰는 글자 층 줄이 높게 잡혀 같은 줄로 묶이기 쉬웠다)
+      const gap = r[0] - cur[2], off = Math.abs((r[1] + r[3]) / 2 - (last[1] + last[3]) / 2);
+      if (gap > 2 * h || (gap > 0.8 * h && off > 0.12 * h)) { out.push(cur); cur = [...r]; last = r; continue; }
       cur = [Math.min(cur[0], r[0]), Math.min(cur[1], r[1]), Math.max(cur[2], r[2]), Math.max(cur[3], r[3])];
+      last = r;
     }
     out.push(cur);
   }

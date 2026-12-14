@@ -136,6 +136,21 @@ const GUIDES = [
         act: { label: "소리로 읽기 열기", run: () => window.yeobaek.ai.openSettings?.(null, "speech") }, next: "마치기" },
     ],
   },
+  // 1.38.17(사용자 “페이지 넘어가는 쪽을 드래그했는데 한 문단을 띄고 표까지 드래그됨”, “AI가 이상하게 출처 잡는 거 같다”,
+  // “AI로 뭔가 만들 때 애플 시리 쓰는 것처럼 효과”): 쪽 넘겨 칠하기·근거 자리 칠하기·AI 빛 테두리
+  {
+    version: "1.38.17",
+    title: "1.38.17에서 달라진 것",
+    summary: "쪽을 넘겨 칠할 때 본문만 칠하는 것, AI 근거 문장 자리 칠하기, AI가 일하는 동안의 빛 테두리를 움직이는 그림으로 짚어 봅니다. 30초쯤 걸립니다.",
+    steps: [
+      { target: (r) => r.stage, gif: "assets/highlight-crosspage.gif", gifAlt: "하이라이트로 1쪽 끝에서 2쪽 첫 줄까지 끌자 쪽 번호와 2쪽 머리말은 칠하지 않고 본문만 칠하는 모습",
+        title: "쪽을 넘겨 칠해도 본문만", text: "하이라이트·밑줄·취소선을 다음 쪽까지 끌어도 쪽 번호·머리말과 표 칸은 칠하지 않습니다. 끈 자리부터 문단 차례대로 칠하고, 두 단 논문에서 단을 넘겨 끌 때 빠지던 줄도 칠합니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".page-ref") ?? r.aiButton, gif: "assets/ai-cite-flash.gif", gifAlt: "AI 답의 근거 ‘2쪽’을 누르자 2쪽으로 가서 근거 문장 자리를 파랗게 칠하는 모습",
+        title: "AI 근거는 문장 자리까지", text: "AI 답의 근거를 누르면 그 쪽으로 가서 근거 문장 자리를 10초 동안 칠합니다. AI가 따옴표나 문장 부호를 조금 다르게 옮겨 적어도 찾습니다. 글자를 복사하면 엉뚱한 글자가 나오는 PDF는 화면의 글자를 인식해 AI에게 보내고, 근거 자리도 그 글자에서 찾습니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node, gif: "assets/ai-glow.gif", gifAlt: "AI가 답을 쓰는 동안 AI 칸 둘레가, 마인드맵을 만드는 동안 창 가장자리가 무지개빛으로 도는 모습",
+        title: "AI가 일하는 동안 빛 테두리", text: "AI가 답을 쓰는 동안 AI 칸 둘레가 빛납니다. 마인드맵·인포그래픽·팟캐스트처럼 결과물을 만드는 동안은 창 가장자리 전체가 빛나고, 다 만들면 사라집니다. 시스템 설정에서 동작 줄이기를 켜 두면 돌지 않고 멈춰 있습니다.", next: "마치기" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];

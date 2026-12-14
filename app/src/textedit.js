@@ -185,8 +185,12 @@ export function beginEditTextBox(reader, id) {
 /** 본문: 고른 글(selectionInfo 꼴 { text, parts })이 걸친 줄 전체를 편집 칸으로 */
 export async function beginBodyEdit(reader, info) {
   if (reader.textEditBusy || !info?.parts?.length) return;
+  // 고른 글의 쪽 번호는 고른 때의 쪽 차례다. 그 뒤 쪽 차례가 바뀌었거나 줄을 읽는 사이 바뀌면 열지 않는다(아스트라 28차)
+  const gen = reader.orderGen ?? 0;
+  if (info.gen != null && info.gen !== gen) { reader.toast?.("페이지가 바뀌어 고치지 않았습니다. 다시 고르십시오"); return; }
   const part = info.parts[0];
   const lines = await pageLines(reader, part.page);
+  if ((reader.orderGen ?? 0) !== gen) return;
   const picked = [];
   for (const r of part.rects) {
     for (const l of lines) {
@@ -196,10 +200,10 @@ export async function beginBodyEdit(reader, info) {
       if (!picked.includes(l) && l.text.trim()) picked.push(l);
     }
   }
-  startBody(reader, part.page, picked, part.rects, info.text);
+  startBody(reader, part.page, picked, part.rects, info.text, gen);
 }
 
-function startBody(reader, page, picked, fallbackRects, fallbackText) {
+function startBody(reader, page, picked, fallbackRects, fallbackText, gen) {
   let rect, text, size, pitch = null;
   if (picked.length) {
     picked.sort((a, b) => b.base - a.base || a.x0 - b.x0);
@@ -217,7 +221,8 @@ function startBody(reader, page, picked, fallbackRects, fallbackText) {
   if (!text || rect[2] - rect[0] <= 1 || rect[3] - rect[1] <= 1) return;
   reader.hideBar();
   reader.clearSelection();
-  open(reader, { mode: "body", page, rect, text, original: text, size, pitch });
+  // 고치기를 시작한 때의 쪽 차례를 적어 둔다: 그사이 쪽 차례가 바뀌면 page 번호가 다른 쪽을 가리킨다(아스트라 27·28차)
+  open(reader, { mode: "body", page, rect, text, original: text, size, pitch, gen });
 }
 
 /**
@@ -229,9 +234,12 @@ export async function textToolClick(reader, x, y) {
   if (hit?.kind === "textbox") { beginEditTextBox(reader, hit.id); return; }
   const page = reader.pageAt(x, y, true);
   if (page < 0) return;
+  // 누른 때의 쪽 차례. 줄을 읽는 사이 바뀌면 열지 않는다(아스트라 28·29차)
+  const gen = reader.orderGen ?? 0;
   const p = reader.clientToPdf(page, x, y);
   const line = (await pageLines(reader, page)).find((l) => l.text.trim() && p[0] >= l.x0 - 2 && p[0] <= l.x1 + 2 && p[1] >= l.y0 - 2 && p[1] <= l.y1 + 2);
-  if (line) startBody(reader, page, [line], [], "");
+  if ((reader.orderGen ?? 0) !== gen) return;
+  if (line) startBody(reader, page, [line], [], "", gen);
   else await beginNewTextBox(reader, page, p);
 }
 
@@ -542,19 +550,26 @@ async function rewriteBody(reader, e, text) {
   const capsule = el("div.textedit-busy.flyout", { role: "status" }, el("span.spinner"), el("span", { text: "글자를 고치는 중…" }));
   reader.floatLayer.append(capsule);
   try {
-    const sample = await sampleAt(reader, e.page, e.rect);
-    const r = await window.yeobaek.rewriteText({ page: e.page, rect: e.rect, text, original: e.original, fontSize: e.size, pitch: e.pitch, sample });
-    if (!r?.ok) {
-      reader.textEditError = `글자를 고치지 못했습니다: ${r?.error ?? "알 수 없는 오류"}`;
-      reader.toast(reader.textEditError);
-      return;
+    // 쪽 작업·PDF로 저장이 끝난 뒤에 원본을 고친다: 그사이 원본이 바뀌면 고친 글자가 사라진다(아스트라 26차)
+    if (!(await reader.settled())) throw new Error("문서를 닫았다가 다시 여십시오");
+    // 그사이 쪽 차례가 바뀌었으면 고치지 않는다(아스트라 27차)
+    if ((reader.orderGen ?? 0) !== (e.gen ?? 0)) throw new Error("페이지가 바뀌어 고치지 않았습니다. 다시 고치십시오");
+    // 원본에 쓰는 동안은 쪽 작업으로 친다: PDF로 저장·쪽 편집·자동 저장이 끼어들지 않는다
+    reader.hostEditing = (reader.hostEditing ?? 0) + 1;
+    try {
+      const sample = await sampleAt(reader, e.page, e.rect);
+      const r = await window.yeobaek.rewriteText({ page: e.page, rect: e.rect, text, original: e.original, fontSize: e.size, pitch: e.pitch, sample });
+      if (!r?.ok) {
+        reader.textEditError = `글자를 고치지 못했습니다: ${r?.error ?? "알 수 없는 오류"}`;
+        reader.toast(reader.textEditError);
+        return;
+      }
+      reader.lastRewrite = r.info;
+      // 글자 고치기(실행 취소 한 번 = 고치기 전 원본으로 맞바꿈). 화면에 들이지 못하면 원본도 되돌린다
+      await reader.installHostEdit(r);
+    } finally {
+      reader.hostEditing--;
     }
-    reader.lastRewrite = r.info;
-    // 글자 고치기(실행 취소 한 번 = 고치기 전 원본으로 맞바꿈)
-    reader.undoStack.push({ base: r.token });
-    reader.redoStack = [];
-    await reader.loadPdf(r.bytes, true);
-    reader.changed();
   } catch (err) {
     reader.textEditError = `글자를 고치지 못했습니다: ${err?.message ?? err}`;
     reader.toast(reader.textEditError);
@@ -573,7 +588,7 @@ export function beginTextBoxDrag(reader, e, hit) {
   const page = hit.page;
   const start = reader.clientToPdf(page, e.clientX, e.clientY);
   const orig = [...hit.rect];
-  const before = reader.snapshot();
+  const before = reader.holdSnapshot();
   let moved = false;
   reader.selectedId = hit.id;
   const move = (ev) => {
@@ -588,8 +603,7 @@ export function beginTextBoxDrag(reader, e, hit) {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     if (moved) {
-      reader.undoStack.push(before);
-      reader.redoStack = [];
+      if (reader.pushHeld(before)) reader.redoStack = [];
       reader.changed();
     }
     reader.selectMark(hit.id);

@@ -52,6 +52,7 @@ export function debounce(fn, ms) {
     if (timer) { clearTimeout(timer); timer = null; fn(...args); }
   };
   wrapped.pending = () => timer !== null;
+  wrapped.cancel = () => { clearTimeout(timer); timer = null; };
   return wrapped;
 }
 

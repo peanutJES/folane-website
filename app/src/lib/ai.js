@@ -13,6 +13,8 @@ export function startAI(thread, onDelta) {
     window.yeobaek.on("ai:delta", ({ requestId, text }) => handlers.get(requestId)?.(text));
   }
   const id = uuid();
+  // 원본과 화면 문서가 어긋난 창(쪽 편집 실패)에서는 어떤 경로로도 보내지 않는다. 창마다 문서는 하나다(아스트라 17차)
+  if (window.__folaneDocMismatch) return { id, done: Promise.resolve({ ok: false, error: "문서를 닫았다가 다시 연 뒤 물으십시오" }), cancel: () => {} };
   handlers.set(id, onDelta);
   const done = window.yeobaek.ai.ask(id, thread).finally(() => handlers.delete(id));
   return { id, done, cancel: () => window.yeobaek.ai.cancel(id) };

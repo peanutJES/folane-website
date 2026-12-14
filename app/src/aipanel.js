@@ -215,6 +215,21 @@ export class AIPanel {
 
   get open() { return !this.node.classList.contains("hidden"); }
 
+  /**
+   * 1.38.17(사용자 “AI로 뭔가 만들 때 애플 시리 쓰는 것처럼 효과가 있어야”): AI가 일하는 동안 창 가장자리에 빛 테두리를 두른다.
+   * 답을 쓰는 동안은 AI 칸 둘레만, 마인드맵·인포그래픽·팟캐스트처럼 결과물을 만드는 동안은 창 전체 가장자리까지 빛난다
+   */
+  get job() { return this._job ?? null; }
+  set job(v) {
+    this._job = v;
+    this.node.classList.toggle("ai-working", !!v);
+    if (!this.edgeGlow) {
+      this.edgeGlow = el("div.ai-edge-glow", { "aria-hidden": "true" });
+      document.body.append(this.edgeGlow);
+    }
+    document.body.classList.toggle("ai-making", !!v?.studio);
+  }
+
   async toggle(force) {
     const show = force ?? !this.open;
     this.node.classList.toggle("hidden", !show);
@@ -505,18 +520,57 @@ export class AIPanel {
    */
   async scopeText(range = null) {
     const reader = this.reader;
+    const job = this.job;
+    // 문서를 바꾸는 중이면 다 바뀐 뒤에 읽는다(아스트라 6차: 바꾸는 사이 옛 문서 글을 보냄)
+    // 쪽을 더하거나 옮기는 중이면 끝날 때까지 기다린다(아스트라 11차: 되돌리는 사이 보이는 쪽과 다른 쪽 글을 보냄)
+    if (reader.docMismatch) throw new Error("문서를 닫았다가 다시 연 뒤 물으십시오");
+    const waitFrom = Date.now();
+    for (let w = 0; (reader.pageEditing || reader.swapping) && w < 600; w++) await new Promise((r) => setTimeout(r, 100));
+    if (reader.pageEditing || reader.swapping) throw new Error("쪽 편집이 끝나지 않아 질문을 보내지 않았습니다");
+    // 기다리는 사이 문서를 다시 읽다 실패했으면 그만둔다(아스트라 12차: 실패 뒤 화면과 다른 쪽의 인식 글을 보냄)
+    if ((reader.loadFailedAt ?? 0) >= waitFrom || reader.docMismatch) throw new Error("문서를 다시 여는 데 실패해 질문을 보내지 않았습니다");
+    if (job && this.job !== job) return { text: "", label: "" };
     const count = reader.pdf.numPages;
+    // 고른 글은 기다리기 전에 붙잡아 둔다(아스트라 검수: 준비하는 사이 다른 글을 고르면 그 글이 갔다)
+    const selInfo = reader.selectionInfo();
     const picked = reader.pickedText();
     const current = picked ? picked.page : Math.min(count - 1, Math.max(0, (reader.viewer.currentPageNumber ?? 1) - 1));
     // limitOverride: 자동 점검에서 짧은 문서로 긴 문서 흐름을 시험할 때만
     const limit = this.limitOverride ?? (this.status?.provider === "local" ? LIMIT.local : LIMIT.cloud);
     // 쪽 번호는 문서에 인쇄된 쪽수로(1.24, 사용자 “PDF상 1쪽이지만 222쪽이면 222쪽이라고 말해야”)
-    const labels = await reader.pageLabels();
+    // 아스트라 검수: 멈춘 뒤에도 남은 쪽을 계속 글자 인식했고, 인식에 실패한 쪽은 깨진 글을 그대로 보냈다. 문서가 바뀌어도 멈춘다
+    const pdf = reader.pdf, gen = reader.docGen ?? 0;
+    const gone = () => (job && this.job !== job) || reader.pdf !== pdf || (reader.docGen ?? 0) !== gen;
+    const labels = await reader.pageLabels(gone);
+    if (gone()) return { text: "", label: "" };
     const lab = (i) => labels[i] ?? String(i + 1);
-    const focus = picked
-      ? `이 부분(질문의 ‘이 부분’·‘여기’는 이 글을 가리켜요. ${lab(picked.page)}쪽에서 고른 글):\n${picked.text}`
+    // 1.38.17: 글자 층이 깨진 PDF는 쪽마다 글자 인식한 글을 보낸다(깨진 글을 보내면 AI가 엉뚱한 글자를 근거로 옮겨 적었다)
+    const broken = (await reader.ensureLayerVerdict?.(gone)) === true;
+    if (gone()) return { text: "", label: "" };
+    // 고른 글도 깨진 글자 층에서 왔으면 화면 글자로 다시 읽는다. 못 읽으면 글은 빼고 자리만 알린다(아스트라 검수: 본문에서 뺀 쪽의 깨진 글이 ‘이 부분’으로 갔다)
+    let pickedText = picked?.text ?? "";
+    // 고른 글이 걸친 쪽 모두를 본다(아스트라 4차: 멀쩡한 6쪽에서 깨진 7쪽까지 고르면 7쪽의 깨진 글이 그대로 감)
+    const info = picked && selInfo && selInfo.text === picked.text ? selInfo : null;
+    // 입력 칸으로 옮겨 가 고르기가 풀려도 고른 글이 걸친 쪽을 모두 안다(pickedText의 pages, 아스트라 5차)
+    const selPages = new Set(info ? info.parts.map((q) => q.page) : picked ? picked.pages ?? [picked.page] : []);
+    const BAD = /[\uFFFD\uE000-\uF8FF]/;
+    const pickedBroken = !!picked && (reader.strongBroken?.(pickedText) || BAD.test(pickedText) || [...selPages].some((q) => reader.brokenPages?.has(q)));
+    if (picked && (broken || pickedBroken)) {
+      // 문서가 깨진 것으로 판정됐거나 고른 글 자체가 깨졌으면 고른 자리를 화면 글자로 읽는다(한 쪽 안에서 고른 것만). 못 읽으면 글은 빼고 자리만 알린다
+      const seen = info && selPages.size === 1 ? await reader.screenText(info, { force: true }).catch(() => null) : null;
+      if (gone()) return { text: "", label: "" };
+      pickedText = seen && seen !== info.text && !reader.strongBroken?.(seen) && !BAD.test(seen) ? seen : "";
+
+    }
+    const focusOf = (txt) => picked
+      ? txt
+        ? `이 부분(질문의 ‘이 부분’·‘여기’는 이 글을 가리켜요. ${lab(picked.page)}쪽에서 고른 글):\n${txt}`
+        : `이 부분: 읽는 사람이 ${lab(picked.page)}쪽에서 글을 골랐어요(글자 정보가 깨져 고른 글은 옮기지 못했어요). 질문의 ‘이 부분’·‘여기’는 그 쪽을 가리켜요.`
       : `이 부분: 읽는 사람이 지금 ${lab(current)}쪽을 보고 있어요. 질문의 ‘이 부분’·‘여기’는 ${lab(current)}쪽을 가리켜요.`;
+    let focus = focusOf(pickedText);
     const bodies = new Map();
+    // 인식한 글을 보낸 쪽: 실제로 보낸 쪽만 대화에 적어 두고, 근거 찾기는 그 쪽에서만 인식한 낱말을 쓴다
+    const ocrHit = new Set();
     let used = focus.length;
     let cut = false;
     // 지금 쪽 → 다음 쪽 → 앞쪽 → … 순서로 채운다(다 들어가면 결국 문서 전체). 고른 범위가 있으면 그 범위를 앞에서부터
@@ -525,14 +579,78 @@ export class AIPanel {
       if (current + d < count) order.push(current + d);
       if (current - d >= 0) order.push(current - d);
     }
+    let read = 0, missed = 0, imageOnly = 0, noText = 0;
+    const missedPages = new Set();
     for (const i of order) {
-      const body = cleanText(await reader.pageText(i));
-      if (!body) continue;
+      if (gone()) return { text: "", label: "" };
+      let body;
+      if (broken) {
+        if (job) job.stage = `글자 정보가 깨진 PDF라 화면의 글자를 인식하는 중(${++read}/${order.length}쪽)`;
+        this.render();
+        const ok = await reader.contextPage(i, true, gone);
+        if (gone()) return { text: "", label: "" };
+        if (ok === false) { missed++; missedPages.add(i); continue; }
+        body = cleanText(reader.pageTextNow(i) ?? "");
+        // 인식했는데 글이 없는 쪽도 센다(‘문서 전체’라고 적지 않게, 아스트라 6차)
+        if (!body.replace(/[\s\uFFFD\uE000-\uF8FF]/g, "")) { noText++; continue; }
+        ocrHit.add(i);
+      } else {
+        body = cleanText(await reader.pageText(i));
+        if (gone()) return { text: "", label: "" };
+        // 깨졌는지는 글자 층 글만 보고 정한다(인식한 글을 덧붙인 뒤 보면 그 글의 깨진 글자 때문에 다시 인식해 글자 층 글을 잃었다, 아스트라 6차).
+        // 문서 판정은 앞 6쪽만 본다. 뒤쪽에 깨진 쪽이 있으면 그 쪽만 글자 인식해 보낸다(아스트라 검수: 7쪽의 � 글자가 그대로 감)
+        // 짧은 쪽(20글자 아래)은 깨진 글자가 섞여도 바꾸지 않고 아래에서 인식한 글을 덧붙인다(아스트라 7차: ‘N=50��’의 50이 사라지고 인식한 500만 감)
+        const nativeBroken = body.replace(/\s/g, "").length >= 20 && reader.strongBroken?.(body);
+        if (nativeBroken) {
+          if (job) job.stage = `글자 정보가 깨진 쪽이라 화면의 글자를 인식하는 중(${lab(i)}쪽)`;
+          this.render();
+          const seen = await reader.ocrPageText(i);
+          if (gone()) return { text: "", label: "" };
+          if (seen == null) { missed++; missedPages.add(i); continue; }
+          (reader.brokenPages ??= new Set()).add(i);
+          body = cleanText(seen);
+          ocrHit.add(i);
+        }
+        // 글자 층이 없는 쪽(스캔한 그림만 있는 쪽)은 글자 인식한 글을 보낸다(아스트라 4차: 둘째 쪽이 그림뿐이면 첫 쪽만 보내고 ‘문서 전체’라고 적음).
+        // 이미 인식해 둔 글이 있으면 그것을, 없으면 한 질문에 10쪽까지 인식한다. 그 뒤의 글자 없는 쪽은 빼고 몇 쪽 뺐는지 알린다.
+        // 글자 층에 있던 글은 버리지 않는다: 인식한 글은 덧붙이기만 하고, 인식에 실패해도 있던 글은 보낸다(아스트라 5차: ‘Conclusion’ 쪽이 빠지고 ‘Total: 10’이 ‘1000’으로 바뀜)
+        if (!nativeBroken && body.replace(/\s/g, "").length < 20) {
+          let seen = reader.ocrText?.get(i) ?? null;
+          if (seen == null && imageOnly >= 10 && !body) { noText++; continue; }
+          if (seen == null && imageOnly < 10) {
+            imageOnly++;
+            if (job) job.stage = `글자가 없는 쪽이라 화면의 글자를 인식하는 중(${lab(i)}쪽)`;
+            this.render();
+            seen = await reader.ocrPageText(i);
+            if (gone()) return { text: "", label: "" };
+            if (seen == null && !body) { missed++; missedPages.add(i); continue; }
+          }
+          const extra = cleanText(seen ?? "");
+          const nb = body.replace(/[\s\uFFFD\uE000-\uF8FF]/g, ""), ne = extra.replace(/[\s\uFFFD\uE000-\uF8FF]/g, "");
+          // 인식한 글이 글자 층 글보다 더 있으면 따로 표시해 덧붙인다(글자 층 글은 그대로). 근거 찾기도 인식한 낱말에서 찾게 표시해 둔다
+          if (ne && ne !== nb && ne.length > nb.length) {
+            body = nb ? `${body}\n[화면 글자 인식] ${extra}` : extra;
+            ocrHit.add(i);
+          }
+          if (!body) { noText++; continue; }
+        }
+      }
+      if (gone()) return { text: "", label: "" };
+      // 깨진 글자(� 등)가 몇 개 섞인 쪽은 그 글자만 빼고 보낸다(아스트라 5차: 멀쩡한 쪽의 � 한 글자가 그대로 감)
+      // 빈칸으로 바꾼다: 그냥 빼면 ‘1�5’가 ‘15’라는 새 수가 됐다(아스트라 6차)
+      body = body.replace(/[\uFFFD\uE000-\uF8FF]/g, " ").replace(/[ \t]{2,}/g, " ");
+      // 깨진 글자만 있던 쪽은 빈칸만 남는다: 글자 없는 쪽으로 센다(아스트라 8차: ‘문서 전체’라고 적음)
+      if (!body.trim()) { ocrHit.delete(i); noText++; continue; }
       const chunk = `[${lab(i)}쪽]\n${body}\n\n`;
       if (used + chunk.length > limit) { cut = true; break; }
       bodies.set(i, chunk);
       used += chunk.length;
     }
+    if (job && this.job === job && /글자를 인식하는 중/.test(job.stage || "")) job.stage = "문서를 읽는 중";
+    // 고른 쪽을 본문에서 뺐거나(인식 실패) 그 쪽이 깨진 쪽이면, 화면 글자로 읽지 못한 고른 글은 보내지 않는다
+    if (picked && pickedText && pickedText === picked.text && [...selPages].some((q) => missedPages.has(q) || reader.brokenPages?.has(q))) focus = focusOf("");
+    if (missed) this.notice = `글자를 인식하지 못한 ${missed}쪽은 AI에게 보내지 않았습니다. 그 쪽을 다시 보내려면 같은 질문을 한 번 더 보내십시오.`;
+    else if (noText) this.notice = `글자가 없는 ${noText}쪽은 AI에게 보내지 않았습니다. 스캔한 PDF라면 먼저 글자 인식을 하십시오.`;
     const pages = [...bodies.keys()].sort((x, y) => x - y);
     if (!pages.length) return { text: "", label: "" };
     const text = `${focus}\n\n본문:\n${pages.map((i) => bodies.get(i)).join("").trim()}`;
@@ -541,14 +659,20 @@ export class AIPanel {
     if (cut && !range) {
       let fromStart = 0, room = limit - focus.length;
       for (let i = 0; i < count; i++) {
+        if (gone()) return { text: "", label: "" };
         const n = cleanText(await reader.pageText(i)).length + 12;
         if (n > room) break;
         room -= n; fromStart = i;
       }
+      if (gone()) return { text: "", label: "" };
       return { choose: { total: count, around: [pages[0], pages.at(-1)], fits: pages.length, fromStart: [0, fromStart], current, labels } };
     }
     if (cut) this.notice = `고른 범위가 한 번에 보낼 양을 넘어 ${span}까지만 AI에게 보냈습니다. 나머지는 ‘새 대화’에서 그 범위를 골라 물으십시오.`;
-    return { text, label: range ? `${span}${cut ? ", 고른 범위 일부" : ""}` : count === 1 ? "문서 전체(1쪽)" : `문서 전체(${count}쪽)` };
+    // 글자를 인식하지 못해 뺀 쪽이 있으면 ‘문서 전체’라고 적지 않는다
+    const left = missed + noText;
+    const whole = left ? `문서 ${count}쪽 중 ${count - left}쪽` : count === 1 ? "문서 전체(1쪽)" : `문서 전체(${count}쪽)`;
+    // 고른 글만 인식한 쪽은 넣지 않는다: 쪽 전체의 인식 낱말은 AI에게 보내지 않았다(아스트라 9차)
+    return { text, ocrPages: pages.filter((i) => ocrHit.has(i)), ocrDoc: reader.structKey, label: range ? `${span}${cut ? ", 고른 범위 일부" : ""}${left ? `, ${left}쪽 빠짐` : ""}` : whole };
   }
 
   /**
@@ -577,7 +701,7 @@ export class AIPanel {
         range = [Math.min(a, b), Math.max(a, b)];
       }
       this.notice = null;
-      this.ask(R.question, { range, att: R.att });
+      this.ask(R.question, { range, att: R.att, studio: R.studio });
     };
     const custom = el(`div.ai-range-opt.custom${R.pick === "custom" ? ".on" : ""}`, { role: "button", tabindex: "0", "aria-pressed": String(R.pick === "custom"), onclick: (e) => { if (e.target.tagName !== "INPUT" && R.pick !== "custom") { R.pick = "custom"; this.render(); } } },
       el("span.ai-range-check", { "aria-hidden": "true" }),
@@ -675,6 +799,8 @@ export class AIPanel {
     const question = (raw || "").trim();
     if (question === TRANSLATE && !this.thread && !this.attachments.length) return this.translateScope();
     if (!question || this.job) return;
+    // 원본과 화면 문서가 어긋난 뒤에는 이어 묻는 질문도 보내지 않는다(아스트라 17차)
+    if (this.reader?.docMismatch) { this.error = "문서를 닫았다가 다시 연 뒤 물으십시오"; this.render(); return; }
     this.error = null;
     this.rangeAsk = null;
     const att = opts.att ?? this.takeAttachments();
@@ -686,34 +812,44 @@ export class AIPanel {
       job.stage = "문서를 읽는 중";
       this.job = job;
       this.render();
-      const scope = await this.scopeText(opts.range ?? null);
+      let scope;
+      try { scope = await this.scopeText(opts.range ?? null); }
+      catch (err) {
+        if (this.job === job) { this.job = null; this.error = `문서를 읽지 못했습니다: ${err?.message || err}`; this.render(); }
+        return;
+      }
       if (this.job !== job) return;
       job.stage = null;
       if (scope.choose) {
         this.job = null;
-        this.rangeAsk = { question, att, ...scope.choose, pick: "around" };
+        this.rangeAsk = { question, att, studio: opts.studio ?? null, ...scope.choose, pick: "around" };
         this.render();
         return;
       }
-      const { text, label } = scope;
+      const { text, label, ocrPages, ocrDoc } = scope;
       if (!text) {
         this.job = null;
         this.error = "문서에서 글자를 읽지 못했습니다. 스캔한 PDF라면 먼저 글자 인식을 하십시오.";
         this.render();
         return;
       }
-      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [], ...(opts.studio ? { studio: opts.studio } : {}),
+      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [], ...(ocrPages?.length ? { ocrPages, ocrDoc } : {}), ...(opts.studio ? { studio: opts.studio } : {}),
         ...(att.files ? { attachedFiles: att.files, attachedText: att.text, attachedImages: att.images } : {}), ...(att.paths ? { attachedPaths: att.paths } : {}) };
     } else {
       thread = { ...this.thread, ...(att.paths ? { attachedPaths: { ...(this.thread.attachedPaths ?? {}), ...att.paths } } : {}), messages: [...this.thread.messages, { role: "user", text: question, ...(opts.studio ? { studio: opts.studio } : {}), ...(att.files ? { files: att.files, attachedText: att.text, images: att.images } : {}) }] };
     }
     this.job = job;
     this.render();
-    job.handle = startAI(thread, (piece) => {
-      job.text += piece;
-      this.paintStream(job);
-    });
-    const r = await job.handle.done;
+    let r;
+    try {
+      job.handle = startAI(thread, (piece) => {
+        job.text += piece;
+        this.paintStream(job);
+      });
+      r = await job.handle.done;
+    } catch (err) {
+      r = { ok: false, error: `AI에게 보내지 못했습니다: ${err?.message || err}` };
+    }
     if (this.job !== job) return;
     this.job = null;
     if (!r.ok) {

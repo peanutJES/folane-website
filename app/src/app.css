@@ -2321,3 +2321,54 @@ figure.pc { margin: 10px 0; padding: 12px; border-radius: 14px; background: var(
 .ai-retired .row { display: flex; gap: 12px; }
 .guide-gif-box { display: grid; justify-items: end; gap: 2px; }
 .guide-gif-box .guide-replay { font-size: 12px; }
+
+/* AI 근거 구절 잠깐 칠하기(1.38.17): 하이라이트와 같은 자리, 파란 띠가 떠올랐다가 10초 뒤 사라진다 */
+.yb-overlay .cite-flash { fill: rgba(0, 113, 227, 0.24); stroke: rgba(0, 113, 227, 0.55); stroke-width: 1; animation: cite-in 0.5s cubic-bezier(.2,.8,.2,1) both, cite-pulse 1.6s ease-in-out 0.5s 2; }
+@keyframes cite-in { from { fill-opacity: 0; stroke-opacity: 0; } }
+@keyframes cite-pulse { 50% { fill: rgba(0, 113, 227, 0.36); } }
+@media (prefers-reduced-motion: reduce) { .yb-overlay .cite-flash { animation: none; } }
+
+/* ── AI가 일하는 동안의 빛 테두리(1.38.17, 애플 인텔리전스식) ─────────────────────────────
+   색은 툴바 AI 단추와 같은 네 가지. 테두리 선(::before)과 번진 빛(::after)이 함께 돈다.
+   답을 쓰는 동안은 AI 칸 둘레만, 결과물(마인드맵·인포그래픽·팟캐스트 등)을 만드는 동안은 창 가장자리 전체 */
+@property --ai-spin { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+@keyframes ai-spin { to { --ai-spin: 360deg; } }
+@keyframes ai-glow-in { from { opacity: 0; } }
+.ai-panel.ai-working::before,
+.ai-panel.ai-working::after,
+body.ai-making .ai-edge-glow,
+body.ai-making .ai-edge-glow::after {
+  --ai-ring: conic-gradient(from var(--ai-spin), #0a84ff, #bf5af2, #ff375f, #ff9f0a, #bf5af2, #0a84ff);
+}
+.ai-panel.ai-working::before,
+.ai-panel.ai-working::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 30;
+  padding: 2px; background: var(--ai-ring);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: ai-spin 3.2s linear infinite, ai-glow-in 0.45s ease-out both;
+}
+.ai-panel.ai-working::after { padding: 7px; filter: blur(9px); opacity: 0.55; }
+.ai-edge-glow { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; opacity: 0; transition: opacity 0.5s ease; }
+body.ai-making .ai-edge-glow { opacity: 1; }
+body.ai-making .ai-edge-glow,
+body.ai-making .ai-edge-glow::after {
+  padding: 3px; background: var(--ai-ring);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: ai-spin 4s linear infinite;
+}
+body.ai-making .ai-edge-glow::after { content: ""; position: absolute; inset: 0; padding: 18px; filter: blur(22px); opacity: 0.6; animation: ai-spin 4s linear infinite, ai-breathe 2.4s ease-in-out infinite; }
+@keyframes ai-breathe { 50% { opacity: 0.3; } }
+/* 만드는 중 카드도 같은 빛 줄 */
+.ai-panel .bd { position: relative; }
+.ai-panel .bd::before {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; padding: 1.5px;
+  background: conic-gradient(from var(--ai-spin), #0a84ff, #bf5af2, #ff375f, #ff9f0a, #bf5af2, #0a84ff);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: ai-spin 3.2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-panel.ai-working::before, .ai-panel.ai-working::after, body.ai-making .ai-edge-glow, body.ai-making .ai-edge-glow::after, .ai-panel .bd::before { animation: none; }
+}
