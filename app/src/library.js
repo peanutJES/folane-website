@@ -86,11 +86,11 @@ async function updateDrive() {
   renderDrive();
 }
 function driveText(d) {
-  if (d.busy) return d.total ? `맞추는 중 ${d.done}/${d.total}` : "맞추는 중…";
+  if (d.busy) return d.total ? `동기화 중 ${d.done}/${d.total}` : "동기화 중…";
   if (d.error) return d.error;
-  if (!d.lastSync) return d.manual ? "‘지금 맞추기’를 누르십시오." : "곧 맞춥니다";
+  if (!d.lastSync) return d.manual ? "‘동기화’를 누르십시오." : "곧 동기화합니다.";
   const mins = Math.round((Date.now() - d.lastSync) / 60000);
-  return mins < 1 ? "방금 맞췄습니다" : mins < 60 ? `${mins}분 전에 맞췄습니다` : `${fmtDate(new Date(d.lastSync).toISOString())}에 맞췄습니다`;
+  return mins < 1 ? "동기화가 완료되었습니다." : mins < 60 ? `${mins}분 전에 동기화했습니다.` : `${fmtDate(new Date(d.lastSync).toISOString())}에 동기화했습니다.`;
 }
 async function driveConnect(btn) {
   btn.disabled = true;
@@ -141,7 +141,7 @@ function requirePdfImport() {
       } });
       const dlg = el("dialog.drive-picker.drive-guide-dialog.drive-import-gate", { "aria-label": "Drive에 있던 PDF 불러오기" },
         el("h2", { text: "Drive에 있던 PDF를 먼저 불러오십시오" }),
-        el("p.drive-note", { text: "Google 정책상 Folane은 Drive 웹이나 다른 앱으로 올린 PDF를 바로 볼 수 없습니다. Google 창에서 한 번 골라 주어야 그 PDF가 이 브라우저와 맞춰집니다. 고르지 않은 PDF는 동기화해도 보이지 않습니다." }),
+        el("p.drive-note", { text: "Google 정책상 Folane은 Drive 웹이나 다른 앱으로 올린 PDF를 바로 볼 수 없습니다. Google 창에서 한 번 골라 주어야 그 PDF가 이 브라우저와 동기화됩니다. 고르지 않은 PDF는 동기화해도 보이지 않습니다." }),
         el("figure.drive-pick-guide", {}, el("img", { src: "assets/drive-web-pdf.gif", alt: "Google 창에서 PDF를 차례로 눌러 고르고 ‘선택’을 누르면 Folane이 받는다는 안내 그림" })),
         el("p.drive-note", { text: "한 번 불러온 PDF는 다시 고르지 않아도 되고, Folane에서 ‘PDF 불러오기’로 넣은 PDF는 고를 필요가 없습니다. Drive에 아직 PDF가 없으면 ‘Drive에 PDF가 없습니다’를 누르십시오." }),
         note,
@@ -466,8 +466,8 @@ function renderDrive() {
         ? el("button.btn.drive-folder-pick", { type: "button", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder },
           el("img", { src: "assets/google-drive.png", alt: "" }), "Drive에서 동기화할 폴더 고르기")
         : el("button.btn", { type: "button", text: "Drive 폴더 고르기", disabled: !d.connected || !drive.folders || d.busy, onclick: chooseRemoteFolder })),
-    el("button.btn.primary.drive-connect", { type: "button", text: d.enabled ? "지금 맞추기" : "동기화 시작", disabled: !d.connected || !d.root || d.busy, onclick: driveSync }),
-    // 1.36.3(사용자 지인 “매번 액세스 허용을 눌러야 하나?”·“설명이 어렵다”): 맞추는 중에도 가져오기·넣기를 누를 수 있고,
+    el("button.btn.primary.drive-connect", { type: "button", text: d.enabled ? "동기화" : "동기화 시작", disabled: !d.connected || !d.root || d.busy, onclick: driveSync }),
+    // 1.36.3(사용자 지인 “매번 액세스 허용을 눌러야 하나?”·“설명이 어렵다”): 동기화하는 중에도 가져오기·넣기를 누를 수 있고,
     // 무엇을 왜 한 번만 하는지 세 단계로 풀어 쓴다. Google은 고를 때마다 ‘허용’ 창을 띄우므로(drive.file 고르기 창은 prompt=consent 필수) 그 창은 없앨 수 없다
     drive.pickFiles && d.connected ? (() => {
       const pick = el("button.btn.drive-connect", { type: "button", onclick: () => pickDrivePdfs(pick) }, iconEl("pdf"), "Drive에서 불러오기");
@@ -492,7 +492,7 @@ function showDrive() {
     el("main.drive-screen", {}, el("div.drive-content", {},
       // 1.35.3(사용자 “모바일 비율 개선: 구글드라이브”): 설정 앱처럼 큰 제목과 한 줄 설명
       el("div.drive-hero", {}, el("img.drive-hero-logo", { src: "assets/google-drive.png", alt: "" }),
-        el("div", {}, el("h1", { text: "Google Drive" }), el("p", { text: "같은 Google 계정을 연결한 기기끼리 PDF와 표시를 맞춥니다." }))),
+        el("div", {}, el("h1", { text: "Google Drive" }), el("p", { text: "같은 Google 계정을 연결한 기기끼리 PDF와 표시를 동기화합니다." }))),
       el("div.drive-slot"),
       drive?.files && drive?.openFile ? el("section.drive-box", {},
         el("div.drive-folder-row", {}, el("h2", { text: "동기화 폴더의 PDF" }),
@@ -913,7 +913,7 @@ function detail() {
   const search = el("input.lib-search", { type: "search", placeholder: label, value: state.filter, "aria-label": label });
   search.addEventListener("input", () => { state.filter = search.value; renderList(); });
   const canAdd = p.kind === "local" || (p.kind === "recent" && state.local?.root);
-  const sub = p.kind === "recent" ? "Folane에서 최근에 연 PDF" : p.kind === "drive" ? `${libDriveState?.email || ""} · 다른 기기와 같은 PDF·표시를 맞춥니다` : p.path;
+  const sub = p.kind === "recent" ? "Folane에서 최근에 연 PDF" : p.kind === "drive" ? `${libDriveState?.email || ""} · 다른 기기와 PDF·표시를 동기화합니다` : p.path;
   if (p.kind === "drive") return driveDetail(search, sub);
   const head = el("div.lib-head", {},
     el("div.t", {}, el("h2", { text: title() }), el("div.sub", { text: sub })),
@@ -992,15 +992,15 @@ async function syncNow(btn) {
   try {
     const d = lib.drive ? await lib.drive.state().catch(() => null) : null;
     if (d?.connected && d.enabled) {
-      toast("Google Drive와 맞추는 중입니다…");
+      toast("Google Drive와 동기화하는 중입니다…");
       const r = await lib.drive.sync().catch((err) => ({ ok: false, error: err.message }));
       await loadLocal();
-      toast(r?.ok === false ? r.error || "Google Drive와 맞추지 못했습니다" : "Google Drive와 맞췄습니다");
+      toast(r?.ok === false ? r.error || "Google Drive와 동기화하지 못했습니다" : "Google Drive 동기화가 완료되었습니다");
     } else {
       await loadLocal();
       toast(d?.connected
-        ? "폴더를 다시 읽었습니다. Google Drive와 맞추려면 시작 화면의 ‘Google Drive’에서 ‘동기화 시작’을 누르십시오."
-        : "폴더를 다시 읽었습니다. 다른 기기와 맞추려면 시작 화면의 ‘Google Drive 연결’에서 계정을 연결하십시오.", 6000);
+        ? "폴더를 다시 읽었습니다. Google Drive와 동기화하려면 시작 화면의 ‘Google Drive’에서 ‘동기화 시작’을 누르십시오."
+        : "폴더를 다시 읽었습니다. 다른 기기와 동기화하려면 시작 화면의 ‘Google Drive 연결’에서 계정을 연결하십시오.", 6000);
     }
   } finally { btn?.classList.remove("busy"); }
 }
@@ -1011,7 +1011,7 @@ function render() {
   const toolbar = el("header.toolbar", {},
     el("div.title", {}, el("div.name", { text: "내 기기의 라이브러리" }), el("div.sub", { text: state.local?.root ? `${rootLabel()} · ${state.local.root.split(/[\\/]/).pop()}` : "폴더를 연결하십시오" })),
     el("div.spacer"),
-    iconButton("sync", "지금 맞추기 · Google Drive 동기화가 켜져 있으면 바로 맞추고, 아니면 폴더를 다시 읽습니다", (e) => syncNow(e.currentTarget)),
+    iconButton("sync", "동기화 · Google Drive 동기화가 켜져 있으면 바로 동기화하고, 아니면 폴더를 다시 읽습니다", (e) => syncNow(e.currentTarget)),
     iconButton("open", "이 기기의 PDF 열기", () => window.yeobaek.openDialog()));
   root.replaceChildren(toolbar, el(`div.lib-shell${first ? ".appear" : ""}`, {}, sidebar(), detail()));
 }

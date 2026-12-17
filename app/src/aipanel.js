@@ -9,6 +9,9 @@ import { extractOffice } from "./lib/docread.js";
 import { AskPopup } from "./askpop.js";
 import { obsidianMode, logAIThread, openObsidianSheet, OBSIDIAN_ICON } from "./obsidian-ui.js";
 import { STUDIO_TOOLS, openBlock, buildingNode, updateBuilding } from "./lib/studio.js";
+import "./lib/scope.js";
+/** 읽을 범위·질문과 맞는 쪽 고르기(lib/scope.js, 맥도 같은 파일) */
+const Scope = globalThis.FolaneScope;
 
 /** + 메뉴의 자료 종류(1.21.26, 사용자 요청 “한글·PDF·엑셀·워드 아이콘이 나오게”). 색은 각 프로그램이 쓰는 색에 맞췄다 */
 export const ATTACH_KINDS = [
@@ -81,8 +84,16 @@ const SKILL_ASKS = [
   { label: "내 글 다듬기", q: "아래 내 글을 뜻과 말투는 그대로 두고 매끄럽게 다듬어 줘:\n" },
   { label: "30초 소개", q: "이 문서를 처음 듣는 사람에게 30초 안에 소개하는 말로 정리해 줘" },
 ];
-/** 한 번에 보내는 본문 글자 수 상한. 넘으면 자르고 화면에 알린다. 내 컴퓨터 AI는 문맥이 짧아 더 적게. */
+/**
+ * 본문 글자 수의 기준 둘(1.38.18부터). cloud: 이보다 긴 문서는 전체를 보내기 전에 읽을 범위를 묻는다(답이 늦고 사용량이 많이 들어서).
+ * 모델이 실제로 읽을 수 있는 양은 capacity()가 모델마다 따로 잰다. local: 내 컴퓨터 AI·기기 안 AI가 한 번에 읽는 양.
+ */
 const LIMIT = { cloud: 120000, local: 14000 };
+/** 읽을 범위 이름(메뉴·줄에 쓴다) */
+const SCOPE_NAMES = { whole: "문서 전체", find: "질문과 맞는 쪽", page: "지금 보는 쪽", range: "쪽 범위" };
+const SCOPE_HINTS = { whole: "처음부터 끝까지 읽습니다", find: "문서 전체에서 찾아 그 쪽만 읽습니다", page: "한 쪽만 읽어 빨리 답합니다", range: "정한 쪽만 읽습니다" };
+/** 생각 깊이 이름(1.38.18) */
+const EFFORT_NAMES = { auto: "자동", low: "낮음", medium: "보통", high: "높음", xhigh: "매우 높음", max: "최대" };
 
 export class AIPanel {
   constructor(reader) {
@@ -96,6 +107,9 @@ export class AIPanel {
     this.attachments = [];
     /** 첨부한 문서 이름 → 파일 자리(답의 ‘《이름》 N쪽’ 단추가 그 문서를 옆 창에 연다, 1.38.15) */
     this.attachedPaths = {};
+    /** 읽을 범위(1.38.18): 칸에서 고른 것. 긴 문서 카드에서 고른 것은 그 문서에만 적어 둔다(docScope) */
+    this.scopePref = { mode: "whole" };
+    this.docScope = new Map();
     // 마인드맵 항목을 누르면 그 내용을 이어 묻는다(lib/studio.js)
     window.addEventListener("folane:studio-ask", (e) => { if (!this.node.classList.contains("hidden") && e.detail?.question) this.ask(e.detail.question); });
     // 답에서 글을 고르면 그 부분을 이어 묻는다: 정한 질문이면 바로 보내고, 아니면 입력 칸에 인용을 넣는다
@@ -305,8 +319,7 @@ export class AIPanel {
     }
     const picked = this.reader.pickedText();
     const cur = this.reader.viewer?.currentPageNumber ?? 1;
-    const scopes = el("div.ai-scope-note", { text: this.thread?.scope ? `AI가 읽은 본문: ${this.thread.scope}`
-      : picked ? `문서 전체를 읽고, 고른 부분(${picked.page + 1}쪽)을 중심으로 답합니다` : `문서 전체를 읽고, 지금 보는 ${cur}쪽을 중심으로 답합니다` });
+    const scopes = this.scopeNote(picked, cur);
     const log = el("div.ai-log");
     if (!this.thread && !this.job && !this.rangeAsk) {
       const hint = picked ? "‘이 부분’은 고른 글을 가리킵니다. 자주 쓰는 질문:" : "‘이 부분’은 지금 보는 쪽을 가리킵니다. 글을 드래그해 고르면 그 대목을 중심으로 답합니다. 자주 쓰는 질문:";
@@ -368,12 +381,174 @@ export class AIPanel {
       el("button", { type: "button", title: "빼기", "aria-label": "빼기", onclick: () => { this.attachments.splice(i, 1); this.render(); } }, iconEl("close"))))) : null;
     const foot = el("div.ai-foot", {},
       this.thread ? el("button.link-btn", { type: "button", text: "새 대화", onclick: () => this.reset() }) : el("span"),
+      this.effortChip(st),
       el("span.who", { text: st.team?.merge
         ? `${st.team.members.map((id) => st.providers[id].short).join("·")} 함께 · ${st.providers[st.team.editor]?.short ?? ""} 정리`
         : providerLabel({ provider: st.provider, model: st.providers[st.provider]?.model }) }));
     this.node.replaceChildren(head, scopes, log, el("div.ai-composer", {}, chips, el("div.ai-compose", {}, plus, this.input, action)), foot);
     if (this.node.grip) this.node.append(this.node.grip);
     log.scrollTop = log.scrollHeight;
+  }
+
+  // ---------- 읽을 범위·생각 깊이(1.38.18) ----------
+
+  docKey() { return this.reader.doc?.path ?? this.reader.doc?.name ?? ""; }
+  /** 이 문서에서 쓸 읽을 범위: 긴 문서 카드에서 고른 것이 있으면 그것, 없으면 칸에서 고른 것 */
+  scopeNow() { return this.docScope.get(this.docKey()) ?? this.scopePref; }
+
+  /**
+   * 지금 쓰는 AI가 한 번에 읽을 수 있는 본문 글자 수. 모델의 입력 한도와 문서의 말(한글이 토큰을 더 쓴다)로 잰다.
+   * 여럿에게 함께 물으면 가장 적게 읽는 AI에 맞춘다. 내 컴퓨터 AI·기기 안 AI는 LIMIT.local
+   */
+  capacity(sample) {
+    if (this.limitOverride) return this.limitOverride;
+    const st = this.status;
+    const ids = st?.team?.merge && st.team.members.length > 1 ? st.team.members : [st?.provider];
+    let cap = Infinity;
+    for (const id of ids) {
+      const pv = st?.providers?.[id];
+      let c = id === "local" || pv?.onDevice ? LIMIT.local : Scope.budgetChars(pv?.ctx, sample, { fallback: LIMIT.cloud });
+      if (pv?.maxChars) c = Math.min(c, pv.maxChars);
+      cap = Math.min(cap, c);
+    }
+    return Number.isFinite(cap) ? cap : LIMIT.cloud;
+  }
+  /** 이 글자 수를 넘는 문서는 전체를 보내기 전에 읽을 범위를 묻는다 */
+  askOver() {
+    // askOverOverride: 자동 점검에서 ‘모델은 다 읽을 수 있지만 긴 문서’를 짧은 문서로 시험할 때만
+    if (this.askOverOverride) return this.askOverOverride;
+    if (this.limitOverride) return this.limitOverride;
+    const st = this.status;
+    return st?.provider === "local" || st?.providers?.[st?.provider]?.onDevice ? LIMIT.local : LIMIT.cloud;
+  }
+
+  /** ‘읽을 범위’ 줄: 대화를 시작하기 전에는 누구나 범위를 바꿀 수 있다(사용자 “사용자가 커스텀해서 볼 수 있게”) */
+  scopeNote(picked, cur) {
+    if (this.thread?.scope) return el("div.ai-scope-note", { text: `AI가 읽은 본문: ${this.thread.scope}` });
+    const now = this.scopeNow();
+    // 쪽 번호는 문서에 인쇄된 쪽수로 적는다(AI가 읽은 본문 줄·카드와 같게). 아직 읽지 않았으면 읽은 뒤 다시 그린다
+    const pdf = this.reader.pdf;
+    const labels = this.reader.labelCache?.pdf === pdf ? this.reader.labelCache.labels : [];
+    if (pdf && this.reader.labelCache?.pdf !== pdf && this.labelsAsked !== pdf) {
+      this.labelsAsked = pdf;
+      this.reader.pageLabels().then(() => { if (this.open && !this.job && !this.thread && this.reader.pdf === pdf) this.render(); }).catch(() => {});
+    }
+    const lab = (i) => labels[i] ?? String(i + 1);
+    const at = picked ? `고른 부분(${lab(picked.page)}쪽)` : `지금 보는 ${lab(cur - 1)}쪽`;
+    const set = (mode) => {
+      this.docScope.delete(this.docKey());
+      this.scopePref = mode === "range" ? { mode, range: this.scopePref.range ?? [cur - 1, cur - 1] } : { mode };
+      this.render();
+    };
+    const btn = el("button.ai-scope-btn", { type: "button", title: "AI가 읽을 범위 고르기", "aria-haspopup": "menu", "aria-label": `읽을 범위: ${SCOPE_NAMES[now.mode]}`,
+      onclick: (e) => popMenu(e, [
+        { label: "AI가 읽을 범위", disabled: true },
+        ...Object.keys(SCOPE_NAMES).map((m) => ({ label: SCOPE_NAMES[m], hint: SCOPE_HINTS[m], checked: now.mode === m, run: () => set(m) })),
+      ]) }, `${SCOPE_NAMES[now.mode]} ▾`);
+    let tail;
+    if (now.mode === "range") {
+      const count = this.reader.pdf?.numPages ?? 1;
+      const toIndex = (v) => {
+        const t = String(v).trim();
+        const k = labels.findIndex((x) => String(x) === t);
+        if (k >= 0) return k;
+        const n = parseInt(t, 10);
+        return Number.isFinite(n) ? Math.min(count - 1, Math.max(0, n - 1)) : null;
+      };
+      const r = now.range ?? [cur - 1, cur - 1];
+      const from = el("input.ai-range-num", { type: "text", inputmode: "numeric", value: lab(r[0]), "aria-label": "시작 쪽" });
+      const to = el("input.ai-range-num", { type: "text", inputmode: "numeric", value: lab(r[1]), "aria-label": "끝 쪽" });
+      const keep = () => {
+        const a = toIndex(from.value), b = toIndex(to.value);
+        if (a == null || b == null) return;
+        this.scopePref = { mode: "range", range: [Math.min(a, b), Math.max(a, b)] };
+      };
+      [from, to].forEach((x) => { x.addEventListener("change", keep); x.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); keep(); this.input?.focus(); } }); });
+      tail = el("span.ai-scope-range", {}, from, el("span", { text: "~" }), to, el("span", { text: "쪽만 읽습니다" }));
+    } else {
+      tail = el("span.ai-scope-say", { text: now.mode === "find" ? "문서 전체에서 찾아 읽습니다" : now.mode === "page" ? `${at}만 읽습니다` : picked ? `${at}과 문서 전체를 읽습니다` : "문서를 모두 읽습니다" });
+    }
+    return el("div.ai-scope-note.pick", {}, el("span.ai-scope-lab", { text: "읽을 범위" }), btn, tail);
+  }
+
+  /**
+   * 생각 깊이(1.38.18, 사용자 “AI 모델들 중에서도 깊이를 선택할 수 있게”): 지금 쓰는 모델이 받는 단계만 보여 준다.
+   * 받지 않는 모델(내 컴퓨터 AI 등)이나 여럿에게 함께 물을 때는 단추를 두지 않는다.
+   */
+  effortChip(st) {
+    if (st.team?.merge && st.team.members.length > 1) return null;
+    const pv = st.providers?.[st.provider];
+    const levels = pv?.effort?.levels ?? [];
+    if (!levels.length) return null;
+    const value = pv.effort.value ?? "auto";
+    return el("button.ai-effort", { type: "button", title: "생각 깊이 고르기 · 깊을수록 답이 늦고 사용량이 늘어납니다", "aria-haspopup": "dialog", "aria-label": `생각 깊이: ${EFFORT_NAMES[value]}`,
+      onclick: (e) => this.effortPop(e.currentTarget, st.provider, levels, value) }, `생각 깊이 ${EFFORT_NAMES[value]} ▾`);
+  }
+
+  /** 생각 깊이 고르는 작은 창: 미끄럼 막대 하나(자동 → 낮음 … 최대) */
+  effortPop(anchor, provider, levels, value) {
+    document.querySelectorAll(".ai-effort-pop").forEach((n) => n.remove());
+    const steps = ["auto", ...levels];
+    const at = Math.max(0, steps.indexOf(value));
+    const name = el("b.ai-effort-name", { text: EFFORT_NAMES[steps[at]] });
+    const SAY = {
+      auto: "따로 정하지 않고 모델의 기본값으로 답합니다.",
+      low: "빨리 답합니다. 간단한 질문에 맞습니다.",
+      medium: "대부분의 질문에 맞습니다.",
+      high: "더 따져 보고 답합니다. 답이 늦어집니다.",
+      xhigh: "오래 따져 봅니다. 어려운 논증·비교에 씁니다.",
+      max: "가장 오래 생각합니다. 답이 많이 늦고 사용량이 크게 늘어납니다.",
+    };
+    const say = el("p.ai-effort-say", { text: SAY[steps[at]] });
+    const range = el("input.ai-effort-range", { type: "range", min: "0", max: String(steps.length - 1), step: "1", value: String(at), "aria-label": "생각 깊이", "aria-valuetext": EFFORT_NAMES[steps[at]] });
+    const paint = () => {
+      const k = steps[Number(range.value)];
+      name.textContent = EFFORT_NAMES[k];
+      say.textContent = SAY[k];
+      range.setAttribute("aria-valuetext", EFFORT_NAMES[k]);
+      range.style.setProperty("--fill", `${steps.length > 1 ? (Number(range.value) / (steps.length - 1)) * 100 : 0}%`);
+    };
+    const apply = async () => {
+      const k = steps[Number(range.value)];
+      const r = await window.yeobaek.ai.save({ provider, effort: k });
+      if (r?.ok) { this.status = r.value; this.reader.refreshAIBadge?.(); }
+      else if (r?.error) this.reader.toast?.(r.error);
+    };
+    range.addEventListener("input", paint);
+    range.addEventListener("change", apply);
+    const pop = el("div.ai-effort-pop", { role: "dialog", "aria-label": "생각 깊이" },
+      el("div.ai-effort-top", {}, el("span", { text: "생각 깊이" }), name),
+      range,
+      el("div.ai-effort-ends", { "aria-hidden": "true" }, el("span", { text: "빠르게" }), el("span", { text: "깊게" })),
+      say,
+      el("p.ai-effort-foot", { text: "이 모델이 받는 단계만 보입니다. 번역·낱말 찾기에는 쓰지 않습니다." }));
+    document.body.append(pop);
+    paint();
+    const r = anchor.getBoundingClientRect();
+    pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
+    pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 6)}px`;
+    const close = (ev) => {
+      if (ev.type === "keydown" ? ev.key !== "Escape" : pop.contains(ev.target)) return;
+      pop.remove();
+      document.removeEventListener("mousedown", close, true);
+      document.removeEventListener("keydown", close, true);
+      if (this.open) this.render();
+    };
+    setTimeout(() => { document.addEventListener("mousedown", close, true); document.addEventListener("keydown", close, true); range.focus(); }, 0);
+  }
+
+  /**
+   * 질문과 문서의 말이 다를 때(한국어 질문에 영어 문서): 문서에서 찾아볼 낱말을 AI에게 문서의 말로 받는다.
+   * 낱말이 겹치지 않으면 질문과 맞는 쪽을 찾을 수 없어서다. 12초 안에 못 받으면 질문의 낱말만으로 찾는다.
+   */
+  async scopeWords(question, sample) {
+    const prompt = `아래 질문에 답하려면 문서에서 어떤 낱말을 찾아봐야 할까요? 아래 본문 조각과 같은 언어로, 본문에 실제로 나올 법한 낱말·구를 12개까지 쉼표로만 적어요. 설명은 붙이지 않아요.\n\n질문: ${question}\n\n본문 조각:\n${sample.slice(0, 1200)}`;
+    try {
+      const h = startAI({ kind: "keywords", prompt, messages: [] }, () => {});
+      const r = await Promise.race([h.done, new Promise((res) => setTimeout(() => res(null), 12000))]);
+      if (!r) h.cancel?.();
+      return r?.ok ? String(r.value?.text ?? "").slice(0, 600) : "";
+    } catch { return ""; }
   }
 
   /**
@@ -518,8 +693,10 @@ export class AIPanel {
    * 문서 전체 본문을 모은다. 상한을 넘는 긴 문서는 지금 보는 쪽(또는 고른 글이 있는 쪽)에서 앞뒤로 넓혀 가며 채우고 알린다.
    * 맨 앞에 ‘이 부분’(고른 글, 없으면 지금 보는 쪽)을 따로 적어 질문이 어디를 가리키는지 알게 한다.
    */
-  async scopeText(range = null) {
+  async scopeText(range = null, opts = {}) {
     const reader = this.reader;
+    // 읽을 범위(1.38.18): whole 문서 전체 · find 질문과 맞는 쪽 · page 지금 보는 쪽. range를 주면 그 쪽들
+    const mode = range ? "range" : opts.mode ?? "whole";
     const job = this.job;
     // 문서를 바꾸는 중이면 다 바뀐 뒤에 읽는다(아스트라 6차: 바꾸는 사이 옛 문서 글을 보냄)
     // 쪽을 더하거나 옮기는 중이면 끝날 때까지 기다린다(아스트라 11차: 되돌리는 사이 보이는 쪽과 다른 쪽 글을 보냄)
@@ -535,8 +712,9 @@ export class AIPanel {
     const selInfo = reader.selectionInfo();
     const picked = reader.pickedText();
     const current = picked ? picked.page : Math.min(count - 1, Math.max(0, (reader.viewer.currentPageNumber ?? 1) - 1));
-    // limitOverride: 자동 점검에서 짧은 문서로 긴 문서 흐름을 시험할 때만
-    const limit = this.limitOverride ?? (this.status?.provider === "local" ? LIMIT.local : LIMIT.cloud);
+    // 모델이 한 번에 읽을 수 있는 양(1.38.18): 전에는 모델과 상관없이 12만 자였다. limitOverride: 자동 점검에서 짧은 문서로 긴 문서 흐름을 시험할 때만
+    const limit = this.capacity(cleanText(await reader.pageText(current).catch(() => "")).slice(0, 4000));
+    const askOver = Math.min(limit, this.askOver());
     // 쪽 번호는 문서에 인쇄된 쪽수로(1.24, 사용자 “PDF상 1쪽이지만 222쪽이면 222쪽이라고 말해야”)
     // 아스트라 검수: 멈춘 뒤에도 남은 쪽을 계속 글자 인식했고, 인식에 실패한 쪽은 깨진 글을 그대로 보냈다. 문서가 바뀌어도 멈춘다
     const pdf = reader.pdf, gen = reader.docGen ?? 0;
@@ -573,17 +751,26 @@ export class AIPanel {
     const ocrHit = new Set();
     let used = focus.length;
     let cut = false;
-    // 지금 쪽 → 다음 쪽 → 앞쪽 → … 순서로 채운다(다 들어가면 결국 문서 전체). 고른 범위가 있으면 그 범위를 앞에서부터
+    // 지금 쪽 → 다음 쪽 → 앞쪽 → … 순서로 채운다(다 들어가면 결국 문서 전체). 고른 범위가 있으면 그 범위를 앞에서부터, ‘지금 보는 쪽’이면 그 쪽만
+    if (range) range = [Math.min(count - 1, Math.max(0, range[0])), Math.min(count - 1, Math.max(0, range[1]))];
     const order = range ? Array.from({ length: range[1] - range[0] + 1 }, (_, k) => range[0] + k) : [current];
-    for (let d = 1; !range && order.length < count; d++) {
+    for (let d = 1; !range && mode !== "page" && order.length < count; d++) {
       if (current + d < count) order.push(current + d);
       if (current - d >= 0) order.push(current - d);
     }
-    let read = 0, missed = 0, imageOnly = 0, noText = 0;
+    // 질문과 맞는 쪽을 찾을 때는 문서 전체의 글을 모은 뒤 고른다. 글자 층이 깨진 문서는 쪽마다 글자 인식을 해야 해 전처럼 둘레만 읽는다
+    const findAll = mode === "find" && !broken;
+    /** 쪽 글(머리표 없이): 질문과 맞는 쪽을 고르고, 쪽마다 앞부분만 보낼 때 쓴다 */
+    const raw = new Map();
+    let read = 0, missed = 0, imageOnly = 0, noText = 0, scanLeft = 0;
     const missedPages = new Set();
+    // 스캔한 쪽을 한 질문에 몇 쪽까지 글자 인식할지(1.38.18): 전에는 10쪽이라 스캔한 책은 보던 쪽 둘레 10쪽만 갔다.
+    // 쪽 범위를 정했으면 그 범위는 다 인식한다. 그 밖에는 40쪽 또는 90초까지 하고, 남은 쪽은 몇 쪽인지 알린다
+    const scanCap = this.scanCapOverride ?? (range ? Infinity : 40), scanUntil = range ? Infinity : Date.now() + 90000;
     for (const i of order) {
       if (gone()) return { text: "", label: "" };
       let body;
+      if (findAll && job && (read++ % 25 === 0)) { job.stage = `문서 전체에서 질문과 맞는 쪽을 찾는 중(${read}/${count}쪽)`; this.render(); }
       if (broken) {
         if (job) job.stage = `글자 정보가 깨진 PDF라 화면의 글자를 인식하는 중(${++read}/${order.length}쪽)`;
         this.render();
@@ -612,14 +799,15 @@ export class AIPanel {
           ocrHit.add(i);
         }
         // 글자 층이 없는 쪽(스캔한 그림만 있는 쪽)은 글자 인식한 글을 보낸다(아스트라 4차: 둘째 쪽이 그림뿐이면 첫 쪽만 보내고 ‘문서 전체’라고 적음).
-        // 이미 인식해 둔 글이 있으면 그것을, 없으면 한 질문에 10쪽까지 인식한다. 그 뒤의 글자 없는 쪽은 빼고 몇 쪽 뺐는지 알린다.
+        // 이미 인식해 둔 글이 있으면 그것을, 없으면 scanCap쪽까지 인식한다. 그 뒤의 글자 없는 쪽은 빼고 몇 쪽 뺐는지 알린다.
         // 글자 층에 있던 글은 버리지 않는다: 인식한 글은 덧붙이기만 하고, 인식에 실패해도 있던 글은 보낸다(아스트라 5차: ‘Conclusion’ 쪽이 빠지고 ‘Total: 10’이 ‘1000’으로 바뀜)
         if (!nativeBroken && body.replace(/\s/g, "").length < 20) {
           let seen = reader.ocrText?.get(i) ?? null;
-          if (seen == null && imageOnly >= 10 && !body) { noText++; continue; }
-          if (seen == null && imageOnly < 10) {
+          const capped = imageOnly >= scanCap || Date.now() > scanUntil;
+          if (seen == null && capped && !body) { scanLeft++; continue; }
+          if (seen == null && !capped) {
             imageOnly++;
-            if (job) job.stage = `글자가 없는 쪽이라 화면의 글자를 인식하는 중(${lab(i)}쪽)`;
+            if (job) job.stage = `글자가 없는 쪽이라 화면의 글자를 인식하는 중(${lab(i)}쪽 · ${imageOnly}번째)`;
             this.render();
             seen = await reader.ocrPageText(i);
             if (gone()) return { text: "", label: "" };
@@ -642,22 +830,64 @@ export class AIPanel {
       // 깨진 글자만 있던 쪽은 빈칸만 남는다: 글자 없는 쪽으로 센다(아스트라 8차: ‘문서 전체’라고 적음)
       if (!body.trim()) { ocrHit.delete(i); noText++; continue; }
       const chunk = `[${lab(i)}쪽]\n${body}\n\n`;
-      if (used + chunk.length > limit) { cut = true; break; }
+      if (!findAll && used + chunk.length > limit) { cut = true; break; }
       bodies.set(i, chunk);
+      raw.set(i, body);
       used += chunk.length;
     }
-    if (job && this.job === job && /글자를 인식하는 중/.test(job.stage || "")) job.stage = "문서를 읽는 중";
+    if (job && this.job === job && /글자를 인식하는 중|맞는 쪽을 찾는 중/.test(job.stage || "")) job.stage = "문서를 읽는 중";
+    // ---- 질문과 맞는 쪽 고르기(1.38.18): 문서가 한 번에 보낼 양에 다 들어가면 그대로 다 보낸다
+    let partial = range ? "range" : null, found = null;
+    if (findAll && used > askOver) {
+      const question = String(opts.question ?? "");
+      const texts = Array.from({ length: count }, (_, i) => raw.get(i) ?? "");
+      const budget = askOver - focus.length;
+      let pick = { match: false };
+      if (!Scope.overview(question)) {
+        let query = Scope.terms(question);
+        if (pickedText) query = query.concat(Scope.terms(pickedText.slice(0, 400), 0.5));
+        const docSample = texts.filter(Boolean).slice(0, 3).join(" ").slice(0, 3000);
+        if (question && Scope.crossLingual(question, docSample)) {
+          if (job) { job.stage = "문서에서 찾아볼 낱말을 고르는 중"; this.render(); }
+          query = query.concat(Scope.terms(await this.scopeWords(question, docSample)));
+          if (gone()) return { text: "", label: "" };
+        }
+        pick = Scope.choose({ lens: texts.map((t, i) => (t ? bodies.get(i).length : 0)), ranked: Scope.rank(texts, query), focus: current, budget });
+      }
+      if (pick.match && pick.pages.length) {
+        for (const i of [...bodies.keys()]) if (!pick.pages.includes(i)) bodies.delete(i);
+        partial = "find";
+        found = { kind: "find", pages: pick.pages.length };
+      } else {
+        // 맞는 쪽을 가리지 못하면(요약해 달라는 질문 등) 쪽마다 앞부분만 보내 문서 전체를 훑게 한다
+        const quota = Scope.sampleQuota(bodies.size, budget);
+        for (const i of [...bodies.keys()]) bodies.set(i, `[${lab(i)}쪽]\n${Scope.head(raw.get(i), quota)}\n\n`);
+        // 쪽이 아주 많아 그래도 넘치면 고르게 건너뛰며 넣는다
+        const keys = [...bodies.keys()].sort((x, y) => x - y);
+        let total = keys.reduce((n, i) => n + bodies.get(i).length, 0);
+        for (let step = 2; total > budget && step < 64; step++) {
+          for (const [k, i] of keys.entries()) if (k % step && i !== current && bodies.has(i)) { total -= bodies.get(i).length; bodies.delete(i); if (total <= budget) break; }
+        }
+        partial = "sample";
+        found = { kind: "sample", pages: bodies.size };
+      }
+      used = focus.length + [...bodies.values()].reduce((n, c) => n + c.length, 0);
+    }
     // 고른 쪽을 본문에서 뺐거나(인식 실패) 그 쪽이 깨진 쪽이면, 화면 글자로 읽지 못한 고른 글은 보내지 않는다
     if (picked && pickedText && pickedText === picked.text && [...selPages].some((q) => missedPages.has(q) || reader.brokenPages?.has(q))) focus = focusOf("");
     if (missed) this.notice = `글자를 인식하지 못한 ${missed}쪽은 AI에게 보내지 않았습니다. 그 쪽을 다시 보내려면 같은 질문을 한 번 더 보내십시오.`;
-    else if (noText) this.notice = `글자가 없는 ${noText}쪽은 AI에게 보내지 않았습니다. 스캔한 PDF라면 먼저 글자 인식을 하십시오.`;
+    else if (scanLeft) this.notice = `스캔한 쪽이 많아 ${imageOnly}쪽만 글자를 인식해 보냈습니다. 남은 ${scanLeft}쪽은 ‘읽을 범위’에서 쪽 범위를 정해 묻거나, ‘글자 인식’으로 문서 전체를 인식한 뒤 물으십시오.`;
+    else if (noText) this.notice = `글자가 없는 ${noText}쪽은 AI에게 보내지 않았습니다.`;
     const pages = [...bodies.keys()].sort((x, y) => x - y);
     if (!pages.length) return { text: "", label: "" };
     const text = `${focus}\n\n본문:\n${pages.map((i) => bodies.get(i)).join("").trim()}`;
     const span = `${lab(pages[0])}~${lab(pages.at(-1))}쪽`;
     // 문서가 한 번에 보낼 양을 넘으면 보내지 않고 어느 쪽을 읽을지 묻는다(2026-11-15 사용자: “문서가 길면 선택을 하게 해서 보게끔”)
-    if (cut && !range) {
-      let fromStart = 0, room = limit - focus.length;
+    // 1.38.18: 모델이 다 읽을 수 있어도 긴 문서(askOver를 넘는 것)는 한 번 묻는다. 전체를 보내면 답이 늦고 사용량이 많이 들기 때문이다.
+    // 물어서 고른 뒤(opts.confirmed)에는 다시 묻지 않는다. 글자 층이 깨진 문서의 ‘질문과 맞는 쪽’은 둘레만 읽으므로 넘치면 여기로 온다
+    const tooLong = cut || (mode === "whole" && used > askOver && !opts.confirmed);
+    if (tooLong && !range && (mode === "whole" || (mode === "find" && cut))) {
+      let fromStart = 0, room = askOver - focus.length;
       for (let i = 0; i < count; i++) {
         if (gone()) return { text: "", label: "" };
         const n = cleanText(await reader.pageText(i)).length + 12;
@@ -665,14 +895,29 @@ export class AIPanel {
         room -= n; fromStart = i;
       }
       if (gone()) return { text: "", label: "" };
-      return { choose: { total: count, around: [pages[0], pages.at(-1)], fits: pages.length, fromStart: [0, fromStart], current, labels } };
+      // ‘지금 보는 쪽 둘레’: 지금 쪽에서 앞뒤로 넓혀 askOver에 들어가는 만큼
+      const lenOf = (i) => bodies.get(i)?.length ?? Infinity;
+      let a = bodies.has(current) ? current : pages[0], b = a, left = askOver - focus.length - lenOf(a);
+      for (let moved = true; moved;) {
+        moved = false;
+        if (b + 1 < count && lenOf(b + 1) <= left) { b++; left -= lenOf(b); moved = true; }
+        if (a - 1 >= 0 && lenOf(a - 1) <= left) { a--; left -= lenOf(a); moved = true; }
+      }
+      return { choose: { total: count, around: [a, b], fits: b - a + 1, fromStart: [0, fromStart], current, labels, wholeFits: !cut, canFind: !broken, chars: used } };
     }
     if (cut) this.notice = `고른 범위가 한 번에 보낼 양을 넘어 ${span}까지만 AI에게 보냈습니다. 나머지는 ‘새 대화’에서 그 범위를 골라 물으십시오.`;
     // 글자를 인식하지 못해 뺀 쪽이 있으면 ‘문서 전체’라고 적지 않는다
-    const left = missed + noText;
+    const left = missed + noText + scanLeft;
+    // 읽지 못해 빠진 쪽이 있으면 AI에게도 문서 일부라고 알린다(1.38.18)
+    if (left && !partial) partial = "some";
     const whole = left ? `문서 ${count}쪽 중 ${count - left}쪽` : count === 1 ? "문서 전체(1쪽)" : `문서 전체(${count}쪽)`;
     // 고른 글만 인식한 쪽은 넣지 않는다: 쪽 전체의 인식 낱말은 AI에게 보내지 않았다(아스트라 9차)
-    return { text, ocrPages: pages.filter((i) => ocrHit.has(i)), ocrDoc: reader.structKey, label: range ? `${span}${cut ? ", 고른 범위 일부" : ""}${left ? `, ${left}쪽 빠짐` : ""}` : whole };
+    const label = range ? `${span}${cut ? ", 고른 범위 일부" : ""}${left ? `, ${left}쪽 빠짐` : ""}`
+      : found?.kind === "find" ? `문서 ${count}쪽 가운데 질문과 맞는 ${found.pages}쪽(${Scope.spans(pages, lab)}쪽)`
+      : found?.kind === "sample" ? `문서 ${count}쪽을 쪽마다 앞부분만`
+      : mode === "page" && count > 1 ? `${lab(pages[0])}쪽` : whole;
+    if (found?.kind === "sample" && !this.notice) this.notice = "질문과 맞는 쪽을 가려내지 못해 쪽마다 앞부분만 보냈습니다. 자세히 물으려면 ‘읽을 범위’에서 쪽 범위를 정하십시오.";
+    return { text, ocrPages: pages.filter((i) => ocrHit.has(i)), ocrDoc: reader.structKey, label, ...(partial && (partial !== "range" || count > 1) ? { partial } : {}) };
   }
 
   /**
@@ -694,6 +939,12 @@ export class AIPanel {
     const option = (id, title, sub) => el(`button.ai-range-opt${R.pick === id ? ".on" : ""}`, { type: "button", "aria-pressed": String(R.pick === id), onclick: () => { R.pick = id; this.render(); } },
       el("span.ai-range-check", { "aria-hidden": "true" }), el("span.ai-range-txt", {}, el("b", { text: title }), sub ? el("small", { text: sub }) : null));
     const go = () => {
+      // 질문과 맞는 쪽·문서 전체를 고르면 이 문서에서는 계속 그렇게 읽는다(‘읽을 범위’에서 바꾼다)
+      if (R.pick === "find" || R.pick === "whole") {
+        this.docScope.set(this.docKey(), { mode: R.pick });
+        this.notice = null;
+        return this.ask(R.question, { mode: R.pick, confirmed: true, att: R.att, studio: R.studio });
+      }
       let range = R.pick === "start" ? R.fromStart : R.around;
       if (R.pick === "custom") {
         const a = toIndex(from.value), b = toIndex(to.value);
@@ -709,8 +960,12 @@ export class AIPanel {
     [from, to].forEach((x) => x.addEventListener("focus", () => { if (R.pick !== "custom") { R.pick = "custom"; custom.classList.add("on"); custom.parentNode?.querySelectorAll(".ai-range-opt").forEach((o) => o !== custom && o.classList.remove("on")); } }));
     [from, to].forEach((x) => x.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } }));
     return el("div.ai-range", { role: "group", "aria-label": "AI에게 보낼 쪽 고르기" },
-      el("p.ai-range-head", { text: `이 문서는 ${R.total}쪽이라 한 번에 다 보낼 수 없습니다. 한 번에 ${R.fits}쪽쯤 읽습니다. AI가 읽을 범위를 고르십시오.` }),
+      el("p.ai-range-head", { text: R.wholeFits
+        ? `이 문서는 ${R.total}쪽으로 깁니다. 전체를 보내면 답이 늦고 사용량이 많이 듭니다. AI가 읽을 범위를 고르십시오.`
+        : `이 문서는 ${R.total}쪽이라 한 번에 다 보낼 수 없습니다. AI가 읽을 범위를 고르십시오.` }),
       el("div.ai-range-list", {},
+        R.canFind ? option("find", "질문과 맞는 쪽", "문서 전체에서 찾아 그 쪽만 읽습니다") : null,
+        R.wholeFits ? option("whole", "문서 전체", `${R.total}쪽을 모두 읽습니다`) : null,
         option("around", `지금 보는 쪽 둘레`, `${lab(R.around[0])}~${lab(R.around[1])}쪽`),
         option("start", `처음부터`, `${lab(R.fromStart[0])}~${lab(R.fromStart[1])}쪽`),
         custom),
@@ -813,7 +1068,12 @@ export class AIPanel {
       this.job = job;
       this.render();
       let scope;
-      try { scope = await this.scopeText(opts.range ?? null); }
+      // 읽을 범위(1.38.18): 카드에서 방금 고른 것(opts) → 이 문서에 적어 둔 것 → 칸에서 고른 것
+      const pref = opts.range || opts.mode ? null : this.scopeNow();
+      const range = opts.range ?? (pref?.mode === "range" ? pref.range ?? null : null);
+      const mode = opts.mode ?? (pref?.mode === "range" ? "whole" : pref?.mode ?? "whole");
+      const confirmed = !!opts.confirmed || (mode === "whole" && this.docScope.get(this.docKey())?.mode === "whole");
+      try { scope = await this.scopeText(range, { mode, question, confirmed }); }
       catch (err) {
         if (this.job === job) { this.job = null; this.error = `문서를 읽지 못했습니다: ${err?.message || err}`; this.render(); }
         return;
@@ -822,18 +1082,18 @@ export class AIPanel {
       job.stage = null;
       if (scope.choose) {
         this.job = null;
-        this.rangeAsk = { question, att, studio: opts.studio ?? null, ...scope.choose, pick: "around" };
+        this.rangeAsk = { question, att, studio: opts.studio ?? null, ...scope.choose, pick: scope.choose.canFind ? "find" : "around" };
         this.render();
         return;
       }
-      const { text, label, ocrPages, ocrDoc } = scope;
+      const { text, label, ocrPages, ocrDoc, partial } = scope;
       if (!text) {
         this.job = null;
         this.error = "문서에서 글자를 읽지 못했습니다. 스캔한 PDF라면 먼저 글자 인식을 하십시오.";
         this.render();
         return;
       }
-      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [], ...(ocrPages?.length ? { ocrPages, ocrDoc } : {}), ...(opts.studio ? { studio: opts.studio } : {}),
+      thread = { kind: "document", id: uuid(), at: Date.now(), page: (this.reader.viewer?.currentPageNumber ?? 1) - 1, title: this.reader.doc.name, scope: label, text, question, messages: [], ...(partial ? { partial } : {}), ...(ocrPages?.length ? { ocrPages, ocrDoc } : {}), ...(opts.studio ? { studio: opts.studio } : {}),
         ...(att.files ? { attachedFiles: att.files, attachedText: att.text, attachedImages: att.images } : {}), ...(att.paths ? { attachedPaths: att.paths } : {}) };
     } else {
       thread = { ...this.thread, ...(att.paths ? { attachedPaths: { ...(this.thread.attachedPaths ?? {}), ...att.paths } } : {}), messages: [...this.thread.messages, { role: "user", text: question, ...(opts.studio ? { studio: opts.studio } : {}), ...(att.files ? { files: att.files, attachedText: att.text, images: att.images } : {}) }] };
@@ -853,6 +1113,14 @@ export class AIPanel {
     if (this.job !== job) return;
     this.job = null;
     if (!r.ok) {
+      // 1.38.18: AI가 본문이 너무 길다고 거절하면(모델 한도를 어림한 값이 실제보다 컸을 때) 줄어든 한도로 읽을 범위를 다시 묻는다
+      if (r.code === "context" && !this.thread && !opts.shrunk && !job.text) {
+        this.status = await window.yeobaek.ai.status().catch(() => this.status);
+        this.docScope.delete(this.docKey());
+        this.notice = "이 AI가 한 번에 읽을 수 있는 양을 넘어 읽을 범위를 다시 묻습니다.";
+        this.render();
+        return this.ask(question, { att, studio: opts.studio, shrunk: true });
+      }
       this.error = r.code === "cancelled" ? null : r.error;
       if (r.code === "cancelled" && job.text) this.commit(thread, job.text + "\n\n(멈춤)");
       this.render();

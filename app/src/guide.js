@@ -151,6 +151,21 @@ const GUIDES = [
         title: "AI가 일하는 동안 빛 테두리", text: "AI가 답을 쓰는 동안 AI 칸 둘레가 빛납니다. 마인드맵·인포그래픽·팟캐스트처럼 결과물을 만드는 동안은 창 가장자리 전체가 빛나고, 다 만들면 사라집니다. 시스템 설정에서 동작 줄이기를 켜 두면 돌지 않고 멈춰 있습니다.", next: "마치기" },
     ],
   },
+  // 1.38.18(사용자 “전체 페이지 중에 내가 보고 있는 페이지만 보는 경우가 있고… 사용자가 커스텀 해서 볼 수 있게”,
+  // “AI 모델들 중에서도 영향력 선택할 수 있게”, “드래그한 곳이 정보가 안 잡히면 그 부분을 다시 읽어”): 읽을 범위·생각 깊이·스캔 쪽 끌기
+  {
+    version: "1.38.18",
+    title: "1.38.18에서 새로 생긴 것",
+    summary: "AI가 읽을 범위 고르기, 생각 깊이 고르기, 스캔한 쪽을 끌면 바로 글자를 인식하는 것을 움직이는 그림으로 짚어 봅니다. 30초쯤 걸립니다.",
+    steps: [
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".ai-scope-note") ?? r.aiButton, gif: "assets/ai-read-scope.gif", gifAlt: "AI 칸의 ‘읽을 범위’를 눌러 ‘질문과 맞는 쪽’을 고르자 답 위에 AI가 읽은 쪽이 적히는 모습",
+        title: "AI가 읽을 범위", text: "‘읽을 범위’에서 문서 전체, 질문과 맞는 쪽, 지금 보는 쪽, 쪽 범위 가운데 고릅니다. ‘질문과 맞는 쪽’은 문서 전체에서 질문과 낱말이 맞는 쪽을 찾아 그 쪽만 보냅니다. 문서가 모델이 한 번에 읽는 양을 넘으면 어느 범위를 읽을지 묻습니다.", next: "다음" },
+      { enter: (r) => r.aiPanel.toggle(true), target: (r) => r.aiPanel.node.querySelector(".ai-effort") ?? r.aiPanel.node, gif: "assets/ai-effort.gif", gifAlt: "AI 칸 아래 ‘생각 깊이’를 눌러 막대를 오른쪽으로 옮기자 ‘보통’, ‘높음’으로 바뀌는 모습",
+        title: "생각 깊이", text: "AI 칸 아래 ‘생각 깊이’를 눌러 막대를 옮기면 AI가 얼마나 따져 보고 답할지 정합니다. 깊을수록 답이 늦고 사용량이 늘어납니다. 생각 깊이를 고를 수 없는 모델에서는 이 단추가 보이지 않습니다.", next: "다음" },
+      { target: (r) => r.stage, gif: "assets/scan-drag-ocr.gif", gifAlt: "글자 정보가 없는 스캔 쪽을 끌자 그 쪽의 글자를 인식하고, 다시 끌자 글이 골라지는 모습",
+        title: "스캔한 쪽은 끌면 바로 인식", text: "글자 정보가 없는 쪽에서 글을 끌어 고르려 하면 그 쪽의 글자를 바로 인식합니다. 끝나면 다시 끌어 고릅니다. 밑줄·하이라이트에 글이 잡히지 않았을 때도 ‘문헌 찾기’를 누르면 그 자리를 다시 읽습니다.", next: "마치기" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];

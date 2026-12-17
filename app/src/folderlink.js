@@ -80,7 +80,7 @@ export class FolderLinkButton {
     const p = this.place;
     if (!p?.root) {
       pn.replaceChildren(this.head(),
-        el("p.cp-state", { text: "폴더를 연결하면 문서를 분류별로 모아 둘 수 있습니다. 구글 드라이브·OneDrive 앱의 폴더를 연결하면 그 앱이 다른 기기와 맞춰 줍니다." }),
+        el("p.cp-state", { text: "폴더를 연결하면 문서를 분류별로 모아 둘 수 있습니다. 구글 드라이브·OneDrive 앱의 폴더를 연결하면 그 앱이 다른 기기와 동기화합니다." }),
         el("div.cp-cats", {},
           ...p.syncFolders.map((f) => el("button.cp-cat", { type: "button", onclick: () => this.connect(f.library) }, iconEl("cloud"), el("span.nm", { text: `${f.name}에 연결 (‘${baseName(f.library)}’ 폴더)` }))),
           el("button.cp-cat", { type: "button", onclick: () => this.connect(null, true) }, iconEl("folder"), el("span.nm", { text: `문서 › ${baseName(p.defaultRoot)}` })),
@@ -92,7 +92,7 @@ export class FolderLinkButton {
       el("button.btn.small", { type: "button", onclick: () => { this.close(); window.yeobaek.openLibrary(); } }, "라이브러리 열기"));
     if (p.category != null) {
       pn.replaceChildren(this.head(),
-        el("p.cp-state", { text: `이 문서는 ‘${p.category || "맨 위"}’ 분류에 있습니다.` + (p.syncLabel ? ` 저장할 때마다 ${p.syncLabel} 앱이 다른 기기와 맞춰 줍니다.` : " 이 컴퓨터에만 있습니다.") }),
+        el("p.cp-state", { text: `이 문서는 ‘${p.category || "맨 위"}’ 분류에 있습니다.` + (p.syncLabel ? ` 저장할 때마다 ${p.syncLabel} 앱이 다른 기기와 동기화합니다.` : " 이 컴퓨터에만 있습니다.") }),
         foot);
       return;
     }

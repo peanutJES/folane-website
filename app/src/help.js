@@ -157,7 +157,7 @@ const revised = {
   ]],
   "구름 단추 (폴더 연결)": ["읽던 PDF를 기기 라이브러리에 넣기", [
     "컴퓨터에서는 문서 툴바의 구름 단추나 파일 메뉴의 ‘라이브러리 폴더에 넣기’를 눌러 지금 읽는 PDF의 사본을 기기에 보관합니다.",
-    "Google Drive와 맞출 PDF는 Google Drive 화면의 ‘PDF 불러오기’로 추가합니다.",
+    "Google Drive와 동기화할 PDF는 Google Drive 화면의 ‘PDF 불러오기’로 추가합니다.",
   ]],
 };
 

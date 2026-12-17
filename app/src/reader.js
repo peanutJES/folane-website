@@ -2380,7 +2380,17 @@ export class Reader {
     if (index < 0 || this.ocrState === "running" || this.ocrState === "finished") return;
     if (letterCount(await this.pageText(index)) >= 200) return;
     await this.detectScanned();
-    if (this.scanned.length) { this.ocrState = "needed"; this.renderBanner(); }
+    if (!this.scanned.length) return;
+    // 1.38.18(사용자 “드래그한 곳이 정보가 안 잡히면 그 부분을 다시 읽어”): 전에는 알림 띠만 띄웠다.
+    // 이제 끈 쪽만 바로 글자 인식한다(쪽마다 한 번). 끝나면 그 쪽에서 글을 고를 수 있다
+    if (this.scanned.includes(index) && !this.ocrDragAsked?.has(index) && !this.docMismatch && !this.pageEditing) {
+      (this.ocrDragAsked ??= new Set()).add(index);
+      this.toast("글자 정보가 없는 쪽입니다. 이 쪽의 글자를 인식합니다. 끝나면 다시 끌어 고르십시오.", 4200);
+      this.startOCR([index]);
+      return;
+    }
+    this.ocrState = "needed";
+    this.renderBanner();
   }
 
   clearSelection() {
@@ -2790,15 +2800,25 @@ export class Reader {
   async barPapers() {
     if (!this.bar) return;
     const bar = this.bar;
-    let text = bar.type === "text" ? bar.text : this.mark(bar.id)?.text;
+    const mark = bar.type === "text" ? null : this.mark(bar.id);
+    let text = bar.type === "text" ? bar.text : mark?.text;
     this.hideBar();
     this.clearSelection();
-    if (!text) return;
     // 1.19.1: 글자 정보가 깨진 PDF면 고른 자리를 글자 인식으로 다시 읽는다(맥판 barPapers와 같다)
     if (bar.type === "text" && bar.parts?.[0] && this.pdf && this.brokenLayer !== false) {
       this.toast?.("고른 글을 확인하는 중…");
       text = await this.screenText(bar);
     }
+    // 1.38.18(사용자 “참고문헌 밑줄 그으면 인식이 안 된다”): 표시에 글이 없거나 깨졌으면 아무 일도 없이 끝났다.
+    // 그 자리를 글자 인식으로, 안 되면 AI에게 그림을 보내 다시 읽는다. 그래도 못 읽으면 알린다
+    const sel = bar.type === "text" ? { text, parts: bar.parts } : { text, parts: mark?.parts };
+    if (this.needsReread(sel)) {
+      this.toast?.("고른 곳의 글자를 다시 읽는 중…");
+      const r = await this.rereadSelection(sel);
+      text = r.text;
+      if (text && mark && r.how !== "layer" && this.mark(mark.id)) { this.mark(mark.id).text = text; this.save?.(); }
+    }
+    if (!text) { this.toast?.("고른 곳에서 글자를 읽지 못했습니다. ‘글자 인식’을 먼저 하십시오.", 4200); return; }
     // AI 참고문헌 추천이 쓸 앞뒤 본문(1.20)
     const page = bar.type === "text" ? bar.parts?.[0]?.page : (() => { const m = this.mark(bar.id); return m ? (PAGED.has(m.kind) ? m.page : m.parts[0]?.page) : undefined; })();
     let body = null;
@@ -3207,6 +3227,7 @@ export class Reader {
 
   bumpDocGen(structural = true) {
     this.docGen = (this.docGen ?? 0) + 1;
+    this.ocrDragAsked = null;
     // 쪽 차례가 바뀌는 일(다른 문서·쪽 더하기·지우기·옮기기)마다 새 열쇠. AI 대화에 적어 둔 인식 근거 쪽은 열쇠가 같을 때만 쓴다(아스트라 8차: 쪽을 옮긴 뒤 다른 쪽 인식 글로 칠함)
     if (structural || !this.structKey) this.structKey = `${READER_SESSION}:${(this.structSeq = (this.structSeq ?? 0) + 1)}`;
     this.layerJudges?.clear(); this.ocrFailed?.clear(); this.brokenPages?.clear(); this.ocrPages?.clear();
@@ -4507,6 +4528,49 @@ export class Reader {
       if (this.brokenLayer === null) this.brokenLayer = false;
       return layer;
     } finally { clearTimeout(timer); }
+  }
+
+  /** 고른 글이 비었거나 깨져 다시 읽어야 하는지(1.38.18) */
+  needsReread(sel) {
+    const text = String(sel?.text ?? "");
+    if (!sel?.parts?.some((p) => p?.rects?.length) || !this.pdf) return false;
+    return [...text].filter((c) => /[\p{L}\p{N}]/u.test(c)).length < 2 || !!this.strongBroken?.(text);
+  }
+
+  /**
+   * 글자가 안 잡히는 곳 다시 읽기(1.38.18, 사용자 “드래그한 곳이 정보가 안 잡히면 AI가 그 부분을 다시 읽어”):
+   * ① 고른 칸만 글자 인식 ② 그래도 못 읽으면 그 칸의 그림을 AI에게 보내 받아 적게 한다(그림을 읽는 AI일 때).
+   * 돌려주는 것: { text, how: "layer" | "ocr" | "ai" }. 끝내 못 읽으면 text는 ""
+   */
+  async rereadSelection(sel) {
+    const parts = (sel?.parts ?? []).filter((p) => p?.rects?.length).slice(0, 3);
+    const fine = (t) => !this.needsReread({ text: t, parts });
+    const within = (job, ms) => Promise.race([job, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+    const pdf = this.pdf, gen = this.docGen ?? 0;
+    if (!parts.length || !pdf) return { text: String(sel?.text ?? ""), how: "layer" };
+    const { readSelection, areaImage } = await import("./ocr.js");
+    try {
+      const seen = [];
+      for (const part of parts) seen.push(await within(readSelection(pdf, part, ""), 20000));
+      const text = seen.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+      if ((this.docGen ?? 0) !== gen) return { text: "", how: "layer" };
+      if (text && fine(text)) return { text, how: "ocr" };
+    } catch { /* 아래에서 AI로 */ }
+    try {
+      const st = await window.yeobaek.ai.status();
+      if (st?.ready && !st.onDevice) {
+        const images = [];
+        for (const part of parts) images.push(await areaImage(pdf, part));
+        const { startAI } = await import("./lib/ai.js");
+        const call = startAI({ kind: "reread", attachedImages: images }, () => {});
+        const r = await within(call.done, 40000);
+        if (!r) call.cancel();
+        const text = r?.ok ? String(r.value?.text ?? "").replace(/\s+/g, " ").trim() : "";
+        if ((this.docGen ?? 0) !== gen) return { text: "", how: "layer" };
+        if (text && text !== "없음" && fine(text)) return { text, how: "ai" };
+      }
+    } catch { /* 못 읽음 */ }
+    return { text: "", how: "layer" };
   }
 
   async screenTextNow(sel, layer) {

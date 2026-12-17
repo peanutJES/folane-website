@@ -2372,3 +2372,27 @@ body.ai-making .ai-edge-glow::after { content: ""; position: absolute; inset: 0;
 @media (prefers-reduced-motion: reduce) {
   .ai-panel.ai-working::before, .ai-panel.ai-working::after, body.ai-making .ai-edge-glow, body.ai-making .ai-edge-glow::after, .ai-panel .bd::before { animation: none; }
 }
+
+/* ---------- 1.38.18: 읽을 범위 고르기 · 생각 깊이 ---------- */
+.ai-scope-note.pick { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.ai-scope-btn { border: none; background: var(--subtle); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.ai-scope-btn:hover { background: var(--subtle-2); }
+.ai-scope-btn:focus-visible, .ai-effort:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ai-scope-say { min-width: 0; }
+.ai-scope-range { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.ai-scope-range .ai-range-num { width: 46px; padding: 2px 6px; font-size: 12px; }
+.ai-foot { gap: 10px; }
+.ai-foot .who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-effort { flex: none; border: none; background: none; color: var(--text-2); font: inherit; font-size: 11px; padding: 0; cursor: pointer; white-space: nowrap; }
+.ai-effort:hover { color: var(--accent); }
+.ai-effort-pop { --ef-blue: #0071E3; position: fixed; z-index: 4000; width: 248px; box-sizing: border-box; padding: 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--stroke); box-shadow: 0 10px 30px rgba(0, 0, 0, .16); display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text); }
+.ai-effort-top { display: flex; justify-content: space-between; align-items: baseline; }
+.ai-effort-top span { color: var(--text-2); }
+.ai-effort-name { font-size: 15px; font-weight: 600; }
+.ai-effort-range { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 2px; margin: 8px 0 2px; padding: 0; border: 0; background: linear-gradient(to right, var(--ef-blue) var(--fill, 0%), var(--stroke-strong) var(--fill, 0%)); outline: none; }
+.ai-effort-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 0.5px solid rgba(0, 0, 0, .12); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); cursor: pointer; }
+.ai-effort-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(0, 113, 227, .35), 0 1px 4px rgba(0, 0, 0, .25); }
+.ai-effort-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-3); }
+.ai-effort-say { margin: 2px 0 0; line-height: 1.5; color: var(--text-2); min-height: 36px; }
+.ai-effort-foot { margin: 0; font-size: 11px; line-height: 1.45; color: var(--text-3); }
+@media (prefers-color-scheme: dark) { .ai-effort-pop { --ef-blue: #2997FF; } }

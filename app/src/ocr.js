@@ -179,21 +179,21 @@ export async function readSelection(pdf, part, layer) {
 }
 
 /** 고른 칸만 크게(글자 높이 약 60픽셀) 그려 읽는다. 쪽 전체를 읽으면 작은 글씨(주제어 줄)를 Tesseract가 엉뚱하게 읽었다(‘생성형’→‘MEY’). */
-async function readArea(pdf, part) {
+async function drawArea(pdf, part, glyph = 60, maxPixels = 16e6) {
   const page = await pdf.getPage(part.page + 1);
   const xs = part.rects.flatMap((r) => [r[0], r[2]]), ys = part.rects.flatMap((r) => [r[1], r[3]]);
   const lineHeight = Math.max(4, Math.min(...part.rects.map((r) => r[3] - r[1])));
   // 깨진 글자 층은 글자 자리도 조금 어긋나 있어 첫 글자가 잘리곤 했다(‘생성형’→‘앵성형’): 좌우로 글자 반쯤 넓혀 그린다
   const pad = lineHeight * 0.5;
   const box = [Math.min(...xs) - pad, Math.min(...ys) - 3, Math.max(...xs) + pad, Math.max(...ys) + 3];
-  const scale = Math.min(12, Math.max(2.5, 60 / lineHeight));
+  const scale = Math.min(12, Math.max(2.5, glyph / lineHeight));
   const vp = page.getViewport({ scale });
   // 칸의 PDF 좌표 → 그림 좌표(위아래가 뒤집힌다)
   const [ax, ay] = vp.convertToViewportPoint(box[0], box[3]);
   const [bx, by] = vp.convertToViewportPoint(box[2], box[1]);
   const x = Math.min(ax, bx), y = Math.min(ay, by);
   const w = Math.ceil(Math.abs(bx - ax)) + 24, h = Math.ceil(Math.abs(by - ay)) + 24;
-  if (w * h > 16e6) throw new Error("too big");
+  if (w * h > maxPixels) throw new Error("too big");
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
@@ -201,6 +201,17 @@ async function readArea(pdf, part) {
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, w, h);
   await page.render({ canvas, canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, 12 - x, 12 - y] }).promise;
+  return canvas;
+}
+
+/** 고른 칸의 그림(AI에게 보내 받아 적게 할 때, 1.38.18). { mime, data(base64) } */
+export async function areaImage(pdf, part) {
+  const canvas = await drawArea(pdf, part, 34, 4e6);
+  return { mime: "image/jpeg", data: canvas.toDataURL("image/jpeg", 0.85).split(",")[1] };
+}
+
+async function readArea(pdf, part) {
+  const canvas = await drawArea(pdf, part);
   const engine = await window.yeobaek.ocrEngine?.start().catch(() => null);
   if (engine?.ok) {
     try {
