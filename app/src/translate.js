@@ -137,12 +137,18 @@ export function sampleRect(img, w, h, r) {
   const top = [...counts.values()].sort((a, b) => b.n - a.n)[0];
   if (!top) return null;
   const bg = top.sum.map((v) => v / top.n);
+  // 글자색은 획 가운데(배경과 가장 다른 3분의 1)로 잰다. 가장자리의 흐린 점까지 평균 내면 스캔한 검은 글자가 회색으로 옮겨졌다(1.39.1)
+  const hist = new Uint32Array(45);
+  let ink = 0;
+  for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) { const d = dist(px(x, y), bg); if (d > 90) { hist[Math.min(44, Math.floor(d / 10))]++; ink++; } }
+  let cut = 44;
+  for (let left = ink / 3; cut > 9 && (left -= hist[cut]) > 0;) cut--;
   const fg = [0, 0, 0];
   let n = 0;
   for (let y = y0; y <= y1; y += 1) {
     for (let x = x0; x <= x1; x += 1) {
-      const c = px(x, y);
-      if (dist(c, bg) > 90) { fg[0] += c[0]; fg[1] += c[1]; fg[2] += c[2]; n++; }
+      const c = px(x, y), d = dist(c, bg);
+      if (d > 90 && d >= cut * 10) { fg[0] += c[0]; fg[1] += c[1]; fg[2] += c[2]; n++; }
     }
   }
   return { bg, fg: n ? fg.map((v) => v / n) : (bg[0] + bg[1] + bg[2] > 384 ? [0, 0, 0] : [255, 255, 255]) };
@@ -519,7 +525,8 @@ export class DocTranslator {
     const scale = 2;
     for (const f of fills ?? []) {
       const page = await this.reader.pdf.getPage(f.index + 1);
-      const vp = page.getViewport({ scale });
+      // 돌린 쪽(/Rotate)도 쪽 좌표 그대로 그린다: 문단 자리와 칠하는 자리가 모두 쪽 좌표다
+      const vp = page.getViewport({ scale, rotation: 0 });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(vp.width);
       canvas.height = Math.ceil(vp.height);
@@ -529,30 +536,77 @@ export class DocTranslator {
       await page.render({ canvasContext: ctx, viewport: vp, annotationMode: pdfjsLib.AnnotationMode.DISABLE }).promise;
       const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
       out[f.index] = {};
-      for (const { id, rect } of f.rects) {
+      for (const { id, rect, size = 10, lines = 1, cover = null } of f.rects) {
         const [ax, ay] = vp.convertToViewportPoint(rect[0] - 1.5, rect[1] - 1.5);
         const [bx, by] = vp.convertToViewportPoint(rect[2] + 1.5, rect[3] + 1.5);
         const box = [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
         const s = sampleRect(img, canvas.width, canvas.height, box);
         if (!s) continue;
         // 글자 인식 상자가 낱말 끝까지 닿지 않으면(윈도우 한국어 인식기가 영어 이름을 짧게 잡음: ‘Seizo Morita***’) 잉크가 이어지는 데까지 칠한다(1.21.22).
-        // 글줄 높이만큼 빈 곳이 나오면 멈춘다(옆 그림까지 덮지 않게), 문단 너비의 40%까지만
+        // 낱말 사이보다 넓은 빈 곳(글자 크기의 0.6배)이 나오면 멈추고, 문단 너비의 40%와 옆 글 자리(cover)를 넘지 않는다(1.39.1).
+        // 예전에는 한 줄 높이(19.6pt)까지 건너뛰어, 단 사이가 그보다 좁은 두 단 논문에서 옆 단의 번역 글을 덮었다
+        const top = Math.max(0, Math.round(box[1])), end = Math.min(canvas.height, Math.round(box[3]));
         const ink = (x) => {
           if (x < 0 || x >= canvas.width) return false;
-          for (let y = Math.max(0, Math.round(box[1])); y < Math.min(canvas.height, Math.round(box[3])); y += 1) {
+          let hit = 0;
+          for (let y = top; y < end; y += 1) {
             const k = (y * canvas.width + x) * 4;
-            if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) return true;
+            if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) hit++;
+          }
+          // 문단 높이를 거의 다 덮는 열은 글자가 아니라 세로줄(단 가름줄·표 테두리)이나 그림 가장자리다
+          return hit > 0 && hit < (lines > 1 ? 0.75 : 0.95) * (end - top);
+        };
+        // 위아래로 넉넉히 덮는 자리(overlayHTML의 padY) 안에 가로줄(제목 위아래 괘선·표 줄)이 있으면 그 앞까지만 칠한다(1.39.1)
+        const pad = Math.max(1.5, 0.3 * size) * scale, edge = 1.5 * scale, need = Math.min(40 * scale, 0.6 * (box[2] - box[0]));
+        const long = (y) => {
+          if (y < 0 || y >= canvas.height) return false;
+          for (let x = Math.max(0, Math.round(box[0])), run = 0; x < Math.min(canvas.width, box[2]); x++) {
+            const k = (y * canvas.width + x) * 4;
+            run = Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150 ? run + 1 : 0;
+            if (run >= need) return true;
           }
           return false;
         };
-        const lineH = Math.max(6, Math.min(box[3] - box[1], 14 * scale * 1.4));
-        const grow = (from, dir) => {
+        // 2.5pt보다 두꺼운 것은 줄이 아니라 로고·그림의 테두리다: 거기서 멈추면 글자 윗부분이 실처럼 남았다
+        const rule = (y) => { if (!long(y)) return false; let n = 1; for (let k = 1; n <= 2.5 * scale && long(y - k); k++) n++; for (let k = 1; n <= 2.5 * scale && long(y + k); k++) n++; return n <= 2.5 * scale; };
+        const clear = (from, dir) => { for (let d = 0; d <= pad + 1; d++) if (rule(Math.round(from) + dir * d)) return Math.max(0, d - 1) / scale; return null; };
+        s.up = clear(box[1] + edge, -1); s.down = clear(box[3] - edge, 1);
+        // 글자 인식 상자가 위 가로줄까지 잡으면(Tesseract) 번역 글이 그 줄에 걸쳤다 → 줄 아래에서 글자가 시작하는 높이를 첫 줄 자리로 쓰고, 줄은 덮지 않는다
+        const first = Math.round(box[1] + edge);
+        let under = -1;
+        if (box[2] - box[0] >= 40 * scale) for (let y = first - 1; y <= first + 0.5 * size * scale; y++) if (rule(y)) under = y;
+        if (under >= 0) {
+          const dark = (y) => { for (let x = Math.max(0, Math.round(box[0])); x < Math.min(canvas.width, box[2]); x++) { const k = (y * canvas.width + x) * 4; if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) return true; } return false; };
+          let y = under + 1;
+          while (y < end && !dark(y)) y++;
+          if (y < end) s.top = vp.convertToPdfPoint(0, y)[1];
+          s.up = Math.min(s.up ?? 0, (first - under - 1) / scale);
+        }
+        // 바로 앞 문단과의 사이에 가로줄이 있으면 이어 흘리지 않는다: 앞 문단의 번역 글이 짧으면 이 문단이 줄 위로 올라왔다
+        const before = f.rects.find((r) => r.id === id - 1);
+        if (before && before.rect[1] > rect[3] - 0.3 * size && before.rect[1] - rect[3] < 4 * size) {
+          for (let y = Math.round(vp.convertToViewportPoint(0, before.rect[1])[1]); y <= Math.max(first, under); y++) if (rule(y)) { s.cut = true; break; }
+        }
+        const stop = Math.max(5, 0.6 * size * scale), far = 0.4 * (box[2] - box[0]);
+        const wall = (x) => vp.convertToViewportPoint(x, 0)[0];
+        // 속이 찬 덩어리(그래프 범례의 색 네모·아이콘)는 글자가 아니다: 글자 크기의 절반 넘게 이어진 세로 획이 0.4배 넓이로 붙어 있으면 그 앞에서 멈춘다
+        const tall = 0.5 * size * scale, wide = Math.ceil(0.4 * size * scale);
+        const full = (x) => {
+          if (x < 0 || x >= canvas.width) return false;
+          for (let y = top, run = 0; y < end; y++) {
+            const k = (y * canvas.width + x) * 4;
+            run = Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150 ? run + 1 : 0;
+            if (run >= tall) return true;
+          }
+          return false;
+        };
+        const block = (x, dir) => { for (let d = 0; d < wide; d++) if (!full(x + dir * d)) return false; return true; };
+        const grow = (from, dir, bound) => {
           let x = Math.round(from), last = x, gap = 0;
-          const limit = 0.4 * (box[2] - box[0]);
-          while (Math.abs(x - from) < limit && gap < lineH) { x += dir; if (ink(x)) { last = x; gap = 0; } else gap++; }
+          while (Math.abs(x - from) < far && gap < stop) { x += dir; if (dir * (x - bound) > 0 || block(x, dir)) break; if (ink(x)) { last = x; gap = 0; } else gap++; }
           return last;
         };
-        const nx0 = grow(box[0], -1), nx1 = grow(box[2], 1);
+        const nx0 = grow(box[0], -1, cover ? wall(cover[0]) : 0), nx1 = grow(box[2], 1, cover ? wall(cover[1]) : canvas.width);
         if (nx0 < box[0] - 1 || nx1 > box[2] + 1) {
           const [px0, py0] = vp.convertToPdfPoint(nx0 - 1, box[3]);
           const [px1, py1] = vp.convertToPdfPoint(nx1 + 1, box[1]);

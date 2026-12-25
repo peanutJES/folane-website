@@ -109,10 +109,21 @@ async function windowsPage(pdf, index, engine) {
   return { page: index, lines };
 }
 
-async function tesseractPages(pdf, pages, step, before = () => {}, langs = ["kor", "eng"]) {
+/**
+ * 글자 인식기(Tesseract)를 준비한다. 언어 자료를 읽지 못하면 createWorker는 실패도 성공도 알리지 않고 끝없이 기다린다(tesseract.js 7).
+ * 안드로이드에서 자료 이름이 달라 읽지 못했을 때 글자 인식과 문서 번역이 그 자리에 멈춰 있었다(1.35~1.39.0) → 오류를 받으면 바로 실패로 알린다
+ */
+async function tesseractWorker(langs) {
   // ESM 판은 기본 내보내기 하나에 모든 함수가 들어 있다
   const { createWorker } = (await import("../node_modules/tesseract.js/dist/tesseract.esm.min.js")).default;
-  const worker = await createWorker(langs, 1, { ...TESS, gzip: true, cacheMethod: "none" });
+  return new Promise((resolve, reject) => {
+    const errorHandler = (e) => reject(new Error(`글자 인식 자료를 읽지 못했습니다(${String(e?.message ?? e).slice(0, 120)})`));
+    createWorker(langs, 1, { ...TESS, gzip: true, cacheMethod: "none", errorHandler }).then(resolve, errorHandler);
+  });
+}
+
+async function tesseractPages(pdf, pages, step, before = () => {}, langs = ["kor", "eng"]) {
+  const worker = await tesseractWorker(langs);
   try {
     for (const index of pages) {
       before(index);
@@ -222,8 +233,7 @@ async function readArea(pdf, part) {
       window.yeobaek.ocrEngine.end(engine.id);
     }
   }
-  const { createWorker } = (await import("../node_modules/tesseract.js/dist/tesseract.esm.min.js")).default;
-  const worker = await createWorker(["kor", "eng"], 1, { ...TESS, gzip: true, cacheMethod: "none" });
+  const worker = await tesseractWorker(["kor", "eng"]);
   try {
     const { data } = await worker.recognize(canvas, {}, { blocks: true });
     const words = (data.blocks ?? []).flatMap((b) => b.paragraphs ?? []).flatMap((p) => p.lines ?? []).flatMap((l) => l.words ?? [])

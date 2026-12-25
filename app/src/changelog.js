@@ -2,6 +2,18 @@
 // 문장은 쓰는 사람이 할 수 있게 된 일로 적는다(코드 이름 말고).
 window.FOLANE_CHANGES = [
   {
+    version: "1.39.1",
+    date: "2026-12-26",
+    items: [
+      { icon: "book", title: "번역본에서 글이 가려지지 않습니다", text: "두 단 논문을 번역하면 줄 끝이나 문단 일부가 흰 칸에 덮여 보이지 않던 문제를 고쳤습니다. 이미 만든 번역본은 바뀌지 않습니다. 글이 가려져 있으면 원문을 다시 번역하십시오.", platform: ["win", "android"], noWeb: true },
+      { icon: "line", title: "글자 인식과 문서 번역이 끝까지 됩니다", text: "글자 인식이 끝나지 않고, 문서 번역이 ‘글자 정보 확인’에서 멈춰 있던 문제를 고쳤습니다. 스캔한 문서도 글자를 인식해 번역합니다.", platform: ["android"], androidOnly: true },
+      { icon: "picture", title: "번역해도 로고와 쪽 번호가 남습니다", text: "일부 학술지 논문을 번역하면 저작권 표시 로고가 지워지거나 번역 글이 로고 위에 겹치던 문제를 고쳤습니다. 머리말 옆의 쪽 번호가 사라지던 문제도 고쳤습니다.", platform: ["win", "mac", "android"], noWeb: true },
+      { icon: "list", title: "번역하지 않는 줄과 겹치지 않습니다", text: "번역 글이 짧으면 다음 문단이 위로 올라와 DOI 줄이나 가로줄에 겹치거나, 쪽 맨 아래 학술지 이름이 본문 바로 밑에 붙던 문제를 고쳤습니다.", platform: ["win", "mac", "android"], noWeb: true },
+      { icon: "pen", title: "빠졌던 제목도 번역합니다", text: "‘1 INTRODUCTION’처럼 대문자로만 쓴 절 제목과, 스캔한 논문에서 큰 제목의 둘째 줄이 영어로 남던 문제를 고쳤습니다. 스캔한 논문의 가로줄과 그래프 범례의 색 네모가 남고, 번역한 글자가 회색으로 흐려지지 않습니다.", platform: ["win", "mac", "android"], noWeb: true },
+      { icon: "link", title: "더 많은 번역본에서 ‘원문 보기’가 됩니다", text: "학술지에서 받은 PDF에 다른 파일이 첨부돼 있으면 번역본에서 ‘원문 보기’가 되지 않던 문제를 고쳤습니다. 다시 번역한 문서부터 됩니다.", platform: ["win", "mac", "android"], noWeb: true },
+    ],
+  },
+  {
     version: "1.39.0",
     date: "2026-12-25",
     items: [

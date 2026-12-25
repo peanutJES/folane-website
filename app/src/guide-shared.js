@@ -7,7 +7,9 @@
   if (platform === "win") document.documentElement.classList.add("platform-win32");
   // androidOnly(1.38.11): 안드로이드 앱에만 있는 기능(기기 안 AI)은 아이폰·아이패드·웹판에서 빼고 보여 준다
   const hasNano = typeof window.FolaneNative?.nanoState === "function";
-  const forMe = (item) => (!item.androidOnly || hasNano) && (!item.platform || [].concat(item.platform).includes(platform));
+  // noWeb(1.39.1): 웹판에 없는 기능(문서 번역)의 고침은 웹판에서 뺀다
+  const onWeb = document.documentElement.classList.contains("platform-web");
+  const forMe = (item) => (!item.androidOnly || hasNano) && !(item.noWeb && onWeb) && (!item.platform || [].concat(item.platform).includes(platform));
   const latest = () => (window.FOLANE_CHANGES || []).find((release) => release.items?.some(forMe));
   const pasteLabel = platform === "mac" ? "폴더 링크 붙여넣기…" : "폴더 링크로 추가";
   const remoteSteps = [
