@@ -5,10 +5,6 @@ import { el, iconEl, iconButton } from "./lib/util.js";
 import { runOCR } from "./ocr.js";
 import * as ocrState from "./ocr.js";
 
-/**
- * 쪽에 다른 프로그램이 깐 보이지 않는 글자 층(3 Tr)이 있는지. Folane 글자 인식 층(낱말마다 잘라 넣은 한글 글꼴:
- * ‘ABCDEF+MalgunGothic’·‘…+NanumGothic’, 맥은 AppleSDGothicNeo)은 빼고 본다
- */
 /** a의 영어 낱말(세 글자 이상) 가운데 b에도 있는 비율 */
 function wordAgreement(a, b) {
   const words = (t) => String(t).toLowerCase().match(/[a-z]{3,}/g) || [];
@@ -19,23 +15,128 @@ function wordAgreement(a, b) {
   return n >= 15 ? hit / n : 0;
 }
 
-async function foreignOCRLayer(pdf, index) {
+/**
+ * 쪽에 깔린 보이지 않는 글자 층이 누구 것인지 { kind, words, rest }
+ * kind: "folane"(윈도우·안드로이드 글자 인식) · "folane-mac"(맥 글자 인식) · "apple"(macOS가 화면에 띄운 스캔 쪽을 저장할 때 넣는 투명도 0 글자) · "foreign"(다른 프로그램) · null(없음).
+ * words: 맥이 저장한 층의 글을 글자 인식 줄([{ text, box }])로 읽은 것. rest: Folane 층과 겹쳐 있는 macOS 글자 층의 줄(없으면 null)
+ * Folane 층은 3 Tr로 쓴 한글 글꼴 하나뿐이다. pdf-lib는 글꼴 이름 뒤에 번호를 붙인다(‘MalgunGothic-9742’·‘NanumGothic-9742’).
+ * 1.39.1까지는 앞에 ‘ABCDEF+’가 붙는다고 보고 찾아서 Folane이 읽은 스캔을 늘 다른 프로그램의 층으로 알았다
+ */
+async function ocrLayer(pdf, index) {
+  const none = { kind: null };
   try {
     const page = await pdf.getPage(index + 1);
     const ops = await page.getOperatorList();
-    const OPS = pdfjsLib.OPS;
-    let invisible = false;
-    const fonts = new Set();
+    const OPS = pdfjsLib.OPS, I = [1, 0, 0, 1, 0, 0];
+    const mul = (m, n) => [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
+    let g = { ctm: I, mode: 0, alpha: 1, font: null, size: 1, tc: 0, tw: 0, th: 1, lead: 0, rise: 0 }, tm = I, tlm = I, marked = false, shown = 0;
+    const saved = [], fonts = new Set(), mode3 = [], alpha0 = [];
+    const set = (m) => { tm = tlm = m; };
+    const move = (x, y) => set(mul([1, 0, 0, 1, x, y], tlm));
+    // 글자 조각 하나. 맥이 저장한 층은 글자 너비의 합(width)이 낱말 상자와 맞고, 글자 사이 값(Tc·TJ)까지 더한 끝(next)은 상자를 벗어난다.
+    // 한 낱말이 조각 여럿으로 적힌 때는 다음 조각이 next에서 시작한다
+    const show = (glyphs) => {
+      const M = mul([g.size * g.th, 0, 0, g.size, 0, g.rise], mul(tm, g.ctm)), sum = (f) => glyphs.reduce((n, q) => n + f(q), 0);
+      const solid = sum((q) => (q?.width || 0) / 1000), step = sum((q) => (typeof q === "number" ? -q / 1000 : (q?.width || 0) / 1000 + (g.tc + (q?.isSpace ? g.tw : 0)) / (g.size || 1)));
+      const to = g.mode === 3 ? mode3 : g.alpha < 0.05 ? alpha0 : null;
+      if (!to) shown++;
+      else if (Math.abs(M[1]) < 0.02 * Math.abs(M[0])) to.push({ text: glyphs.map((q) => q?.unicode ?? "").join("").replace(/\0/g, ""), font: g.font,
+        x: M[4], y: M[5], width: solid * M[0], next: M[4] + step * M[0], size: Math.hypot(M[2], M[3]), wide: Math.hypot(M[0], M[1]) });
+      tm = mul([1, 0, 0, 1, step * g.size * g.th, 0], tm);
+    };
     for (let k = 0; k < ops.fnArray.length; k++) {
-      const fn = ops.fnArray[k];
-      if (fn === OPS.setTextRenderingMode && ops.argsArray[k]?.[0] === 3) invisible = true;
-      else if (fn === OPS.setFont) fonts.add(ops.argsArray[k]?.[0]);
+      const a = ops.argsArray[k];
+      switch (ops.fnArray[k]) {
+        case OPS.save: saved.push({ ...g }); break;
+        case OPS.paintFormXObjectBegin: saved.push({ ...g }); if (a?.[0]) g.ctm = mul(a[0], g.ctm); break;
+        case OPS.restore: case OPS.paintFormXObjectEnd: g = saved.pop() ?? g; break;
+        case OPS.transform: g.ctm = mul(a, g.ctm); break;
+        case OPS.setGState: for (const [key, v] of a?.[0] ?? []) if (key === "ca") g.alpha = v; break;
+        case OPS.setTextRenderingMode: g.mode = a?.[0]; if (g.mode === 3) marked = true; break;
+        case OPS.setFont: fonts.add(g.font = a?.[0]); g.size = a?.[1] ?? 1; break;
+        case OPS.setCharSpacing: g.tc = a[0]; break;
+        case OPS.setWordSpacing: g.tw = a[0]; break;
+        case OPS.setHScale: g.th = a[0] / 100; break;
+        case OPS.setLeading: g.lead = a[0]; break;
+        case OPS.setTextRise: g.rise = a[0]; break;
+        case OPS.beginText: set(I); break;
+        case OPS.setTextMatrix: set([...(a[0]?.length ? a[0] : a)]); break;
+        case OPS.moveText: move(a[0], a[1]); break;
+        case OPS.setLeadingMoveText: g.lead = -a[1]; move(a[0], a[1]); break;
+        case OPS.nextLine: move(0, -g.lead); break;
+        case OPS.showText: show(a[0]); break;
+      }
     }
-    if (!invisible) return false;
-    const names = [...fonts].map((id) => { try { return page.commonObjs.get(id)?.name ?? ""; } catch { return ""; } });
-    const ours = (n) => /^[A-Z]{6}\+(MalgunGothic|NanumGothic|AppleSDGothicNeo)/.test(n) || /^AppleSDGothicNeo/.test(n);
-    return !names.length || !names.every(ours);
-  } catch { return false; }
+    const name = (id) => { try { return page.commonObjs.get(id)?.name ?? ""; } catch { return ""; } };
+    const every = (ids, re) => { const list = [...new Set(ids)]; return list.length > 0 && list.every((id) => re.test(name(id))); };
+    // 스캔에서 읽은 글자는 낱말 너비에 맞춰 늘이거나 줄여 쓴다. 제 너비대로 쓴 투명 글자(글자를 그림으로 그린 문서)는 자리가 정확해 보통 글처럼 읽는다
+    const letters = (runs) => runs.reduce((n, r) => n + r.text.trim().length, 0);
+    const apple = letters(alpha0) > 0 && letters(alpha0.filter((r) => Math.abs(r.wide / (r.size || 1) - 1) > 0.03)) >= 0.3 * letters(alpha0);
+    if (!marked) return apple && shown <= 0.05 * alpha0.length ? { kind: "apple", words: macWords(alpha0, false) } : none;
+    if (!shown && every(mode3.map((r) => r.font), /^([A-Z]{6}\+)?AppleSDGothicNeo/)) return { kind: "folane-mac", words: macWords(mode3, true), rest: apple ? macWords(alpha0, false) : null };
+    if (!shown && every(mode3.map((r) => r.font), /^(MalgunGothic|NanumGothic|AppleGothic)-\d+$/)) return { kind: "folane" };
+    return every(fonts, /^[A-Z]{6}\+(MalgunGothic|NanumGothic|AppleSDGothicNeo)|^AppleSDGothicNeo/) ? none : { kind: "foreign" };
+  } catch { return none; }
+}
+
+/**
+ * 맥이 저장한 글자 층의 조각들을 글자 인식 줄([{ text, box }])로 묶는다. PDF.js의 글 조각은 글자 사이 값 때문에 ‘J u r g e n’, ‘현 재진 행 중’처럼 띄어져 나온다.
+ * strict: 빈칸은 모두 낱말 사이다(Folane 층). macOS가 넣은 층은 글자마다 빈칸을 붙여 쓰므로 실제로 벌어진 자리만 낱말 사이로 본다
+ */
+function macWords(runs, strict) {
+  const hangul = (c) => /\p{Script=Hangul}/u.test(c), lines = [];
+  let line = null, cur = null, space = false;
+  for (const r of runs) {
+    let at = 0;
+    // 조각 안의 빈칸에서도 나눈다. 자리는 글자 수로 나눠 짐작한다
+    for (const part of r.text.split(/(\s+)/)) {
+      if (!part) continue;
+      const x = r.x + r.width * at / r.text.length, w = r.width * part.length / r.text.length;
+      at += part.length;
+      if (!part.trim()) { space = true; continue; }
+      const level = cur && Math.abs(r.y - cur.y) < 0.35 * r.size, gap = level ? x - cur.x1 : 0;
+      // Folane 층은 줄 안의 낱말 사이마다 빈칸이 있다 → 빈칸 없이 이어진 조각은 다음 줄이다(단 사이가 좁은 논문에서 옆 단의 줄이 이어졌다)
+      const near = level && gap > -0.5 * r.size && (strict ? space && gap < 2.5 * r.size : gap < 0.9 * r.size);
+      // 한글과 로마자가 붙은 낱말(‘공론장Öffentlichkeit에’)은 글자 종류마다 조각이 갈린다
+      const mixed = cur && hangul(cur.text[cur.text.length - 1]) !== hangul(part[0]);
+      if (level && !space && mixed && Math.abs(x - cur.next) < 0.35 * r.size) { cur.text += part; cur.x1 += w; }
+      else if (near && !strict && gap < (space ? 0.06 : 0.25) * r.size) { cur.text += part; cur.x1 = Math.max(cur.x1, x + w); }
+      else {
+        if (!near) lines.push(line = []);
+        line.push(cur = { text: part, x, x1: x + w, y: r.y, size: r.size });
+      }
+      cur.next = at >= r.text.length ? r.next : x + w;
+      cur.size = Math.max(cur.size, r.size);
+      space = false;
+    }
+  }
+  // 층은 낱말 상자 높이의 0.9배 크기로, 상자 바닥에서 0.16배 올려 쓴다
+  return lines.map((ws) => ws.map((w) => { const h = w.size / 0.9, y = w.y - 0.16 * h; return { text: w.text, box: [w.x, y, w.x1, y + h] }; }));
+}
+
+/** lines 가운데 seen의 어느 줄과도 겹치지 않는 줄(글자 least자부터) */
+const unread = (lines, seen, least) => lines.filter((l) => letterCount(l.text) >= least && seen.every((f) =>
+  Math.max(0, Math.min(f.x1, l.x1) - Math.max(f.x0, l.x0)) * Math.max(0, Math.min(f.y1, l.y1) - Math.max(f.y0, l.y0)) < 0.2 * (l.x1 - l.x0) * (l.y1 - l.y0)));
+
+/**
+ * Folane이 깐 글자 층(marks.js addTextLayer)을 글자 인식 줄([{ text, box }])로 되돌린다.
+ * 보통 글처럼 읽으면(linesFromItems) 두 단 사이가 글자 크기의 2.5배보다 좁을 때 옆 단과 한 줄로 이어져, 번역 글이 쪽을 가로질러 겹쳤다(1.39.1)
+ */
+function layerWords(items) {
+  const lines = [];
+  let cur = null;
+  for (const it of items) {
+    if (!("str" in it)) continue;
+    const text = it.str.replace(/\0/g, "").trim();
+    if (text && it.width > 0) {
+      // 층은 낱말 상자 높이의 0.9배 크기로, 상자 바닥에서 0.16배 올려 쓴다
+      const h = Math.hypot(it.transform[2], it.transform[3]) / 0.9, x = it.transform[4], y = it.transform[5] - 0.16 * h;
+      if (!cur) lines.push(cur = []);
+      cur.push({ text, box: [x, y, x + it.width, y + h] });
+    }
+    if (it.hasEOL) cur = null;
+  }
+  return lines;
 }
 
 /** 번역 진행 창의 단계 */
@@ -87,6 +188,41 @@ export function linesFromItems(items, { gap = 2.5, sup = false } = {}) {
   return lines.map((l) => ({ text: l.text, x0: l.x0, x1: l.x1, y0: l.base - 0.22 * l.size, y1: l.base + 0.78 * l.size, size: l.size, font: l.font, spans: l.spans }));
 }
 
+/**
+ * 옆 단과 한 줄로 읽힌 줄을 단 사이에서 나눈다(1.39.2). Tesseract는 두 단을 한 줄로 읽곤 하는데, 단 사이가 글자 높이의 2.2배보다 좁거나
+ * 그 사이에 잡티(‘|’·‘.’)를 글자로 읽으면 낱말 사이 너비만으로는 나눌 수 없어 두 단의 글이 섞여 번역되거나 옆 단을 덮었다.
+ * 오른쪽 단의 왼쪽 끝 = 다섯 줄 넘게 같은 x에서 줄이 시작하거나, 앞이 넉넉히 빈 낱말이 시작하는 자리. rows: 줄마다 왼쪽부터 늘어놓은 낱말 [{ text, box }]
+ */
+function splitAtGutters(rows) {
+  const mid = (v) => { const a = [...v].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+  const wide = rows.filter((ws) => ws.length >= 3);
+  if (wide.length < 8) return rows;
+  const h = mid(wide.map((ws) => mid(ws.map((w) => w.box[3] - w.box[1])))) || 8;
+  // 큰 제목은 낱말 사이도 넓다 → 그 줄의 글자 높이로 잰다
+  const need = (ws) => 1.1 * Math.max(h, mid(ws.map((w) => w.box[3] - w.box[1])));
+  const starts = wide.flatMap((ws) => { const g = need(ws); return ws.filter((w, k) => k === 0 || w.box[0] - ws[k - 1].box[2] >= g).map((w) => w.box[0]); }).sort((a, b) => a - b), edges = [];
+  for (let i = 0; i < starts.length;) {
+    let j = i;
+    while (j + 1 < starts.length && starts[j + 1] - starts[i] <= 0.9 * h) j++;
+    if (j - i >= 4) edges.push(mid(starts.slice(i, j + 1)));
+    i = j + 1;
+  }
+  const short = (w) => w.text.replace(/[^\p{L}\p{N}]/gu, "").length <= 2;
+  let out = rows;
+  for (const e of edges) {
+    out = out.flatMap((ws) => {
+      if (ws[0].box[0] > e - 4 * h || ws[ws.length - 1].box[2] < e + 2 * h) return [ws];
+      const k = ws.findIndex((w) => w.box[0] >= e - 0.7 * h);
+      if (k < 1 || ws[k].box[0] > e + 0.9 * h) return [ws];
+      // 단 사이에 낀 잡티는 글이 아니다
+      let n = k;
+      while (n > 1 && short(ws[n - 1]) && ws[n - 1].box[0] > e - 3 * h && ws[n - 1].box[0] - ws[n - 2].box[2] > 0.5 * h) n--;
+      return ws[k].box[0] - ws[n - 1].box[2] >= need(ws) ? [ws.slice(0, n), ws.slice(k)] : [ws];
+    });
+  }
+  return out;
+}
+
 /** 글자 인식 줄([{ text, box }]) → 번역용 글줄. 크기는 낱말 상자 높이로 짐작한다 */
 function linesFromOCR(ocrLines) {
   // 낱말 사이가 크게 벌어진 곳(단 사이·그림 이름표)에서 줄을 나눈다(1.21.22: Tesseract가 두 단을 한 줄로 읽어 번역이 쪽을 가로질렀다)
@@ -102,14 +238,27 @@ function linesFromOCR(ocrLines) {
     }
     if (cur.length) split.push(cur);
   }
-  ocrLines = split;
-  return ocrLines.map((words) => {
+  // 가로줄을 글자로 읽은 줄(‘S————————————’)은 글이 아니다: 그 자리까지 칠하고 번역 글을 얹어 줄과 옆 글(DOI)이 지워졌다(1.39.2)
+  const ruled = (ws) => ws.reduce((n, w) => n + (/[—–―_=~-]{4,}/.test(w.text) ? w.box[2] - w.box[0] : 0), 0) >= 0.35 * (ws[ws.length - 1].box[2] - ws[0].box[0]);
+  // 그림·로고를 글자로 잘못 읽은 줄(확신 40 아래: ‘Heaps a Eze ===_ S22’)은 원문 그림을 그대로 둔다. 윈도우 내장 인식기는 확신을 주지 않는다
+  const sure = (ws) => ws.some((w) => w.conf == null) || ws.reduce((n, w) => n + w.conf * w.text.length, 0) >= 40 * ws.reduce((n, w) => n + w.text.length, 0);
+  const cut = splitAtGutters(split.filter((ws) => !ruled(ws)));
+  // 버린 줄의 자리도 알려 준다(dropped): 원래 글자 층에 같은 줄이 있어도 다시 보태지 않게
+  const dropped = [...split.filter(ruled), ...cut.filter((ws) => !sure(ws))].map((ws) => ({ x0: Math.min(...ws.map((w) => w.box[0])), y0: Math.min(...ws.map((w) => w.box[1])), x1: Math.max(...ws.map((w) => w.box[2])), y1: Math.max(...ws.map((w) => w.box[3])) }));
+  const lines = cut.filter(sure).map((words) => {
     const box = words.reduce((r, w) => [Math.min(r[0], w.box[0]), Math.min(r[1], w.box[1]), Math.max(r[2], w.box[2]), Math.max(r[3], w.box[3])], [Infinity, Infinity, -Infinity, -Infinity]);
     const heights = words.map((w) => w.box[3] - w.box[1]).sort((a, b) => a - b);
     const h = heights[Math.floor(heights.length / 2)] || box[3] - box[1];
+    // 윗줄까지 물고 온 낱말 하나 때문에 줄이 두 배로 높아지면 이웃 줄과 겹쳐 문단이 줄마다 끊겼다(1.39.2) → 세 글자 넘는 낱말의 보통 높이로 줄 높이를 잰다
+    const real = words.filter((w) => w.text.replace(/[^\p{L}\p{N}]/gu, "").length >= 3), tall = (w) => w.box[3] - w.box[1];
+    if (real.length >= 4) {
+      const usual = [...real].sort((a, b) => tall(a) - tall(b)), hr = tall(usual[Math.floor(usual.length / 2)]), fit = real.filter((w) => tall(w) <= 1.6 * hr);
+      if (fit.length < real.length && !(words[0].text.length <= 2 && tall(words[0]) > 1.6 * hr)) { box[1] = Math.min(...fit.map((w) => w.box[1])); box[3] = Math.max(...fit.map((w) => w.box[3])); }
+    }
     // 낱말 자리(spans): 단 끝을 넘어 붙은 그림 이름표를 떼어 낼 때 쓴다(translate-core splitAtColumns, 1.21.22)
     return { text: words.map((w) => w.text).join(" "), x0: box[0], y0: box[1], x1: box[2], y1: box[3], size: h * 1.15, spans: words.map((w) => ({ text: w.text, x0: w.box[0], x1: w.box[2] })) };
   }).filter((l) => l.text.trim());
+  return Object.assign(lines, { dropped });
 }
 
 const letterCount = (text) => (String(text || "").match(/\p{L}/gu) || []).length;
@@ -435,14 +584,33 @@ export class DocTranslator {
       }
       // 다른 프로그램이 스캔 위에 깐 보이지 않는 글자 층(학술 DB의 옛 스캔 논문 등, 1.21.21): 글자가 틀리고 낱말이 조각나 번역이 흩어졌다
       // (사용자 “스캔해서 ocr이 잘 안 된 문서도 잘 되게”). Folane 글자 인식으로 다시 읽어 스캔 쪽처럼 칠해 옮긴다. Folane이 깐 층은 그대로 쓴다
-      const foreign = [];
-      for (const p of pages) if (!p.ocr && p.lines.length && await foreignOCRLayer(r.pdf, p.index)) foreign.push(p);
+      const foreign = [], own = [];
+      for (const p of pages) {
+        if (p.ocr || !p.lines.length) continue;
+        const { kind, words, rest } = await ocrLayer(r.pdf, p.index);
+        if (kind === "foreign") foreign.push(p);
+        if (!kind || kind === "foreign") continue;
+        const lines = linesFromOCR(words ?? layerWords((await (await r.pdf.getPage(p.index + 1)).getTextContent()).items));
+        if (!lines.length) continue;
+        // 두 층이 겹친 쪽: Folane 층에 없는 줄은 macOS 층에서 가져온다
+        p.lines = [...lines, ...unread(rest ? linesFromOCR(rest) : [], lines, 4)].sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+        p.ocr = true;
+        if (kind === "folane") own.push(p);
+      }
+      const english = (ps) => {
+        const text = ps.flatMap((p) => p.lines.map((l) => l.text)).join(" "), all = letterCount(text);
+        return all > 0 && (text.match(/[A-Za-z]/g) || []).length / all > 0.8;
+      };
+      // Folane 글자 인식은 한국어 인식기로 읽어 영어 문서에서 이름·제목을 놓친다 → 영어 문서만 영어 인식기로 한 번 더 읽는다(맥 층은 이미 정확하다)
+      const mine = new Set(english(own) ? own : []);
+      if (mine.size) foreign.push(...mine);
       if (foreign.length && !this.job.cancelled) {
         // 기존 글자 층이 거의 라틴 글자면 영어 인식기로(윈도우 내장 인식기)
-        const layer = foreign.flatMap((p) => p.lines.map((l) => l.text)).join(" ");
-        const latin = (layer.match(/[A-Za-z]/g) || []).length, all = letterCount(layer);
-        const lang = all > 0 && latin / all > 0.8 ? "en" : "ko";
-        const got = await runOCR(r.pdf, foreign.map((p) => p.index), (d, t, info) => this.progressBanner(`스캔 위 글자 층이 부정확해 글자 인식으로 다시 읽는 중 ${d}/${t}쪽${info?.reading != null ? ` · ${info.reading + 1}쪽` : ""}`, d, t, "check"), stop, lang);
+        const lang = english(foreign) ? "en" : "ko";
+        const why = mine.size === foreign.length ? "영어 문서라 영어 글자 인식으로 다시 읽는 중" : "스캔 위 글자 층이 부정확해 글자 인식으로 다시 읽는 중";
+        // 이미 글자가 있는 쪽을 더 정확히 읽으려는 것이라, 인식기가 실패하면 있던 글자로 번역한다(1.39.2)
+        let got = [];
+        try { got = await runOCR(r.pdf, foreign.map((p) => p.index), (d, t, info) => this.progressBanner(`${why} ${d}/${t}쪽${info?.reading != null ? ` · ${info.reading + 1}쪽` : ""}`, d, t, "check"), stop, lang); } catch (e) { if (e?.code === "cancelled" || this.job.cancelled) throw e; }
         for (const o of got) {
           const p = foreign.find((x) => x.index === o.page);
           if (p && letterCount(o.lines.map((ws) => ws.map((w) => w.text).join(" ")).join(" ")) >= 20) {
@@ -450,10 +618,11 @@ export class DocTranslator {
             // 글자 인식이 원래 층과 거의 같은 글을 읽었으면 층이 정확한 것이다(ABBYY로 만든 전자책 스캔 등) → 층을 그대로 쓴다(1.26.4).
             // 그러지 않으면 정확한 층의 자리·크기를 버리고 들쭉날쭉한 인식 줄로 옮겨 목차 글씨가 작아지거나 어긋났다
             const layerText = p.lines.map((l) => l.text).join(" "), ocrText = fresh.map((l) => l.text).join(" ");
-            if (wordAgreement(layerText, ocrText) >= 0.85 && wordAgreement(ocrText, layerText) >= 0.85) continue;
+            if (!mine.has(p) && wordAgreement(layerText, ocrText) >= 0.85 && wordAgreement(ocrText, layerText) >= 0.85) continue;
             // 글자 인식이 통째로 놓친 줄(‘Seizo Morita***’)은 원래 글자 층의 줄을 그대로 보탠다(1.21.22) — 안 그러면 그 자리만 영어로 남았다
-            const hit = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
-            const missed = p.lines.filter((l) => letterCount(l.text) >= 2 && fresh.every((f) => hit(f, l) < 0.2 * (l.x1 - l.x0) * (l.y1 - l.y0)));
+            // Folane 층에서는 글다운 줄만 보탠다(로고를 한글로 읽은 ‘으레’ 같은 조각은 빼고)
+            const seen = mine.has(p) ? [...fresh, ...fresh.dropped] : fresh;
+            const missed = unread(p.lines, seen, mine.has(p) ? 12 : 2);
             p.lines = [...fresh, ...missed.map((l) => ({ ...l, sup: undefined }))].sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
             p.ocr = true;
           }
@@ -570,22 +739,35 @@ export class DocTranslator {
         // 2.5pt보다 두꺼운 것은 줄이 아니라 로고·그림의 테두리다: 거기서 멈추면 글자 윗부분이 실처럼 남았다
         const rule = (y) => { if (!long(y)) return false; let n = 1; for (let k = 1; n <= 2.5 * scale && long(y - k); k++) n++; for (let k = 1; n <= 2.5 * scale && long(y + k); k++) n++; return n <= 2.5 * scale; };
         const clear = (from, dir) => { for (let d = 0; d <= pad + 1; d++) if (rule(Math.round(from) + dir * d)) return Math.max(0, d - 1) / scale; return null; };
-        s.up = clear(box[1] + edge, -1); s.down = clear(box[3] - edge, 1);
+        // 스캔 잡티 한두 점은 세지 않는다
+        const filled = (y) => { let n = 0; for (let x = Math.max(0, Math.round(box[0])); x < Math.min(canvas.width, box[2]) && n < 4; x++) { const k = (y * canvas.width + x) * 4; if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) n++; } return n >= 4; };
+        // 넉넉히 덮는 자리에 이웃 줄의 글자가 시작하면 그 앞 빈 줄까지만 칠한다(1.39.2): 번역하지 않고 남는 아랫줄(‘October-December 2019’)의 윗부분이 잘렸다
+        const quiet = (from, dir) => { let blank = -1; for (let d = 0; d <= pad + 1; d++) { const y = Math.round(from) + dir * d; if (y < 0 || y >= canvas.height) break; if (!filled(y)) blank = d; else if (blank >= 0) return blank / scale; } return null; };
+        const near = (from, dir) => { const v = [clear(from, dir), quiet(from, dir)].filter((n) => n != null); return v.length ? Math.min(...v) : null; };
+        s.up = near(box[1] + edge, -1); s.down = near(box[3] - edge, 1);
+        // 상자가 넉넉해 아랫줄 글자 윗부분까지 들어온 때(맥이 읽은 글자 층의 이메일 줄)는 상자 안의 빈 줄까지만 칠한다. 제 글자는 아래로 삐친 획까지 빈 줄 없이 이어진다
+        const foot = Math.round(box[3] - edge);
+        if (filled(foot)) for (let d = 1; d <= 0.35 * size * scale; d++) if (!filled(foot - d)) { s.down = -d / scale; break; }
         // 글자 인식 상자가 위 가로줄까지 잡으면(Tesseract) 번역 글이 그 줄에 걸쳤다 → 줄 아래에서 글자가 시작하는 높이를 첫 줄 자리로 쓰고, 줄은 덮지 않는다
         const first = Math.round(box[1] + edge);
         let under = -1;
         if (box[2] - box[0] >= 40 * scale) for (let y = first - 1; y <= first + 0.5 * size * scale; y++) if (rule(y)) under = y;
+        const dark = (y) => { for (let x = Math.max(0, Math.round(box[0])); x < Math.min(canvas.width, box[2]); x++) { const k = (y * canvas.width + x) * 4; if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) return true; } return false; };
         if (under >= 0) {
-          const dark = (y) => { for (let x = Math.max(0, Math.round(box[0])); x < Math.min(canvas.width, box[2]); x++) { const k = (y * canvas.width + x) * 4; if (Math.abs(img[k] - s.bg[0]) + Math.abs(img[k + 1] - s.bg[1]) + Math.abs(img[k + 2] - s.bg[2]) > 150) return true; } return false; };
           let y = under + 1;
           while (y < end && !dark(y)) y++;
           if (y < end) s.top = vp.convertToPdfPoint(0, y)[1];
           s.up = Math.min(s.up ?? 0, (first - under - 1) / scale);
         }
-        // 바로 앞 문단과의 사이에 가로줄이 있으면 이어 흘리지 않는다: 앞 문단의 번역 글이 짧으면 이 문단이 줄 위로 올라왔다
+        // 바로 앞 문단과의 사이에 가로줄이 있으면 이어 흘리지 않는다: 앞 문단의 번역 글이 짧으면 이 문단이 줄 위로 올라왔다.
+        // 로고·그림이나 번역하지 않은 글이 끼어 있어도 마찬가지다(1.39.2: 번역 글이 CC 표시 위로 올라와 겹쳤다)
         const before = f.rects.find((r) => r.id === id - 1);
-        if (before && before.rect[1] > rect[3] - 0.3 * size && before.rect[1] - rect[3] < 4 * size) {
-          for (let y = Math.round(vp.convertToViewportPoint(0, before.rect[1])[1]); y <= Math.max(first, under); y++) if (rule(y)) { s.cut = true; break; }
+        if (before && before.rect[1] > rect[3] - 0.3 * size && before.rect[1] - rect[3] < 8 * size) {
+          const y0 = Math.round(vp.convertToViewportPoint(0, before.rect[1])[1]), side = 0.4 * size * scale;
+          for (let y = y0; y <= Math.max(first, under); y++) if (rule(y)) { s.cut = true; break; }
+          let rows = 0;
+          for (let y = Math.ceil(y0 + side); y < first - side; y++) if (filled(y)) rows++;
+          if (rows >= 0.5 * size * scale) s.cut = true;
         }
         const stop = Math.max(5, 0.6 * size * scale), far = 0.4 * (box[2] - box[0]);
         const wall = (x) => vp.convertToViewportPoint(x, 0)[0];

@@ -124,11 +124,22 @@ async function tesseractWorker(langs) {
 
 async function tesseractPages(pdf, pages, step, before = () => {}, langs = ["kor", "eng"]) {
   const worker = await tesseractWorker(langs);
+  // tesseract.js는 쪽을 글 한 덩어리로 보고 읽어(6) 두 단 논문의 왼쪽·오른쪽 줄을 한 줄로 잇는다. 영어만 읽을 때는 단을 스스로 나누게 한다(3, 1.39.2).
+  // 논문 9편 27쪽에서 읽는 차례가 78 → 94로 나아졌다. 한국어 자료를 함께 쓰면 거꾸로 글을 놓쳐(93% → 78%) 그대로 둔다
+  const auto = langs.length === 1 && langs[0] === "eng";
+  const letters = (d) => (String(d?.text ?? "").match(/\p{L}/gu) || []).length;
   try {
     for (const index of pages) {
       before(index);
       const { canvas, vp } = await renderPage(pdf, index, 2.5);
-      const { data } = await worker.recognize(canvas, {}, { blocks: true });
+      if (auto) await worker.setParameters({ tessedit_pageseg_mode: "3" });
+      let { data } = await worker.recognize(canvas, {}, { blocks: true });
+      // 글이 거의 없다고 나온 쪽(그림이 많은 쪽·표지)은 한 덩어리로 다시 읽어 더 많이 읽은 쪽을 쓴다
+      if (auto && letters(data) < 200) {
+        await worker.setParameters({ tessedit_pageseg_mode: "6" });
+        const again = (await worker.recognize(canvas, {}, { blocks: true })).data;
+        if (letters(again) > 1.3 * letters(data)) data = again;
+      }
       const lines = [];
       for (const block of data.blocks ?? []) {
         for (const para of block.paragraphs ?? []) {
@@ -137,7 +148,8 @@ async function tesseractPages(pdf, pages, step, before = () => {}, langs = ["kor
             for (const w of line.words ?? []) {
               const text = (w.text ?? "").trim();
               if (!text) continue;
-              words.push({ text, box: toPdfBox(vp, w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1) });
+              // conf: 인식기가 매긴 확신(0~100). 그림·로고를 글자로 잘못 읽은 줄을 번역에서 빼는 데 쓴다(1.39.2)
+              words.push({ text, box: toPdfBox(vp, w.bbox.x0, w.bbox.y0, w.bbox.x1, w.bbox.y1), conf: Math.round(w.confidence ?? 100) });
             }
             if (words.length) lines.push(joinSyllables(words));
           }
@@ -165,10 +177,11 @@ function joinSyllables(words) {
     // ‘20 세기’처럼 숫자 뒤에 붙은 한글도 합친다(맥판 찾기는 띄어쓰기까지 같아야 찾는다)
     const joinable = prev && (isHangul(prev.text.at(-1)) || /\d/.test(prev.text.at(-1))) && isHangul(w.text[0]);
     if (joinable && w.box[0] - prev.box[2] < h * 0.5) {
+      if (prev.conf != null && w.conf != null) prev.conf = Math.round((prev.conf * prev.text.length + w.conf * w.text.length) / (prev.text.length + w.text.length));
       prev.text += w.text;
       prev.box = [Math.min(prev.box[0], w.box[0]), Math.min(prev.box[1], w.box[1]), Math.max(prev.box[2], w.box[2]), Math.max(prev.box[3], w.box[3])];
     } else {
-      out.push({ text: w.text, box: [...w.box] });
+      out.push({ text: w.text, box: [...w.box], ...(w.conf == null ? {} : { conf: w.conf }) });
     }
   }
   return out;
