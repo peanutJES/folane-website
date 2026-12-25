@@ -73,6 +73,11 @@ html.platform-android .lib-place { min-height: 36px; }
 @media (max-width: 760px) {
   html.platform-android .lib-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   html.platform-android .lib-sidebar { max-height: 42vh; border-right: none; border-bottom: 1px solid var(--stroke); }
+  /* 공부(1.39): 분류가 많아도 바로 보이게 맨 위에 두 칸으로 */
+  html.platform-android .lib-study { order: -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 0 4px; }
+  html.platform-android .lib-study .section { display: none; }
+  html.platform-android .lib-study .lib-place { background: var(--subtle); }
+  html.platform-android .lib-study .lib-place.on { background: var(--accent-soft); }
   html.platform-android .lib-head { flex-wrap: wrap; }
   html.platform-android .lib-head > :first-child { flex: 1 0 100%; min-width: 0; }
   html.platform-android .lib-head input { flex: 1; min-width: 0; }

@@ -3,6 +3,11 @@
 import { el, iconEl, iconButton } from "./lib/util.js";
 import { popMenu } from "./rail.js";
 import { projectsAvailable, initProjects, loadProjects, sidebarSection, projectDetail, addMenu, markSearchInto, scopeDetail, forgetFiles } from "./projects-ui.js";
+import { startWinter, season, winterOn, setWinter } from "./winter.js";
+import { S, data, progressText, subscribe, today } from "./lib/studystore.js";
+import { timerPill, watchTimer } from "./studytimer.js";
+import { studyLog } from "./studylog.js";
+import { cardList } from "./cards.js";
 
 /** 경로의 마지막 폴더 이름(‘Folane 라이브러리’, 1.8에서 쓰던 사람은 ‘여백 라이브러리’) */
 const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : "Folane 라이브러리");
@@ -503,9 +508,10 @@ function showDrive() {
   renderDrive();
 }
 
-function toast(text, ms = 3600) {
+function toast(text, ms = 3600, action = null) {
   document.querySelectorAll(".toast").forEach((t) => t.remove());
-  const t = el("div.toast.flyout", { text });
+  const t = el(`div.toast.flyout${action ? ".has-action" : ""}`, { role: "status" }, el("span", { text }));
+  if (action) t.append(el("button.toast-act", { type: "button", text: action.label, onclick: () => { t.remove(); action.run(); } }));
   document.body.append(t);
   setTimeout(() => t.remove(), ms);
 }
@@ -783,6 +789,24 @@ async function deleteCategory(p) {
 
 // ---------- 그리기 ----------
 
+/** 공부(1.39): 읽은 시간과 목표, 복습 카드. 라이브러리의 한 칸으로 */
+function studySection() {
+  const row = (kind, name, icon, n) => { const r = placeRow({ kind }, name, icon, 0, n, false, kind); r.dataset.study = kind; return r; };
+  return el("div.lib-study", {}, el("div.section", { text: "공부" }), row("study", "공부 기록", "stats", 0), row("cards", "복습 카드", "cards", S.dueCards(data(), today()).length));
+}
+subscribe(() => {
+  const r = root.querySelector(".lib-place[data-study=cards]");
+  if (!r) return;
+  const n = S.dueCards(data(), today()).length;
+  r.querySelector(".n")?.remove();
+  if (n) r.append(el("span.n", { text: String(n) }));
+});
+function studyDetail(kind) {
+  const ctx = { toast, cards: () => select({ kind: "cards" }), openPath: (p) => { rememberPlace(); lib.open(p); } };
+  const head = el("div.lib-head", {}, el("div.t", {}, el("h2", { text: kind === "cards" ? "복습 카드" : "공부 기록" }), el("div.sub", { text: kind === "cards" ? "잊을 만할 때 다시 묻는 카드" : "Folane에서 문서를 읽은 시간" })), el("div.spacer"));
+  return el("section.lib-detail", {}, head, el("div.lib-content.sy-content", {}, kind === "cards" ? cardList(ctx) : studyLog(ctx)));
+}
+
 function placeRow(place, name, icon, depth, count, kids, key) {
   const on = samePlace(place, state.place);
   const row = el(`div.lib-place${on ? ".on" : ""}`, { style: { paddingLeft: `${6 + depth * 14}px` }, tabindex: "0", role: "button", onclick: () => select(place), onkeydown: (e) => { if (e.key === "Enter") select(place); } },
@@ -829,6 +853,7 @@ function sidebar() {
   } else {
     nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => chooseRoot(true) }, iconEl("folderAdd"), "이 컴퓨터에 라이브러리 만들기"));
   }
+  nav.append(studySection());
   if (libDrive && onAndroid) {
     nav.append(el("div.section", { text: "Google Drive" }));
     nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("cloud"), "Google Drive 열기"));
@@ -906,6 +931,7 @@ function driveDetail(search, sub) {
 function detail() {
   const p = state.place;
   if (p.kind === "project") return projectDetail(p.id);
+  if (p.kind === "study" || p.kind === "cards") return studyDetail(p.kind);
   if (p.kind === "scope") return scopeDetail(p, p.path === state.local?.root ? rootLabel() : p.path.split(/[\\/]/).pop());
   // 1.38: 지금 분류(하위 포함)의 칠한 문장·메모에서도 찾는다(지인 “라이브러리 안에서 키워드 검색·메모 보기”)
   const wide = projectsAvailable && p.kind === "local";
@@ -934,6 +960,12 @@ function detail() {
   return el("section.lib-detail", {}, head, body);
 }
 
+/** 문서 줄의 진도(1.39): 읽은 쪽이 있으면 ‘12/28쪽’, 끝까지 읽었으면 ‘다 읽음’ */
+function readMark(name) {
+  const p = S.progressOf(data(), name);
+  return p ? el(`span.sy-prog${p.done ? ".done" : ""}`, { title: p.done ? "모든 쪽을 읽었습니다" : `${p.pages}쪽 가운데 ${p.read}쪽을 읽었습니다` }, ` · ${progressText(p)}`) : null;
+}
+
 function renderList() {
   const list = renderList.target;
   if (!list) return;
@@ -958,7 +990,7 @@ function renderList() {
     // Drive 칸의 문서는 끌어 옮기지 않는다: 동기화 폴더 밖으로 옮겨지면 표시가 Drive에 남지 않는다(Codex 검토)
     const node = el("div.lib-file", { tabindex: "0", role: "button", draggable: row.drive ? "false" : "true", ondblclick: () => open(row), onkeydown: (e) => { if (e.key === "Enter") open(row); else if (e.key === "Delete" && ((state.place.kind === "local" && lib.trash) || (row.drive && libDrive?.trashFile))) deleteRow(row); } },
       iconEl("pdf"),
-      el("div.meta", {}, el("div.n", { text: row.name }), el("div.d", { text: row.detail })),
+      el("div.meta", {}, el("div.n", { text: row.name }), el("div.d", {}, row.detail, readMark(row.name))),
       el("button.btn.small", { type: "button", onclick: () => open(row) }, "열기"),
       projectsAvailable && row.local && state.place.kind !== "recent" ? iconButton("library", "프로젝트에 넣기 · 폴더와 상관없이 문서를 묶습니다", (e) => addMenu(e, row.local)) : null,
       targets.length ? iconButton("moveTo", "다른 분류로 옮기기 · 왼쪽 분류로 끌어 놓아도 됩니다", (e) => popMenu(e, targets.map((t) => ({ label: t.label, run: () => move(row, t.place) })))) : null,
@@ -1005,12 +1037,27 @@ async function syncNow(btn) {
   } finally { btn?.classList.remove("busy"); }
 }
 
+/** 겨울(12월~1월)에만 보이는 눈송이 단추: 이 화면의 눈을 켜고 끈다 */
+function winterButton() {
+  const on = winterOn("library");
+  const b = iconButton("snow", on ? "눈 그치기 · 이번 겨울 동안 라이브러리에 눈이 내리지 않습니다" : "눈 내리기", () => {
+    setWinter("library", !on);
+    toast(on ? "이번 겨울 동안 라이브러리에 눈이 내리지 않습니다." : "라이브러리에 눈이 내립니다.");
+    render();
+  });
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", String(on));
+  return b;
+}
+
 function render() {
   const first = !render.done;
   render.done = true;
   const toolbar = el("header.toolbar", {},
     el("div.title", {}, el("div.name", { text: "내 기기의 라이브러리" }), el("div.sub", { text: state.local?.root ? `${rootLabel()} · ${state.local.root.split(/[\\/]/).pop()}` : "폴더를 연결하십시오" })),
     el("div.spacer"),
+    timerPill(),
+    season() ? winterButton() : null,
     iconButton("sync", "동기화 · Google Drive 동기화가 켜져 있으면 바로 동기화하고, 아니면 폴더를 다시 읽습니다", (e) => syncNow(e.currentTarget)),
     iconButton("open", "이 기기의 PDF 열기", () => window.yeobaek.openDialog()));
   root.replaceChildren(toolbar, el(`div.lib-shell${first ? ".appear" : ""}`, {}, sidebar(), detail()));
@@ -1023,3 +1070,5 @@ window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, lo
 
 if (driveView) showDrive();
 else { loadLocal.restored = restorePlace(); skeleton(); await loadLocal(); }
+startWinter("library");
+if (!driveView) watchTimer();

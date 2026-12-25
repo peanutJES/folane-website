@@ -2,6 +2,7 @@
 // 실제 화면 위에서 빛나는 테두리가 단추에서 단추로 옮겨 가고, 사용자가 그 단추를 직접 눌러야 다음으로 넘어간다.
 // 직접 하기 어려운 단계는 ‘대신 해 주기’로 한 번에 해 보인다. 그만두면 언제든 ⋯ 메뉴의 ‘새 기능 따라 하기’로 다시 연다.
 import { el, store, save } from "./lib/util.js";
+import { season } from "./winter.js";
 
 /** 판마다 따라 할 단계. wait: 다음으로 넘어갈 신호(reader.emitGuide), click: 대상 단추를 누르면 넘어간다 */
 const GUIDES = [
@@ -166,6 +167,24 @@ const GUIDES = [
         title: "스캔한 쪽은 끌면 바로 인식", text: "글자 정보가 없는 쪽에서 글을 끌어 고르려 하면 그 쪽의 글자를 바로 인식합니다. 끝나면 다시 끌어 고릅니다. 밑줄·하이라이트에 글이 잡히지 않았을 때도 ‘문헌 찾기’를 누르면 그 자리를 다시 읽습니다.", next: "마치기" },
     ],
   },
+  // 1.39(사용자 “folane도 겨울 테마 업데이트가 있으면… 공부할 때 도움되는 기능들도”): 겨울 화면, 공부 탭
+  {
+    version: "1.39.0",
+    title: "1.39에서 새로 생긴 것",
+    summary: `${season() ? "눈 내리는 겨울 화면과 " : ""}집중 타이머, 그림·표 모아 보기, 복습 카드, 줄 따라 읽기를 움직이는 그림으로 짚어 봅니다. 1분쯤 걸립니다.`,
+    steps: [
+      ...(season() ? [{ enter: (r) => r.ribbon?.setTab("view"), target: (r) => r.ribbon?.node("snow") ?? r.moreButton, gif: "assets/winter-theme.gif", gifAlt: "라이브러리에 눈이 내리고 아이콘과 단추에 눈이 쌓인 모습. 마우스를 올리자 아이콘의 눈이 떨어진다",
+        title: "겨울에는 눈이 내립니다", text: "12월과 1월에는 라이브러리와 시작 화면, 문서 쪽 바깥에 눈이 내리고 아이콘과 단추에 눈이 쌓입니다. 문서의 글과 그림 위에는 내리지 않습니다. 문서 화면의 눈은 ‘눈 내리기’로, 라이브러리의 눈은 눈송이 단추로 이번 겨울 동안 끕니다.", next: "다음" }] : []),
+      { enter: (r) => r.ribbon?.setTab("study"), target: (r) => r.ribbon?.node("timer") ?? r.moreButton, gif: "assets/study-timer.gif", gifAlt: "‘집중 타이머’에서 25분을 골라 시작하자 툴바에 남은 시간이 나타나는 모습",
+        title: "집중 타이머", text: "25분·50분·90분 가운데 고르거나 시간을 직접 정해 시작합니다. 남은 시간은 툴바에 보이고, 다른 문서로 옮겨도 이어집니다. 끝나면 소리 없이 알립니다. 문서를 읽은 시간은 옆의 ‘공부 기록’에 쌓입니다.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("study"), target: (r) => r.ribbon?.node("figures") ?? r.moreButton, gif: "assets/study-figures.gif", gifAlt: "‘그림·표’를 누르자 문서의 그림과 표가 옆에 모이고, 본문의 ‘그림 1’을 누르자 그 자리에서 그림이 뜨는 모습",
+        title: "그림·표 모아 보기", text: "‘그림·표’를 누르면 문서의 그림과 표가 제목과 함께 옆에 모입니다. 본문의 ‘그림 1’이나 ‘Table 2’를 누르면 쪽을 옮기지 않고 그림을 봅니다. 목차가 없는 PDF는 옆의 ‘목차’가 본문에서 제목을 찾아 만듭니다.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("study"), target: (r) => r.ribbon?.node("cards") ?? r.moreButton, gif: "assets/study-cards.gif", gifAlt: "본문의 말을 끌어 고르고 ‘복습 카드’를 눌러 빈칸 카드를 만든 뒤, ‘복습하기’에서 답을 확인하는 모습",
+        title: "복습 카드", text: "외울 말을 끌어 고르고 ‘복습 카드’를 누르면 그 말을 빈칸으로 둔 카드가 생깁니다. 다음 날부터 묻고, 맞힐수록 다시 묻는 간격이 길어집니다. 카드 아래 문서 이름을 누르면 그 문장으로 갑니다.", next: "다음" },
+      { enter: (r) => r.ribbon?.setTab("study"), target: (r) => r.ribbon?.node("readLine") ?? r.moreButton, gif: "assets/study-readline.gif", gifAlt: "‘줄 따라 읽기’를 켜자 마우스가 있는 줄만 밝고 위아래가 옅어지는 모습",
+        title: "줄 따라 읽기", text: "마우스가 있는 줄만 밝게 두고 위아래를 가립니다. L 키로 켜고 끄며, 휴대폰과 태블릿에서는 오른쪽 손잡이를 끌어 옮깁니다.", next: "마치기" },
+    ],
+  },
 ];
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];
@@ -246,6 +265,8 @@ export class Guide {
     step.enter?.(this.reader);
     // 단추가 툴바에서 빠져 있거나 아직 안 떴으면 화면 가운데에 말풍선만 띄운다
     const t = step.target(this.reader);
+    // 휴대폰은 도구 줄을 옆으로 민다: 짚을 단추가 화면 밖에 있으면 보이는 데로 옮긴다(1.39)
+    if (t?.closest?.(".rb-tools")) t.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
     if (step.click && t) {
       const onClick = () => setTimeout(() => this.next(), 120);
       t.addEventListener("click", onClick, { once: true, capture: true });

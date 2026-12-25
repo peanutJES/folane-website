@@ -115,6 +115,10 @@ html:not(.platform-win32) .help-window-bar { display: none; }
   .help-side nav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
   .help-side a { padding: 5px 12px; border-radius: 980px; background: var(--guide-fill); }
 }
+.help-gif { margin: 0 16px 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.help-gif img { display: block; width: 100%; max-width: 560px; height: auto; margin: 0 auto; border-radius: 10px; box-shadow: 0 0 0 1px var(--guide-rule); }
+.help-gif-again { border: 0; background: none; padding: 4px 2px; color: var(--guide-accent, #0071e3); font: 500 13px/1.3 inherit; font-family: inherit; cursor: pointer; }
+.help-gif-again:hover { text-decoration: underline; }
 .help-topic-note { margin: 0 16px 14px; padding: 9px 12px; border-radius: 10px; background: var(--guide-fill); color: var(--guide-copy); font-size: 13px; }
 
 /* ---------- 둘러보기 ---------- */

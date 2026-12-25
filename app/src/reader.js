@@ -9,7 +9,7 @@ import { COLORS, PEN, colorByKey, colorFor, css, nearest } from "./lib/colors.js
 import { PenBar, EraserBar, widthButtons, widthControl } from "./penbar.js";
 import { caretNear } from "./lib/caret.js";
 import { gutters, strayTest, mergeLines } from "./lib/columns.js";
-import { orderDrops, isAfter } from "./lib/readorder.js";
+import { orderDrops, isAfter, reversedRuns } from "./lib/readorder.js";
 import { citationIn, findInText, findReference, footnoteNumber, findFootnote } from "./lib/intext.js";
 import { resolve, resolveTitle, isLookupTerm } from "./lib/lookup.js";
 import { icon } from "./icons.js";
@@ -35,6 +35,12 @@ import { installTouchInput, wantsTouchMode, isIOSTouch } from "./lib/touchinput.
 import { DocTranslator, linesFromItems } from "./translate.js";
 import { loadTrMap, parseTrMap, sourceFor, markedRuns, sourceQuote, assignLines, alignPrompt, verifySubstring } from "./lib/trmap.js";
 import { outline, outlinePath, recognize } from "./lib/inkshape.js";
+import { trackReading } from "./studytrack.js";
+import { openTimer, watchTimer } from "./studytimer.js";
+import { openStudyLog } from "./studylog.js";
+import { figureMentionAt, previewFigure } from "./figures.js";
+import { ReadLine } from "./readline.js";
+import { openCardEditor, openReview } from "./cards.js";
 import { textToolClick, beginEditTextBox, beginBodyEdit, beginTextBoxDrag, drawTextBox, positionTextEdit } from "./textedit.js";
 
 // 사양 낮은 기기: 메모리 4GB 이하(안드로이드 크롬이 알려 준다) 또는 코어 4개 이하
@@ -178,7 +184,7 @@ export class Reader {
     // 휴대폰(1.16): 메모 칸이 문서를 다 덮어서 처음에는 접어 두고, 툴바의 메모 칸 단추로 연다
     const phone = document.documentElement.classList.contains("platform-android") && Math.min(window.innerWidth, window.innerHeight) <= 600;
     this.showMargin = phone ? false : store("margin", true);
-    this.showSidebar = store("sidebar", true);
+    this.showSidebar = phone && doc.jump ? false : store("sidebar", true); // 휴대폰은 사이드바가 쪽을 덮어서, 찾아간 자리를 보이려고 접고 연다(1.39)
     this.twoPages = store("twoPages", false);
     this.undoStack = [];
     this.redoStack = [];
@@ -219,6 +225,9 @@ export class Reader {
     voice.onSpeech((s) => { this.renderSpeaking(s); this.followSpeaking(s); });
     voice.onSpeechProgress?.((f) => this.followProgress(f));
     window.addEventListener("folane:page-ref", (e) => this.openCited(e.detail));
+    // 공부 도구(1.39): 읽은 시간·진도, 집중 타이머 알림
+    trackReading(this);
+    watchTimer();
     voice.onSpeechNotice((m) => this.toast(m));
     window.yeobaek.on("ai:transcribe-progress", (p) => {
       for (const [id, job] of this.voiceBusy ?? []) {
@@ -378,6 +387,7 @@ export class Reader {
     this.rail = new Rail(this, this.railEl);
     this.sidebar = new Sidebar(this, this.sidebarEl);
     this.ruler = new Ruler(this, this.floatLayer);
+    this.readLine = new ReadLine(this);
     this.penBar = new PenBar(this, this.stage);
     this.eraserBar = new EraserBar(this, this.stage);
     // 메모 칸·문서에 묻기 칸: 왼쪽 가장자리를 끌어 너비를 바꾼다(기기마다 기억)
@@ -519,7 +529,13 @@ export class Reader {
   }
 
   setMargin(on) { this.showMargin = on; saveSetting("margin", on); this.refreshChrome(); this.scheduleRelayout(); }
+  /** 사이드바의 그 칸을 펴고, 이미 펴져 있으면 접는다(공부 탭의 그림·표, 목차) */
+  toggleSide(mode) {
+    if (this.showSidebar && this.sidebar.mode === mode) this.setSidebar(false); else this.sidebar.open(mode);
+  }
   setSidebar(on) { this.showSidebar = on; saveSetting("sidebar", on); this.refreshChrome(); this.scheduleRelayout(); }
+  /** 휴대폰: 사이드바에서 갈 곳을 눌렀으면 접는다(쪽을 덮고 있어 간 자리가 안 보인다) */
+  foldDrawer() { if (this.showSidebar && document.documentElement.classList.contains("phone")) this.setSidebar(false); }
 
   /** 두 쪽씩 보기 ↔ 한 쪽씩 보기. 보던 쪽을 그대로 두고 폭에 다시 맞춘다. */
   setTwoPages(on) {
@@ -612,9 +628,19 @@ export class Reader {
     document.addEventListener("selectionchange", () => {
       if (this.swapping) return;
       const info = this.selectionInfo({ fast: true });
+      this.showFlow(info ? this.flowNow : null);
       if (info) this.lastPicked = { text: info.text, page: info.parts[0].page, pages: [...new Set(info.parts.map((q) => q.page))] };
     });
     this.container.addEventListener("mousedown", () => { this.lastPicked = null; });
+    // 거꾸로 적힌 단(1.39): 복사도 읽는 순서로 잡은 글로 한다(브라우저는 적힌 차례 범위를 복사한다).
+    // pdf.js 글자 층도 복사를 받아 브라우저가 고른 글을 넣고 멈추므로, 그보다 먼저(잡기 단계에서) 받는다
+    document.addEventListener("copy", (e) => {
+      const info = e.clipboardData && !(document.activeElement?.matches?.("input, textarea, [contenteditable]")) ? this.selectionInfo() : null;
+      if (!info || !this.flowNow) return;
+      e.clipboardData.setData("text/plain", info.text);
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     // 메모 쪽지(와 그림)는 눌러 끌면 옮겨진다. 글자 선택보다 먼저 받는다.
     this.container.addEventListener("mousedown", (e) => {
       if (e.button === 0 && this.tool !== "pen" && this.beginMarkDrag(e)) e.stopImmediatePropagation();
@@ -1874,7 +1900,92 @@ export class Reader {
     if (!cleanText(raw)) return null;
     const range = sel.getRangeAt(0);
     if (!this.container.contains(range.commonAncestorContainer)) return null;
-    return this.partsForRange(range, raw, { fast });
+    return this.withFitMemo(() => {
+      const flow = this.readingFlow(sel);
+      this.flowNow = flow;
+      return this.partsForRangeNow(range, raw, { fast, flow });
+    });
+  }
+
+  /**
+   * 단이 거꾸로 적힌 쪽에서 고른 글을 읽는 순서대로 다시 잡는다(1.39, readorder.js reversedRuns). 고칠 것이 없으면 null.
+   * 누른 자리와 뗀 자리(선택의 anchor·focus)로만 판단한다: 범위만 보면 아래에서 위로 끈 것과 구별되지 않는다.
+   * 돌려주는 것: { A, B: 읽는 순서로 앞·뒤 자리, ranges: 읽는 순서의 DOM 범위들 }
+   */
+  readingFlow(sel) {
+    if (this.noReadOrder || !sel?.rangeCount || sel.isCollapsed) return null;
+    try {
+      // 줄 처음을 누르면 브라우저가 글자가 아니라 그 앞 빈 조각(span)을 자리로 주기도 한다. 앞뒤 글자 가운데 그 조각에 가까운 쪽으로 옮긴다
+      const onText = (node, off) => {
+        if (node?.nodeType === Node.TEXT_NODE) return [node, off];
+        const layer = node?.nodeType === Node.ELEMENT_NODE ? node.closest(".textLayer") : null;
+        if (!layer) return null;
+        const here = node.childNodes[off] ?? node;
+        const w = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT, (n) => (n.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT));
+        w.currentNode = here;
+        const next = w.nextNode();
+        w.currentNode = here;
+        const prev = w.previousNode();
+        const e = (here.nodeType === Node.ELEMENT_NODE ? here : node).getBoundingClientRect(), one = document.createRange();
+        const away = (n, o, x) => { one.setStart(n, o); one.setEnd(n, o + 1); const r = one.getBoundingClientRect(); return 4 * Math.abs((r.top + r.bottom - e.top - e.bottom) / 2) + Math.abs(r[x] - e.left); };
+        if (next && (!prev || away(next, 0, "left") <= away(prev, prev.length - 1, "right"))) return [next, 0];
+        return prev ? [prev, prev.length] : null;
+      };
+      const caret = (rawNode, rawOff) => {
+        const [node, off] = onText(rawNode, rawOff) ?? [];
+        const pv = node?.length ? node.parentElement?.closest(".textLayer")?.closest(".page[data-page-number]") : null;
+        if (!pv) return null;
+        const page = Number(pv.dataset.pageNumber) - 1;
+        if ((this.pageView(page)?.viewport?.rotation ?? 0) % 360) return null;
+        const items = this.pageTextItems(page), i = items.findIndex((it) => it.el?.contains(node));
+        if (i < 0) return null;
+        const o = Math.min(off, node.length - 1), one = document.createRange();
+        one.setStart(node, o); one.setEnd(node, o + 1);
+        const r = one.getBoundingClientRect();
+        return { page, i, node, off, box: r.width > 0 && r.height > 0 ? this.clientRectToPdf(page, this.fitToGlyphs(node, r)) : items[i].box };
+      };
+      let A = caret(sel.anchorNode, sel.anchorOffset), B = caret(sel.focusNode, sel.focusOffset);
+      if (!A || !B || (A.page === B.page && A.i === B.i)) return null;
+      const itemsOf = (p) => this.pageTextItems(p);
+      const same = A.page === B.page;
+      const fromA = !(same ? isAfter(A, B, itemsOf(A.page)) : A.page > B.page); // 누른 자리가 읽는 순서로 앞인지
+      if (!fromA) [A, B] = [B, A];
+      let drops = null;
+      const dropOf = (page) => () => {
+        const pages = [];
+        for (let p = A.page; p <= B.page; p++) pages.push(p);
+        return (drops ??= this.readOrderDrops(null, pages, { A, B })).get(page);
+      };
+      const span = (sn, so, en, eo) => { const r = document.createRange(); r.setStart(sn, so); r.setEnd(en, eo); return r; };
+      const texts = (el) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), out = []; for (let n = w.nextNode(); n; n = w.nextNode()) out.push(n); return out; };
+      const toRanges = (page, runs) => runs.map(([x, y]) => {
+        const its = itemsOf(page), from = texts(its[x].el)[0], to = texts(its[y].el).at(-1);
+        const s = same && x === A.i ? [A.node, A.off] : [from, 0], e = same && y === B.i ? [B.node, B.off] : [to, to.length];
+        return span(s[0], s[1], e[0], e[1]);
+      });
+      if (same) {
+        const runs = reversedRuns(itemsOf(A.page), A, B, dropOf(A.page));
+        return runs ? { A, B, fromA, ranges: toRanges(A.page, runs) } : null;
+      }
+      const head = reversedRuns(itemsOf(A.page), A, null, dropOf(A.page)), tail = reversedRuns(itemsOf(B.page), null, B, dropOf(B.page));
+      if (!head && !tail) return null;
+      const layerOf = (p) => this.pageView(p)?.div?.querySelector(".textLayer");
+      const first = layerOf(A.page), last = layerOf(B.page);
+      const ranges = [span(A.node, A.off, first, first.childNodes.length), ...toRanges(A.page, head ?? [])];
+      for (let p = A.page + 1; p < B.page; p++) { const l = layerOf(p); if (l) ranges.push(span(l, 0, l, l.childNodes.length)); }
+      return { A, B, fromA, ranges: [...ranges, ...toRanges(B.page, tail ?? []), span(last, 0, B.node, B.off)] };
+    } catch (err) {
+      console.warn("거꾸로 적힌 단 다시 잡기 실패", err);
+      return null;
+    }
+  }
+
+  /** 거꾸로 적힌 단을 고르는 동안에는 브라우저의 파란 표시(적힌 차례라 엉뚱한 단이 칠해진다) 대신 읽는 순서로 잡은 범위를 보여 준다 */
+  showFlow(flow) {
+    const marks = globalThis.CSS?.highlights, on = !!(flow && marks && globalThis.Highlight);
+    if (on) marks.set("folane-flow", new Highlight(...flow.ranges));
+    else marks?.delete("folane-flow");
+    this.container.classList.toggle("flow-select", on);
   }
 
   /** 글자 층 범위 → 칠할 쪽별 사각형과 글(고른 글·AI 근거 구절이 같이 쓴다) */
@@ -1882,10 +1993,13 @@ export class Reader {
     return this.withFitMemo(() => this.partsForRangeNow(range, raw, opts));
   }
 
-  partsForRangeNow(range, raw, { fast = false } = {}) {
+  partsForRangeNow(range, raw, { fast = false, flow = null } = {}) {
     const fit = (n, r) => this.fitToGlyphs(n, r);
-    const rects = glyphRects(range, fit);
-    const edges = fast || this.noWordSnap ? null : wordEdges(range, this.container, fit); // noWordSnap: 시험에서 예전 방식과 견줄 때만
+    const ranges = flow?.ranges ?? [range];
+    const rects = ranges.flatMap((r) => glyphRects(r, fit));
+    const wordEnds = (r) => wordEdges(r, this.container, fit);
+    const edges = fast || this.noWordSnap ? null // noWordSnap: 시험에서 예전 방식과 견줄 때만
+      : flow ? { start: wordEnds(ranges[0])?.start ?? null, end: wordEnds(ranges[ranges.length - 1])?.end ?? null } : wordEnds(range);
     const byPage = new Map();
     for (const r of rects) {
       const page = this.pageAt(r.left + r.width / 2, r.top + r.height / 2);
@@ -1895,7 +2009,7 @@ export class Reader {
     }
     // 읽는 순서로 다시 자르기(1.38.17): 시작 글자보다 앞, 끝 글자보다 뒤에 보이는 조각(엉뚱하게 적힌 표·다른 단)과
     // 쪽을 넘길 때의 머리말·쪽 번호를 뺀다. noReadOrder: 시험에서 예전 방식과 견줄 때만
-    const order0 = this.noReadOrder ? new Map() : this.readOrderDrops(range, [...byPage.keys()]);
+    const order0 = this.noReadOrder ? new Map() : this.readOrderDrops(range, [...byPage.keys()], flow && { A: flow.A, B: flow.B });
     // 고른 범위의 처음·끝 글자는 어느 단계에서도 빼지 않는다(아스트라 검수: 읽는 순서로는 남긴 오른쪽 단 끝 글자를 다른 단 조각 빼기가 지웠다)
     const ends = this.noReadOrder ? null : this.readOrderLast?.ends;
     const isEnd = (page, r) => !!ends && [ends.A, ends.B].some((e) => e && e.page === page &&
@@ -1922,7 +2036,7 @@ export class Reader {
     const join = (t) => cleanText(globalThis.FolaneCiteNote?.joinLines ? globalThis.FolaneCiteNote.joinLines(t, this.pageTextNow(parts[0].page)) : t);
     const text = join(raw);
     // 쪽을 넘겨 고르면 범위가 그 사이 쪽의 표시 층(글상자 글)도 지나므로 글자 층 글만 다시 모은다
-    const kept = drop.size || byPage.size > 1 ? join(this.rangeTextWithout(range, drop)) : text;
+    const kept = flow || drop.size || byPage.size > 1 ? join(ranges.map((r) => this.rangeTextWithout(r, drop)).join("\n")) : text;
     return { text: kept || text, parts };
   }
 
@@ -2111,7 +2225,7 @@ export class Reader {
       if (!(b.width > 0 && b.height > 0)) return;
       const dom = this.clientRectToPdf(page, b);
       const g = aligned && geo[k] && geo[k].str === s.textContent ? geo[k].box : null;
-      items.push({ box: g ? [g[0], dom[1], g[2], dom[3]] : dom, dom, len: t.length, text: t, dir: s.dir || "ltr" });
+      items.push({ box: g ? [g[0], dom[1], g[2], dom[3]] : dom, dom, len: t.length, text: t, dir: s.dir || "ltr", el: s });
     });
     if (items.length) this.textItemCache.set(layer, { count: leaf.length, rotation, scale, aligned, sig, items });
     memo?.set(key, items);
@@ -2208,10 +2322,10 @@ export class Reader {
     return { A, B };
   }
 
-  /** 읽는 순서로 고른 범위 밖인 조각을 쪽마다 묻는 함수(readorder.js orderDrops) */
-  readOrderDrops(range, pages) {
+  /** 읽는 순서로 고른 범위 밖인 조각을 쪽마다 묻는 함수(readorder.js orderDrops). given: 이미 아는 시작·끝 글자(거꾸로 적힌 단) */
+  readOrderDrops(range, pages, given = null) {
     try {
-      const ends = this.rangeAnchors(range);
+      const ends = given ?? this.rangeAnchors(range);
       this.readOrderLast = { ends };
       if (!ends) return new Map();
       const list = [...new Set([...pages, ends.A.page, ends.B.page])].sort((a, b) => a - b);
@@ -2264,6 +2378,8 @@ export class Reader {
     if (!sel?.rangeCount || sel.isCollapsed) return;
     const range = sel.getRangeAt(0).cloneRange();
     if (!this.container.contains(range.commonAncestorContainer)) return;
+    const flow = this.withFitMemo(() => this.readingFlow(sel));
+    if (flow && flow.A.page === flow.B.page) return this.snapFlow(sel, flow, points);
     // 입력 층이 글자 위를 덮고 있어 ‘이 자리의 글자’를 묻지 못한다. 범위 바로 앞·뒤 글자의 자리를 직접 견준다
     const walker = (from, back) => {
       const w = document.createTreeWalker(this.container, NodeFilter.SHOW_TEXT);
@@ -2318,6 +2434,27 @@ export class Reader {
     if (changed) { sel.removeAllRanges(); sel.addRange(range); }
   }
 
+  /** snapSelection의 거꾸로 적힌 단판: 읽는 순서로 앞자리는 누른 글자와 낱말 처음까지 앞으로, 뒷자리는 뗀 글자까지만 뒤로 옮긴다 */
+  snapFlow(sel, flow, points) {
+    const hit = (n, o) => {
+      if (!n.data[o] || /\s/.test(n.data[o])) return false;
+      const r = document.createRange();
+      r.setStart(n, o); r.setEnd(n, o + 1);
+      const b = r.getBoundingClientRect();
+      return points.some(([x, y]) => x >= b.left - 1 && x <= b.right + 1 && y >= b.top - 1 && y <= b.bottom + 1);
+    };
+    const WORD = /[\p{L}\p{N}]/u;
+    let a = flow.A.off, b = flow.B.off;
+    const an = flow.A.node, bn = flow.B.node;
+    if (a > 0 && hit(an, a - 1)) a--;
+    while (a > 0 && WORD.test(an.data[a] ?? "") && WORD.test(an.data[a - 1])) a--;
+    if (b < bn.length && hit(bn, b)) b++;
+    if (a === flow.A.off && b === flow.B.off) return;
+    // 누른 자리와 뗀 자리의 앞뒤는 그대로 둔다(어느 쪽이 먼저였는지로 거꾸로 적힌 단을 알아본다)
+    if (flow.fromA) sel.setBaseAndExtent(an, a, bn, b);
+    else sel.setBaseAndExtent(bn, b, an, a);
+  }
+
   onMouseUp(event) {
     if (this.tool === "pen" || this.tool === "note") return;
     setTimeout(() => {
@@ -2328,9 +2465,12 @@ export class Reader {
         const sel = window.getSelection();
         if (moved) {
           // 단 사이 빈 곳에서 떼거나 누르면 끈 쪽의 단에서 고른다(1.38.2): 끝은 누른 곳 쪽, 처음은 뗀 곳 쪽
-          const end = caretNear(event.clientX, event.clientY, this.container, this.capture ?? null, false, this.downPoint);
           const inside = sel?.rangeCount && this.container.contains(sel.anchorNode);
-          const start = inside ? null : caretNear(this.downPoint[0], this.downPoint[1], this.container, null, true, [event.clientX, event.clientY]);
+          const pageOf = (n) => (n?.nodeType === Node.ELEMENT_NODE ? n : n?.parentElement)?.closest(".page") ?? null;
+          // 주소·인용 링크 위에서 누르면 브라우저가 글을 고르지 않는다. 그때도 누른 쪽은 누른 자리로 안다
+          const from = inside ? pageOf(sel.anchorNode) : pageOf(document.elementFromPoint(...this.downPoint));
+          const end = caretNear(event.clientX, event.clientY, this.container, this.capture ?? null, false, this.downPoint, from);
+          const start = inside ? null : caretNear(this.downPoint[0], this.downPoint[1], this.container, null, true, [event.clientX, event.clientY], pageOf(end?.startContainer));
           if (end && (inside || start)) {
             try {
               if (inside) sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, end.startContainer, end.startOffset);
@@ -2371,6 +2511,11 @@ export class Reader {
       }
       if (moved) this.suggestOCR(this.pageAt(event.clientX, event.clientY, true));
       const hit = this.hitTest(event.clientX, event.clientY);
+      // 1.39: 본문의 ‘그림 3’·‘Table 2’를 누르면 그 자리에서 보여 준다
+      if (!moved && !hit && this.tool === "select" && event.button === 0 && event.detail <= 1 && !event.target?.closest?.("a")) {
+        const fig = figureMentionAt(event.clientX, event.clientY, this.capture);
+        if (fig) { this.selectedId = null; previewFigure(this, fig); return; }
+      }
       if (hit) this.selectMark(hit.id);
       else if (this.selectedId) { this.selectedId = null; this.drawAll(); }
     }, 0);
@@ -2620,6 +2765,8 @@ export class Reader {
         if (footnoteNumber(t) != null) return iconButton("moveTo", "각주로 가기", () => this.barRefJump());
         return citationIn(t) ? iconButton("moveTo", "참고문헌 항목으로 가기", () => this.barRefJump()) : null;
       },
+      // 1.39: 고른 말이 답이 되는 빈칸 카드, 또는 묻고 답하기 카드
+      card: () => hasText ? iconButton("cards", "복습 카드 만들기 (고른 말을 가리고 나중에 다시 묻습니다)", () => this.barCard()) : null,
       lookup: () => hasText ? iconButton("lookup", "위키백과에서 찾아보기", () => this.barLookup()) : null,
       papers: () => hasText ? iconButton("docSearch", "관련 논문 찾기 (참고문헌·각주 표기를 고르면 그 문헌을 찾습니다)", () => this.barPapers()) : null,
       ai: () => hasText ? iconButton("sparkle", "인공지능에 물어보기 (이 문서 문맥으로 설명)", () => this.barAI()) : null,
@@ -3877,6 +4024,44 @@ export class Reader {
     this.toast("원문을 메모에 남겼습니다");
   }
 
+  /** 고른 글(또는 표시의 글)로 복습 카드 만들기(1.39) */
+  async barCard() {
+    const bar = this.bar;
+    if (!bar) return;
+    const m = bar.type === "mark" ? this.mark(bar.id) : null;
+    const page = m ? (PAGED.has(m.kind) ? m.page : m.parts?.[0]?.page) ?? 0 : bar.parts?.[0]?.page ?? 0;
+    this.hideBar();
+    this.clearSelection();
+    const known = m ? m.text ?? "" : bar.text, parts = m ? m.parts : bar.parts;
+    const dlg = openCardEditor({ ...(await this.cardText(known, parts, page)), doc: this.doc.name, page, toast: (...a) => this.toast(...a) });
+    // 글자 층이 깨진 PDF면 화면에 보이는 글로 바꾼다(1.19.2와 같다). 쪽 글자 인식이 화면을 붙잡으므로 창을 먼저 띄운다
+    if (!m && this.brokenLayer !== false) setTimeout(() => this.screenText(bar).then(async (t) => { if (t && t !== known) dlg.refill(await this.cardText(t, parts, page)); }).catch(() => {}), 400);
+  }
+  /** 카드에 담을 글: 고른 말, 그 말이 든 문장, 문장 안의 자리. 같은 말이 여러 번 나오는 쪽에서는 고른 바로 그 자리의 문장 */
+  async cardText(text, parts, page) {
+    const part = parts?.[0], CN = globalThis.FolaneCiteNote, S = globalThis.FolaneStudy;
+    await this.pageText(page).catch(() => "");
+    const raw = this.pageTextNow(page) ?? "", flat = cleanText(CN?.joinLines ? CN.joinLines(raw, raw) : raw);
+    const hit = S.locate(flat, text, await this.lettersBefore(part));
+    if (!hit) return { text, quote: "" };
+    const [a, b] = S.sentenceAt(flat, hit.at, hit.length);
+    return { text: flat.slice(hit.at, hit.at + hit.length), quote: flat.slice(a, b), at: hit.at - a };
+  }
+  /** 고른 자리 앞에 놓인 글자 수(빈칸은 세지 않음). 모르면 -1 */
+  async lettersBefore(part) {
+    const r = part?.rects?.[0], geo = r ? await this.loadTextGeo(part.page)?.catch?.(() => null) : null;
+    if (!geo) return -1;
+    const x = r[0] + 0.5, y = (r[1] + r[3]) / 2;
+    let n = 0;
+    for (const g of geo) {
+      if (!g) continue;
+      const len = g.str.replace(/\s+/g, "").length, [x0, y0, x1, y1] = g.box;
+      if (y > y0 && y < y1 && x >= x0 - 1 && x <= x1 + 1) return n + Math.round((len * (x - x0)) / (x1 - x0 || 1));
+      n += len;
+    }
+    return -1;
+  }
+
   barMemo() {
     if (!this.bar) return;
     if (this.bar.type === "text") {
@@ -5116,6 +5301,7 @@ export class Reader {
         return;
       }
       if (key === "r") { this.ruler.toggle(); e.preventDefault(); return; }
+      if (key === "l") { this.readLine.toggle(); e.preventDefault(); return; } // 줄 따라 읽기(1.39)
       // [ ] : 고른 펜 선이 있으면 그 선의, 아니면 펜의 굵기를 한 단계씩
       if (e.key === "[" || e.key === "]") {
         const up = e.key === "]";
@@ -5126,7 +5312,7 @@ export class Reader {
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && this.selectedId) { this.remove(this.selectedId); e.preventDefault(); return; }
-      if (e.key === "Escape") { this.hideBar(); this.selectedId = null; this.clearSelection(); this.setTool("select"); this.drawAll(); }
+      if (e.key === "Escape") { if (this.readLine.on) this.readLine.toggle(false); this.hideBar(); this.selectedId = null; this.clearSelection(); this.setTool("select"); this.drawAll(); }
     });
   }
 
@@ -5156,6 +5342,14 @@ export class Reader {
     y.on("ui:ribbon-show", (id) => { setRibbonHidden(ribbonHidden().filter((x) => x !== id)); this.ribbon?.renderTools(); });
     y.on("ui:obsidian-settings", () => openObsidianSheet(this, { settingsOnly: true }));
     y.on("ui:guide", () => this.guide.start());
+    // 예전 툴바(떠 있는 막대)에서는 ‘공부’ 탭이 없어 더 보기 메뉴로 연다(1.39)
+    y.on("ui:study", (what) => {
+      if (what === "timer") openTimer(this.moreButton);
+      else if (what === "review") openReview({ reader: this, toast: (...a) => this.toast(...a) });
+      else if (what === "figures") this.toggleSide("figures");
+      else if (what === "line") this.readLine.toggle();
+      else openStudyLog({ reader: this, tab: what === "cards" ? "cards" : "log" });
+    });
     y.on("ui:rail-align", () => {
       this.rail.setPacked(!this.rail.packed);
       if (!this.showMargin) this.setMargin(true);
@@ -5918,7 +6112,7 @@ function numbersAgree(quote, found) {
 /** 막대 단추의 짧은 이름(1.34). 단추 설명(title)의 앞말로 고른다. 맥판 SelectionBar의 이름과 같다 */
 const BAR_LABELS = [
   [/^하이라이트/, "하이라이트"], [/^밑줄/, "밑줄"], [/^취소선/, "취소선"], [/^메모/, "메모"], [/^각주로/, "각주로"], [/^참고문헌 항목/, "참고문헌"],
-  [/^위키백과/, "찾아보기"], [/^관련 논문/, "문헌 찾기"], [/^인공지능/, "AI 설명"], [/^AI로 번역/, "번역"], [/^원문 보기/, "원문"], [/^소리로/, "읽기"],
+  [/^위키백과/, "찾아보기"], [/^관련 논문/, "문헌 찾기"], [/^인공지능/, "AI 설명"], [/^복습 카드/, "복습 카드"], [/^AI로 번역/, "번역"], [/^원문 보기/, "원문"], [/^소리로/, "읽기"],
   [/^음성 메모/, "녹음"], [/^본문 글자/, "고치기"], [/^글상자 고치기/, "고치기"], [/^복사/, "복사"], [/^옵시디언/, "옵시디언"], [/^지우기/, "지우기"], [/^막대 꾸미기/, "설정"],
 ];
 function barLabel(title) { for (const [re, name] of BAR_LABELS) if (re.test(title)) return name; return ""; }

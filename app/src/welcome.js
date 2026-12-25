@@ -1,4 +1,8 @@
 // 파일 없이 연 창: 열기 버튼, 최근 PDF, 끌어다 놓기, 사용 방법
+import { season, winterOn, setWinter } from "./winter.js";
+import { S, data, spanText, today } from "./lib/studystore.js";
+import { openReview } from "./cards.js";
+import { openStudyWindow } from "./studylog.js";
 import { el, iconEl } from "./lib/util.js";
 import { brandIcon, brandIcons } from "./lib/ai.js";
 import { speechChoice, voiceLabel } from "./lib/freevoice.js";
@@ -147,7 +151,7 @@ export class Welcome {
       el("p", { text: "고른 뒤에도 이 화면 아래 ‘첫 화면’에서 바꿀 수 있습니다." })) : null;
     const toolbar = el("header.toolbar", {}, el("div.spacer"));
     const page = el("div.welcome", {},
-      el("img.appicon", { src: "assets/icon.png", alt: "" }),
+      el("span.appicon-wrap", {}, el("img.appicon", { src: "assets/icon.png", alt: "" })),
       el("h1", { text: "Folane" }),
       el("p.lead", { html: "밑줄을 긋고, 모르는 말은 바로 찾아보고,<br>생각은 옆 메모 칸에 펼쳐 두십시오." }),
       el("button.btn.primary", { type: "button", style: { height: "38px", fontSize: "14px", padding: "0 18px" }, onclick: () => window.yeobaek.openDialog() },
@@ -213,6 +217,17 @@ export class Welcome {
     });
   }
 
+  /** 오늘 공부(1.39): 기록이나 카드가 있을 때만 */
+  studyRow(row) {
+    const d = data(), now = S.dayStats(d, today()), due = S.dueCards(d, today()).length;
+    if (!Object.keys(d.days).length && !S.liveCards(d).length) return [];
+    return [row("오늘 공부", el("span", { text: `읽은 시간 ${spanText(now.readSec)}${due ? ` · 복습할 카드 ${due}장` : ""}` }),
+      el("button.btn.small", { type: "button", text: due ? "복습 시작" : "공부 기록", onclick: () => {
+        const toast = () => {};
+        if (due) openReview({ toast }); else openStudyWindow({ toast });
+      } }))];
+  }
+
   renderStatus(up, ai = null, sp = null) {
     const info = this.info;
     const current = up.current ?? info?.version ?? "";
@@ -237,6 +252,12 @@ export class Welcome {
         el("button.btn.small", { type: "button", text: "업데이트 확인", onclick: () => window.yeobaek.update?.checkNow?.() })),
       row("지금 쓰는 AI", ...aiValue, el("button.btn.small", { type: "button", text: "AI 설정 열기", onclick: () => window.yeobaek.ai.openSettings() })),
       voice ? row("읽기 목소리", el("span", { text: voice })) : null,
+      ...this.studyRow(row),
+      season() ? row("겨울 테마", el("div.seg.ws-seg", { role: "group", "aria-label": "겨울 테마" },
+        ...[[true, "눈 내리기"], [false, "이번 겨울은 끄기"]].map(([on, label]) => el(`button.seg-btn${winterOn("library") === on ? ".on" : ""}`, {
+          type: "button", "aria-pressed": String(winterOn("library") === on), text: label,
+          onclick: () => { setWinter("library", on); setWinter("reader", on); this.renderStatus(up, ai, sp); },
+        })))) : null,
       this.start ? row("첫 화면", el("div.seg.ws-seg", { role: "group", "aria-label": "켤 때 처음 보는 화면" },
         ...[["welcome", "시작 화면"], ["library", "내 라이브러리"]].map(([mode, label]) => el(`button.seg-btn${this.start.mode === mode ? ".on" : ""}`, {
           type: "button", "aria-pressed": String(this.start.mode === mode), text: label,

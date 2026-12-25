@@ -211,6 +211,9 @@ html.platform-darwin .toolbar { padding-left: 84px; }
 .pdfViewer .page { margin: 12px auto; border: none; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16), 0 6px 18px rgba(0, 0, 0, 0.08); }
 .pdfViewer .textLayer { z-index: 2; }
 .textLayer ::selection { background: rgba(0, 120, 215, 0.3); }
+/* 단이 거꾸로 적힌 PDF(1.39): 읽는 순서로 다시 잡은 범위를 대신 보여 준다(reader.js showFlow) */
+.flow-select .textLayer ::selection { background: transparent; }
+::highlight(folane-flow) { background-color: rgba(0, 120, 215, 0.3); }
 /* z-index를 준 겹은 혼합이 그 안에서만 일어나므로, 하이라이트가 글자를 덮지 않게 겹 전체를 곱하기로 섞는다 */
 .yb-overlay { position: absolute; inset: 0; z-index: 1; pointer-events: none; mix-blend-mode: multiply; }
 .yb-overlay svg { width: 100%; height: 100%; overflow: visible; }
@@ -226,6 +229,7 @@ html.platform-darwin .toolbar { padding-left: 84px; }
 .stage > .selbar { z-index: 40; }
 .capture { position: absolute; inset: 0; z-index: 5; cursor: crosshair; display: none; touch-action: none; }
 .capture.active { display: block; }
+.capture.active.mouse { pointer-events: none; }
 
 .flyout {
   background: var(--chrome);
@@ -432,6 +436,7 @@ html.platform-darwin .toolbar { padding-left: 84px; }
 
 .toast {
   position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 24px); box-sizing: border-box;
   padding: 9px 14px; border-radius: 8px; font-size: 12.5px; z-index: 40;
 }
 
@@ -792,7 +797,7 @@ html.platform-darwin .toolbar { padding-left: 84px; }
 /* 1.36.5(Codex 검토): 좁은 창에서 단추 글자가 음절마다 접히지 않게 단추는 통째로 다음 줄로 */
 .lib-head > .btn, .lib-head > .icon-btn { flex: none; white-space: nowrap; }
 .lib-head .lib-search { flex: 0 1 180px; min-width: 120px; }
-.lib-head .t { min-width: 0; flex: 1 1 160px; }
+.lib-head .t { min-width: 0; flex: 1 1 100px; } /* 창이 좁을 때(820px 안팎) 오른쪽 끝 단추 하나만 아래로 떨어지던 것(1.39) */
 .lib-head h2 { margin: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lib-head .sub { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 420px; }
 .lib-head .spacer { flex: 1; }
@@ -940,7 +945,7 @@ pre.dg-src { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--
 .ai-team select { height: 30px; border-radius: 5px; font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--stroke-strong); }
 .menu-pop .menu-head { padding: 6px 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3); }
 .menu-pop .menu-head:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--stroke); padding-top: 8px; }
-.open-error { max-width: 520px; margin: 18vh auto 0; padding: 0 24px; text-align: center; user-select: text; }
+.open-error { width: 100%; max-width: 568px; box-sizing: border-box; margin: 18vh auto 0; padding: 0 24px; text-align: center; user-select: text; overflow-wrap: anywhere; } /* 긴 파일 이름이 화면 밖으로 나가지 않게(1.39) */
 .open-error h2 { font-size: 16px; margin: 0 0 10px; }
 .open-error p { font-size: 13px; color: var(--text-2); line-height: 1.6; margin: 0; }
 .banner .btn { white-space: nowrap; flex: none; }
@@ -1045,6 +1050,9 @@ pre.dg-src { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--
 .guide-actions .spacer { flex: 1; }
 .guide-offer { position: fixed; z-index: 91; right: 16px; bottom: 16px; width: min(320px, calc(100vw - 32px)); padding: 14px 16px; border-radius: 12px; display: flex; flex-direction: column; gap: 6px; }
 @media (prefers-reduced-motion: reduce) { .guide-ring, .guide-bubble { transition: none; animation: none; } }
+/* 어두운 화면에서 흰 쪽 위에 뜨면 유리가 회색으로 비쳐 글이 안 읽혔다(1.39): 말풍선은 거의 불투명하게 */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(.guide-bubble, .guide-offer).flyout { background: rgba(44, 44, 46, .96); } }
+:root[data-theme="dark"] :is(.guide-bubble, .guide-offer).flyout { background: rgba(44, 44, 46, .96); }
 
 /* AI 회사 표시(1.16) */
 .icon.brand { flex: none; }
@@ -1311,10 +1319,11 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 .lib-shell.loading .sk-title { height: 22px; width: 40%; }
 .lib-shell.loading .sk-file { height: 52px; margin: 0 0 8px; }
 @keyframes sk-shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-.lib-shell.appear .lib-side > *, .lib-shell.appear .lib-file { animation: ai-in .28s ease-out both; }
+.lib-study { display: contents; } /* 공부(1.39): 휴대폰에서만 한 줄로 묶어 맨 위에(android.css) */
+.lib-shell.appear .lib-side > *, .lib-shell.appear .lib-study > *, .lib-shell.appear .lib-file { animation: ai-in .28s ease-out both; }
 .lib-shell.appear .lib-file:nth-child(2) { animation-delay: 30ms; } .lib-shell.appear .lib-file:nth-child(3) { animation-delay: 60ms; }
 .lib-shell.appear .lib-file:nth-child(4) { animation-delay: 90ms; } .lib-shell.appear .lib-file:nth-child(n+5) { animation-delay: 120ms; }
-@media (prefers-reduced-motion: reduce) { .lib-shell.loading .sk, .lib-shell.appear .lib-side > *, .lib-shell.appear .lib-file { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .lib-shell.loading .sk, .lib-shell.appear .lib-side > *, .lib-shell.appear .lib-study > *, .lib-shell.appear .lib-file { animation: none; } }
 
 /* 번역본의 원문 보기(1.22) */
 .src-card {
@@ -2056,7 +2065,7 @@ body.page-busy .thumbs { pointer-events: none; opacity: .7; transition: opacity 
 .toast { transition: opacity .18s, transform .18s; }
 .toast.leaving { opacity: 0; transform: translateX(-50%) translateY(6px); }
 .toast.has-action { display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 14px; z-index: 60; }
-.toast-act { border: 0; border-radius: 6px; padding: 5px 10px; font: 650 12.5px var(--font); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); cursor: pointer; }
+.toast-act { flex: none; white-space: nowrap; border: 0; border-radius: 6px; padding: 5px 10px; font: 650 12.5px var(--font); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); cursor: pointer; }
 .toast-act:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 @media (pointer: coarse) { .toast-act { min-height: 36px; padding: 0 14px; } }
 .menu-pop button:disabled { opacity: .38; pointer-events: none; }
@@ -2263,6 +2272,9 @@ figure.qz-box { margin: 10px 0; }
 
 /* 외우기 카드 */
 figure.fc { margin: 10px 0; display: grid; gap: 8px; }
+/* 단추가 둘이라 안내 글은 윗줄에(1.39) */
+figure.fc .mm-note { flex: 1 0 100%; text-align: right; white-space: normal; }
+figure.fc .mm-note:empty { display: none; }
 .fc-card { display: grid; align-content: center; gap: 8px; min-height: 140px; padding: 18px; border: 0; border-radius: 16px; background: var(--surface-2); box-shadow: inset 0 0 0 0.5px var(--stroke), 0 2px 8px rgba(0,0,0,.05); color: var(--text); font: inherit; text-align: center; cursor: pointer; transition: transform 0.35s cubic-bezier(.2,.8,.2,1); }
 .fc-card:active { transform: scale(0.98); }
 .fc-card.back { background: var(--accent-soft); }

@@ -11,8 +11,10 @@ import { gutters, columnOf } from "./columns.js";
  * toward: 끈 반대쪽 끝 [x, y](1.38.2, 사용자 “하이라이트가 우측 면까지 되어 버린다”).
  * 단 사이처럼 양옆에 글이 있는 빈 곳이면 그쪽 글을 고르고, 같은 높이의 옆 단까지 손이 넘어갔으면(앞으로 끌며 아래·옆으로,
  * 뒤로 끌며 위·옆으로) 누른 단의 그 줄에서 멈춘다. 다음 단 위쪽으로 이어 고르는 것은 그대로 둔다
+ * from: 끈 반대쪽 끝이 있는 쪽 요소. 다른 쪽에서 끌어 와 옆 단 글 위에서 떼면 그 단까지 고르겠다는 뜻이므로, 단 사이에서 살짝 넘은 것만
+ * 누른 단에 묶는다(1.39: 왼쪽 단에서 다음 쪽 오른쪽 단까지 끌면 다음 쪽 왼쪽 단 가운데에서 끊겼다)
  */
-export function caretNear(x, y, root, hide = null, strict = false, toward = null) {
+export function caretNear(x, y, root, hide = null, strict = false, toward = null, from = null) {
   const prev = hide?.style.pointerEvents;
   if (hide) hide.style.pointerEvents = "none";
   try {
@@ -38,7 +40,8 @@ export function caretNear(x, y, root, hide = null, strict = false, toward = null
         const h = row[0].b.height;
         const over = cp > ca ? y >= toward[1] - 0.5 * h : y <= toward[1] + 0.5 * h;
         const own = row.filter((s) => columnOf((s.b.left + s.b.right) / 2, gs) === ca);
-        if (over && own.length) row = own;
+        const inside = cp > ca ? x - gs[cp - 1][1] : gs[cp][0] - x;
+        if (over && own.length && (!from || from === page || inside < 1.5 * h)) row = own;
       }
     }
     if (!row.length && strict) return null;

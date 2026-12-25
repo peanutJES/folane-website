@@ -645,7 +645,14 @@ export function renderCards(src, { decorate, title } = {}) {
     else if (r?.error) note.textContent = `저장하지 못했습니다: ${r.error}`;
   });
   save.title = "앞면·뒷면 두 칸짜리 CSV로 저장합니다(Anki 같은 암기 앱에서 불러올 수 있습니다)";
-  return el("figure.fc", {}, face, el("div.fc-nav", {}, prev, count, next), el("div.mm-tools", {}, note, el("span.mm-sp"), save));
+  // 1.39: 앱 안의 복습 카드로 넣는다. 다음 날부터 잊을 만할 때 다시 묻는다
+  const keep = btn("복습에 넣기", async () => {
+    const { addStudioCards } = await import("../cards.js");
+    const n = addStudioCards(cards, title || "");
+    note.textContent = n ? `${n}장을 넣었습니다. 내일부터 묻습니다` : "이미 넣은 카드입니다";
+  });
+  keep.title = "복습 카드로 넣어 1일·3일·7일처럼 간격을 늘려 가며 다시 묻습니다";
+  return el("figure.fc", {}, face, el("div.fc-nav", {}, prev, count, next), el("div.mm-tools", {}, note, el("span.mm-sp"), keep, save));
 }
 
 // ---------- 팟캐스트 대본 ----------

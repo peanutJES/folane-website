@@ -3,8 +3,13 @@
 // 가운데 줄: 고른 분류의 도구(배경 없는 아이콘 + 이름, 묶음 사이 구분선)
 // 아랫줄: 고른 도구에 따라서만(펜 = 색·굵기, 지우개 = 방식·크기, 하이라이트·밑줄·취소선·글자·메모 = 색, 찾기 = 찾기 칸)
 // 기존 단추 노드를 그대로 옮겨 쓰므로 켜짐 표시·단축키·메뉴 동작은 예전과 같다. 휴대폰·태블릿(안드로이드·iOS)은 예전 툴바 그대로.
+import { season, winterOn, setWinter } from "./winter.js";
 import { el, iconEl, store, save } from "./lib/util.js";
 import { popMenu } from "./rail.js";
+import { openTimer, timerPill } from "./studytimer.js";
+import { openStudyLog } from "./studylog.js";
+import { openReview } from "./cards.js";
+import { S, data, subscribe, today } from "./lib/studystore.js";
 import { COLORS, colorByKey, css } from "./lib/colors.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
 import { colorStrip } from "./penbar.js";
@@ -50,11 +55,24 @@ function extras(reader) {
     b("deletePage", "pageDelete", "페이지 삭제", "지금 보는 페이지 삭제 · 왼쪽 쪽 그림을 오른쪽 클릭하거나 길게 눌러도 됩니다", () => reader.deletePage()),
     b("movePage", "pageMove", "페이지 이동", "지금 보는 페이지를 다른 자리로 · 왼쪽 쪽 그림을 끌어 놓아도 됩니다", () => reader.askMovePage()),
     b("papers", "docSearch", "관련 문헌", "이 쪽과 관련된 논문·책 찾기 (Ctrl+Shift+D)", () => reader.findPapersForPage()),
+    // 공부(1.39)
+    b("timer", "timer", "집중 타이머", "집중 타이머 · 25분·50분·90분을 재고 끝나면 소리 없이 알립니다", (e) => openTimer(e.currentTarget)),
+    b("studyLog", "stats", "공부 기록", "공부 기록 · 읽은 시간과 목표, 많이 읽은 문서", () => openStudyLog({ reader })),
+    b("figures", "figures", "그림·표", "그림·표 모아 보기 · 본문의 ‘그림 3’을 눌러도 그 자리에서 보입니다", () => reader.toggleSide("figures")),
+    b("outline", "outline", "목차", "목차 · 목차가 없는 PDF는 본문에서 제목을 찾아 만듭니다", () => reader.toggleSide("outline")),
+    b("cards", "cards", "복습하기", "복습 카드 풀기 · 글을 끌어 고른 뒤 ‘복습 카드’를 누르면 카드가 생깁니다", () => openReview({ reader, toast: (...a) => reader.toast(...a) })),
+    b("cardList", "book", "카드 보기", "만든 카드를 모아 보고 고칩니다", () => openStudyLog({ reader, tab: "cards" })),
+    b("readLine", "readLine", "줄 따라 읽기", "줄 따라 읽기 (L) · 마우스가 있는 줄만 밝게 두고 위아래를 가립니다", () => reader.readLine.toggle()),
     b("aiSettings", "settings", "AI 설정", "AI 설정 · 쓸 AI와 키, 함께 묻기, 개인정보", () => y.ai.openSettings()),
     ...(y.openLocalAI ? [b("localAI", "desktop", "내 컴퓨터 AI", "내 컴퓨터 AI 받기 · 인터넷 없이 이 컴퓨터에서 도는 AI", () => y.openLocalAI())] : []),
     b("save", "save", "저장", "저장 (Ctrl+S)", () => reader.save.flush()),
     b("compress", "pdf", "용량 줄이기", "PDF 용량 줄이기 · 그림을 줄여 파일을 가볍게", () => reader.openCompress()),
     b("library", "library", "라이브러리", "내 기기의 라이브러리 (Ctrl+Shift+L)", () => y.openLibrary()),
+    ...(season() ? [b("snow", "snow", "눈 내리기", "문서 둘레에 눈 내리기 · 이번 겨울 동안 켜고 끕니다", () => {
+      const on = !winterOn("reader");
+      setWinter("reader", on);
+      reader.toast(on ? "문서 둘레에 눈이 내립니다." : "이번 겨울 동안 문서 화면에 눈이 내리지 않습니다.");
+    })] : []),
     ...(y.library?.drive?.open ? [b("drive", "cloud", "Google Drive", "Google Drive 연결·동기화", () => y.library.drive.open())] : []),
   ];
 }
@@ -64,7 +82,8 @@ const TABS = [
   { id: "mark", label: "표시", groups: [["t:select"], ["t:highlight", "t:underline", "t:strike", "t:pen", "t:eraser"], ["color"], ["t:note", "record", "dictate"], ["hide"]] },
   { id: "insert", label: "삽입", groups: [["t:text", "insert"], ["addPage", "deletePage", "movePage"], ["ruler"]] },
   { id: "ai", label: "AI·번역", groups: [["translate", "ocr"], ["papers"], ["aiSettings", "localAI"]] },
-  { id: "view", label: "보기", groups: [["margin"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"]] },
+  { id: "study", label: "공부", groups: [["timer", "studyLog"], ["figures", "outline"], ["cards", "cardList"], ["readLine"]] },
+  { id: "view", label: "보기", groups: [["margin"], ["spread", "zoomOut", "zoomIn", "fit"], ["back", "forward"], ["speak"], ["snow"]] },
   { id: "tools", label: "도구", groups: [["open", "save", "share", "print"], ["compress", "citenote", "obsidian", "notionSettings"], ["library"]] },
 ];
 /** 툴바에서 뺀 단추(분류 탭 툴바, 1.38.3). 처음이면 예전 한 줄 툴바에서 뺀 것을 이어받는다 */
@@ -121,7 +140,16 @@ export class Ribbon {
     this.folded = store("ribbonFolded", false) === true;
     this.findOpen = false;
     this.extra = new Map(extras(reader).map((x) => [x.id, x]));
+    const snow = this.extra.get("snow")?.node;
+    if (snow) { const mark = () => { const on = winterOn("reader"); snow.classList.toggle("on", on); snow.setAttribute("aria-pressed", String(on)); }; mark(); window.addEventListener("folane:winter", mark); }
     for (const x of this.extra.values()) labelled(x.node, x.label);
+    // 공부 탭의 켜짐 표시와 오늘 복습할 카드 수(1.39)
+    const readLine = this.extra.get("readLine").node;
+    window.addEventListener("folane:readline", (e) => { readLine.classList.toggle("on", e.detail); readLine.setAttribute("aria-pressed", String(e.detail)); });
+    const due = () => { const n = S.dueCards(data(), today()).length; const b = this.extra.get("cards").node; b.dataset.n = n ? String(Math.min(99, n)) : ""; b.classList.toggle("has-n", n > 0); };
+    due();
+    subscribe(due);
+    this.pill = timerPill();
     this.tabsEl = el("div.rb-tabs", { role: "tablist", "aria-label": "툴바 분류" });
     this.toolsEl = el("div.rb-tools", { role: "toolbar", oncontextmenu: (e) => this.contextFor(e) });
     this.contextEl = el("div.rb-context");
@@ -162,7 +190,7 @@ export class Ribbon {
     const more = labelled(r.moreButton, "더 보기");
     more.title = "더 보기 · 최근 파일·녹음·둘러보기·사용 방법·업데이트·툴바 꾸미기";
     r.aiButton.classList.add("ai-pill");
-    this.quickEl.replaceChildren(this.findButton, ...(this.shareButton ? [this.shareButton] : []), more, r.aiButton);
+    this.quickEl.replaceChildren(this.pill, this.findButton, ...(this.shareButton ? [this.shareButton] : []), more, r.aiButton);
     const top = el("div.rb-top", {}, ...r.toolbarLead, this.tabsEl, this.quickEl);
     bar.replaceChildren(top, this.toolsEl, this.contextEl);
     r.toolbarShown = [];

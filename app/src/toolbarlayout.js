@@ -18,6 +18,7 @@ export const SELBAR_ITEMS = [
   { id: "underline", label: "밑줄", icon: "underline" },
   { id: "strike", label: "취소선", icon: "strike" },
   { id: "memo", label: "메모 남기기", icon: "memo" },
+  { id: "card", label: "복습 카드", icon: "cards" },
   { id: "refjump", label: "참고문헌 항목으로 가기(본문 인용)", icon: "moveTo" },
   { id: "lookup", label: "위키백과에서 찾아보기", icon: "lookup" },
   { id: "papers", label: "관련 논문 찾기", icon: "docSearch" },

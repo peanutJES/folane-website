@@ -142,17 +142,50 @@ export function columnGutters(segs, y0, y1) {
 }
 
 /**
+ * 내어쓰기한 단(참고문헌·번호 붙은 주석)은 앞으로 나온 첫 줄이 적으면 단 사이가 본문 왼쪽 끝까지 넓게 잡힌다. 그러면 나온 줄이 단을 가로지르는
+ * 제목으로 보여, 단을 넘겨 고를 때 사이 줄이 통째로 빠졌다(1.39). 앞이 비어 있고 오른쪽 단을 대부분 채우는 줄이 단 사이 안에서 시작하면 거기까지 좁힌다
+ */
+function tighten(segs, gs) {
+  if (!gs.length) return gs;
+  const h = median(segs.map((s) => height(s.box)));
+  return gs.map(([a, b]) => {
+    const width = median(segs.filter((s) => s.box[0] >= b - 1).map((s) => s.box[2] - s.box[0]), 0);
+    let x = b;
+    for (const sg of segs) {
+      if (!(width > 0) || sg.box[2] - b < 0.6 * width) continue;
+      const parts = sg.parts ?? [sg.box];
+      for (const q of parts) {
+        if (q[0] < a + 0.8 * h || q[0] >= x) continue;
+        if (!parts.some((o) => o !== q && o[0] < q[0] && o[2] > q[0] - 0.8 * h)) x = q[0];
+      }
+    }
+    return [a, x];
+  });
+}
+
+/**
  * 시작·끝 글자 둘레에서 따로 찾은 단 사이. 두 곳에서 모두 찾으면 겹치는 띠, 한 곳에서만 찾으면 그 띠.
  * 멀리 떨어진 두 글자 사이를 한꺼번에 보면 쪽 위 제목·초록처럼 단을 가로지르는 줄이 많이 섞여 단 사이를 못 찾았다
  * (한국어 논문 검사: 왼쪽 단 아래에서 오른쪽 단 위까지 끌면 사이 줄이 다 빠짐)
  */
 export function anchorGutters(segs, boxes) {
-  if (!boxes.length) {
+  // 참고문헌 번호(‘12.’)와 글 사이 빈칸은 단 사이가 아니다. 앞 단 사이에서 줄 높이 여섯 배도 떨어지지 않았으면 왼쪽 것만 쓴다(1.39: 번호를 앞으로
+  // 내민 참고문헌이 있는 단은 번호 칸과 글 칸으로 나뉘어, 그 단의 다른 줄이 모두 가로지르는 줄로 보였다)
+  const h = median(segs.map((s) => height(s.box)));
+  const gs = guttersNear(segs, boxes).reduce((out, g) => (out.length && g[0] - out[out.length - 1][1] < 6 * h ? out : [...out, g]), []);
+  return tighten(segs, gs);
+}
+
+function guttersNear(segs, boxes) {
+  const whole = () => {
     const ys = segs.flatMap((s) => [s.box[1], s.box[3]]);
     return ys.length ? columnGutters(segs, Math.min(...ys), Math.max(...ys)) : [];
-  }
+  };
+  if (!boxes.length) return whole();
   const found = boxes.map((b) => columnGutters(segs, b[1], b[3])).filter((l) => l.length);
-  if (!found.length) return [];
+  // 옆 단이 먼저 끝난 자리(왼쪽 단 맨 아래)는 둘레에 옆 단 줄이 없어 단 사이를 못 찾는다. 그러면 쪽 전체에서 찾는다. 못 찾은 채로 쪽을 넘겨 끌면
+  // 오른쪽 단이 통째로 빠졌다(1.39, 두 쪽을 한 면에 편 책)
+  if (!found.length) return whole();
   if (found.length === 1) return found[0];
   const both = [];
   for (const [a, b] of found[0]) for (const [c, d] of found[1]) { const lo = Math.max(a, c), hi = Math.min(b, d); if (hi > lo) both.push([lo, hi]); }
@@ -164,9 +197,13 @@ export function anchorGutters(segs, boxes) {
   }, []);
 }
 
+/** 단 밖으로 넘친 왼쪽 단 줄: 왼쪽 단에 길게 놓이고 옆 단 첫 글자 언저리(줄 높이 절반)에서 끝난다 */
+const overflows = (box, a, b) => box[0] < a - 6 * height(box) && box[2] <= b + 0.5 * height(box);
+
 /**
- * 단 사이를 가로지르는 줄 조각 가운데 단 사이 띠 안에 글자가 없는 것(왼쪽·오른쪽 단 줄이 묶인 것)은 둘로 나눈다.
- * 나눈 뒤에도 가로지르는 조각만 ‘단을 가로지르는 줄’(제목·표·그림 설명)이다
+ * 단 사이를 가로지르는 줄 조각 가운데 왼쪽·오른쪽 단 줄이 묶인 것은 둘로 나눈다.
+ * 나눈 뒤에도 가로지르는 조각만 ‘단을 가로지르는 줄’(제목·표·그림 설명)이다.
+ * 전에는 단 사이 가운데 60%가 비어야 나눠, 낱말 하나가 단 끝을 5pt 넘기만 해도 가로지르는 제목으로 보고 그 아래 줄을 모두 뺐다(1.39)
  */
 export function splitAtGutters(segs, gs) {
   if (!gs.length) return segs;
@@ -177,9 +214,21 @@ export function splitAtGutters(segs, gs) {
       const mid = (a + b) / 2, w = b - a;
       pieces = pieces.flatMap((pc) => {
         if (!(pc.box[0] < mid && pc.box[2] > mid) || !pc.parts) return [pc];
-        if (pc.parts.some((q) => q[0] < b - 0.2 * w && q[2] > a + 0.2 * w)) return [pc];
-        const ids = pc.parts.map((_, i) => i);
-        const L = ids.filter((i) => midX(pc.parts[i]) < mid), R = ids.filter((i) => midX(pc.parts[i]) >= mid);
+        const L = [], R = [];
+        let over = false;
+        for (let i = 0; i < pc.parts.length; i++) {
+          const q = pc.parts[i];
+          if (q[2] <= mid) L.push(i);
+          else if (q[0] >= mid) R.push(i);
+          else if (overflows(q, a, b)) { L.push(i); over = true; }
+          else return [pc];
+        }
+        if (L.length && R.length) {
+          const r0 = Math.min(...R.map((k) => pc.parts[k][0])), l1 = Math.max(...L.map((k) => pc.parts[k][2]));
+          // 넘친 줄 옆에는 오른쪽 단 줄이 단 왼쪽 끝에서 시작한다. 낱말마다 조각인 문서에서는 가로지르는 제목의 낱말 사이가 마침 단 사이에
+          // 올 수 있으므로, 넘친 줄이 아니면 그 빈칸이 단 사이의 절반은 되어야 나눈다
+          if (over ? Math.abs(r0 - b) > 0.5 * height(pc.box) : r0 - l1 < 0.5 * w) return [pc];
+        }
         // 나눈 조각은 제 글자 수만 갖는다(아스트라 검수: 나눈 두 조각이 합친 글자 수를 그대로 물려받아 짧은 표 칸이 긴 줄처럼 보였다)
         const make = (is) => {
           const qs = is.map((i) => pc.parts[i]);
@@ -195,12 +244,16 @@ export function splitAtGutters(segs, gs) {
   return out;
 }
 
-/** 몇째 단인지(왼쪽 0부터). 단 사이를 가로지르면 -1 */
+/**
+ * 몇째 단인지(왼쪽 0부터). 단 사이를 가로지르면 -1.
+ * 낱말을 나누지 못해 단 밖으로 넘친 줄은 옆 단 첫 글자 언저리(줄 높이 절반)에서 끝난다. 이런 줄은 제 단의 줄로 본다. 가로지르는 제목으로 보면
+ * 단을 넘겨 고를 때 그 아래 줄이 모두 빠졌다(1.39, 영문 학회 논문). 가운데 놓인 짧은 제목은 왼쪽으로 길게 뻗지 않으므로 그대로 -1이다
+ */
 export function columnIndex(box, gs) {
   let c = 0;
   for (const [a, b] of gs) {
     const mid = (a + b) / 2;
-    if (box[0] < mid && box[2] > mid) return -1;
+    if (box[0] < mid && box[2] > mid) { if (overflows(box, a, b)) continue; return -1; }
     if (box[0] >= mid) c++;
   }
   return c;
@@ -218,6 +271,12 @@ export function columnOf(segs, gs) {
     const sg = split.find((s) => sameRow(s.box, b) && s.box[0] - 0.5 <= x && s.box[2] + 0.5 >= x);
     return columnIndex(sg ? sg.box : b, gs);
   };
+}
+
+/** 단을 가로지르는 줄들. 단 사이에만 든 좁은 글(가운데 쪽 번호, 책을 편 스캔본의 접힌 자리 얼룩)은 단을 가르지 않는다(1.39) */
+function crossing(segs, gs) {
+  if (!gs.length) return [];
+  return splitAtGutters(segs, gs).filter((s) => columnIndex(s.box, gs) < 0 && !gs.some(([a, b]) => s.box[0] >= a && s.box[2] <= b)).map((s) => s.box);
 }
 
 /** 위·아래 첨자처럼 한쪽이 작고(0.8배 아래) 세로로 조금이라도(작은 쪽의 20% 넘게) 겹치면 같은 줄로 본다(아스트라 4차: E=mc²의 ²가 빠짐) */
@@ -271,7 +330,9 @@ function edgeRows(segs, view, which) {
     const g = list.slice(0, k);
     // 짧은지는 글자가 실제로 있는 너비(조각 너비의 합)로 본다: 왼쪽 끝 과목명과 오른쪽 끝 이름처럼 양 끝으로 나뉜 머리말은
     // 줄 전체 너비가 본문만큼 넓어 머리말로 보지 못했다(한국어 논문·책 검사)
-    const short = g.every((r) => r.len <= 80 && r.ink <= 0.85 * textWidth);
+    // 양 끝 글을 합치면 80자가 넘는 머리말도 있다(왼쪽 논문 제목 48자, 오른쪽 학회 이름 47자). 이런 긴 줄은 앞뒤 쪽에 되풀이될 때만 머리말로 본다(1.39)
+    const long = g.some((r) => r.len > 80);
+    const short = g.every((r) => r.len <= 200 && r.ink <= 0.85 * textWidth);
     const y0 = Math.min(...g.map((r) => bottom(r.box))), y1 = Math.max(...g.map((r) => top(r.box)));
     const inEdge = which === "head" ? y0 >= pageTop - 0.15 * ph : y1 <= pageBottom + 0.15 * ph;
     if (!short || !inEdge) break;
@@ -285,7 +346,7 @@ function edgeRows(segs, view, which) {
     // 두 줄 띠는 두 줄 모두 쪽 번호·작은 글씨여야 한다: 쪽 번호 아래 본문 첫 줄이 쪽 번호에 딸려 빠졌다(아스트라 검수)
     const number = g.some((r) => pure(r) || mixed(r)) && g.every((r) => pure(r) || mixed(r) || tiny(r));
     // 숫자만 있는 쪽 번호 띠는 다른 줄도 모두 숫자이거나 작은 글씨일 때만(아스트라 4차: 쪽 번호 ‘42’ 밑 ‘1 Introduction’까지 지움)
-    found.push({ rows: g, gap: gap / h, y0, y1, h, number, numberPure: g.some(pure) && g.every((r) => pure(r) || tiny(r)), pureRows: new Set(g.filter(pure)) });
+    found.push({ rows: g, gap: gap / h, y0, y1, h, long, number, numberPure: g.some(pure) && g.every((r) => pure(r) || tiny(r)), pureRows: new Set(g.filter(pure)) });
   }
   return found;
 }
@@ -311,6 +372,21 @@ function sameFurniture(a, b) {
   return nx + ny > 0 && (2 * both) / (nx + ny) >= 0.7;
 }
 
+/**
+ * 줄 앞·끝의 쪽 번호 후보(연도 아님)와 그것을 뺀 글(빈칸 없이). ‘21세기 … 비판 15’처럼 앞에도 숫자가 있으면 둘 다 후보다
+ */
+function edgeNumbers(text) {
+  const out = [];
+  for (const [tail, re] of [[false, /^\s*([0-9]{1,4})(?![0-9.)])/], [true, /(?<![0-9.])([0-9]{1,4})\s*$/]]) {
+    const m = re.exec(text);
+    if (!m || /^(19|20)\d\d$/.test(m[1])) continue;
+    const at = m.index + m[0].indexOf(m[1]);
+    out.push({ tail, n: Number(m[1]), rest: (text.slice(0, at) + text.slice(at + m[1].length)).replace(/\s/g, "") });
+  }
+  return out;
+}
+
+/** peers의 dist: 견주는 쪽이 이 쪽에서 몇 쪽 떨어졌는지(뒤가 +) */
 export function marginBands(segs, view, peers = [], memo = null) {
   const res = { header: null, footer: null };
   for (const which of ["head", "foot"]) {
@@ -321,7 +397,7 @@ export function marginBands(segs, view, peers = [], memo = null) {
       if (!memo.has(key)) memo.set(key, edgeRows(p.segs, p.view, which));
       return memo.get(key);
     };
-    const peerRows = peers.map(rowsOf);
+    const peerRows = peers.map((p) => ({ list: rowsOf(p), dist: p.dist }));
     // 두 줄짜리 머리말이 먼저 맞으면 그것을 쓴다(더 넓게 뺀다)
     for (const c of edgeRows(segs, view, which).reverse()) {
       // 되풀이되는 머리말은 높이만이 아니라 글도 같아야 한다(쪽 번호만 다름). 높이만 보면 쪽마다 같은 자리에서 끝나는
@@ -334,8 +410,15 @@ export function marginBands(segs, view, peers = [], memo = null) {
       // 되풀이는 줄마다 따로 견준다(두 줄을 합쳐 견주면 같은 학술지 이름 아래 ‘Methods’·‘Results’도 70% 넘게 같아 둘 다 지워졌다).
       // 큰 글씨 줄은 숫자까지 같아야 한다(앞뒤 쪽의 ‘Experiment 4’ 때문에 이 쪽 제목 ‘Experiment 2’가 지워짐, 아스트라 검수)
       const flat = (r) => (r.text || "").replace(/\s/g, "");
-      const rowsMatch = (a, b) => a.length === b.length && a.every((r) => b.some((q) => sameFurniture([r], [q]) && (!big || flat(r) === flat(q))));
-      const repeated = peerRows.some((list) => list.some((o) => Math.abs(o.y0 - c.y0) < 0.6 * c.h && Math.abs(o.y1 - c.y1) < 0.6 * c.h && rowsMatch(c.rows, o.rows)));
+      // 본문보다 글씨가 조금 큰 머리말(‘26 산업융합연구 제21권 제8호’)은 숫자까지 견주면 쪽 번호가 달라 되풀이를 놓쳤다(1.39). 앞뒤 쪽 번호가
+      // 쪽 거리만큼 다르면 같은 글로 본다(맥판과 같은 규칙)
+      const exact = (r, q, dist) => {
+        if (flat(r) === flat(q)) return true;
+        const near = edgeNumbers(q.text || "");
+        return dist !== undefined && edgeNumbers(r.text || "").some((a) => near.some((b) => a.tail === b.tail && b.n - a.n === dist && a.rest === b.rest));
+      };
+      const rowsMatch = (a, b, dist) => a.length === b.length && a.every((r) => b.some((q) => sameFurniture([r], [q]) && (!big || exact(r, q, dist))));
+      const repeated = peerRows.some(({ list, dist }) => list.some((o) => Math.abs(o.y0 - c.y0) < 0.6 * c.h && Math.abs(o.y1 - c.y1) < 0.6 * c.h && rowsMatch(c.rows, o.rows, dist)));
       const small = c.rows.every((r) => height(r.box) <= 0.92 * c.h);
       const apart = c.gap >= 1.0;
       // 표·그림 제목(‘[표 1] …’, ‘그림 2.’, ‘Table 3’)은 쪽 맨 위에 작은 글씨로 떨어져 있어도 본문이다(다음 쪽 위 표 제목이 빠짐, 71편 검사)
@@ -344,7 +427,7 @@ export function marginBands(segs, view, peers = [], memo = null) {
       if (caption) continue;
       // 글과 함께 쓴 쪽 번호(‘42 Max Horkheimer …’)는 앞뒤 쪽에 되풀이될 때만 머리말로 본다. 떨어져 있기만 하면 ‘1 Introduction’ 같은 번호 붙은 제목일 수 있다(아스트라 검수)
       const numberOk = c.number && c.numberPure;
-      if (!(repeated || (apart && !big && (numberOk || (c.gap >= 1.8 && small))))) continue;
+      if (!(repeated || (!c.long && apart && !big && (numberOk || (c.gap >= 1.8 && small))))) continue;
       if (which === "head") res.header = c.y0 - 0.1 * c.h;
       else res.footer = c.y1 + 0.1 * c.h;
       break;
@@ -376,17 +459,22 @@ export function orderDrops(pages, A, B, itemsOf, viewOf, near = null) {
     if (!segs.length) continue;
     const anchors = [A, B].filter((x) => x.page === page).map((x) => x.box);
     const gs = anchorGutters(segs, anchors);
-    const wides = gs.length ? splitAtGutters(segs, gs).filter((s) => columnIndex(s.box, gs) < 0).map((s) => s.box) : [];
+    const wides = crossing(segs, gs);
     const colOf = columnOf(segs, gs);
     // 견줄 쪽은 앞뒤 세 쪽까지만(아스트라 4차: 500쪽을 고르면 쪽마다 나머지 모든 쪽을 견줘 1.5초 넘게 멈춤)
-    const peerPages = multi ? [page - 3, page - 2, page - 1, page + 1, page + 2, page + 3].filter((q) => q >= 0 && (pages.includes(q) || (near && q < near.count))) : [];
-    const peers = peerPages.map((q) => ({ page: q, segs: peerSegs(q), view: viewOf(q) ?? viewOf(page) })).filter((x) => x.segs.length);
-    const band = multi ? marginBands(segs, viewOf(page), peers, edgeMemo) : { header: null, footer: null };
+    // 같은 쪽에서 왼쪽 단부터 오른쪽 단까지 고르면 왼쪽 단 아래 꼬리말과 오른쪽 단 위 머리말을 지나간다. 쪽을 넘길 때처럼 뺀다(1.39)
+    const colA = page === A.page ? colOf(A.box) : -1, colB = page === B.page ? colOf(B.box) : -1;
+    const turn = !multi && gs.length > 0 && colA >= 0 && colA < colB;
+    // 쪽을 넘긴 고르기도 앞쪽에서는 다음 단의 위를, 뒤쪽에서는 앞 단의 아래를 지나간다
+    const overTop = turn || (multi && colA >= 0 && colA < gs.length), overBottom = turn || (multi && colB > 0);
+    const peerPages = multi || turn ? [page - 3, page - 2, page - 1, page + 1, page + 2, page + 3].filter((q) => q >= 0 && (pages.includes(q) || (near && q < near.count))) : [];
+    const peers = peerPages.map((q) => ({ page: q, dist: q - page, segs: peerSegs(q), view: viewOf(q) ?? viewOf(page) })).filter((x) => x.segs.length);
+    const band = multi || turn ? marginBands(segs, viewOf(page), peers, edgeMemo) : { header: null, footer: null };
     // 시작·끝 글자가 머리말·꼬리말 안이면 그 띠는 지우지 않는다
     const inHeader = (b) => band.header !== null && bottom(b) >= band.header;
     const inFooter = (b) => band.footer !== null && top(b) <= band.footer;
-    const dropHeader = band.header !== null && page > A.page && !(B.page === page && inHeader(B.box));
-    const dropFooter = band.footer !== null && page < B.page && !(A.page === page && inFooter(A.box));
+    const dropHeader = band.header !== null && (page > A.page || (overTop && !inHeader(A.box))) && !(B.page === page && inHeader(B.box));
+    const dropFooter = band.footer !== null && (page < B.page || (overBottom && !inFooter(B.box))) && !(A.page === page && inFooter(A.box));
     const tests = [];
     // 여백에 세로로 쓴 글(쪽마다 찍힌 학술지 이름·논문 제목·주소)은 그 글 안에서 고른 것이 아니면 칠하지 않는다
     const hs = itemsOf(page).map((it) => height(it.box)).filter((h) => h > 0).sort((a, b) => a - b);
@@ -409,11 +497,66 @@ export function orderDrops(pages, A, B, itemsOf, viewOf, near = null) {
   return drops;
 }
 
+/**
+ * 단이 거꾸로 적힌 쪽(1.39). 편집 프로그램에서 단마다 글 상자를 따로 놓은 논문은 오른쪽 단이 왼쪽 단보다 먼저 적혀 있기도 하다. 그러면 브라우저가
+ * 잡은 범위(적힌 차례)에 두 단 사이 줄이 들지 않아, 참고문헌을 왼쪽 단부터 오른쪽 단까지 끌어도 양 끝만 칠해졌다.
+ * items: 그 쪽 조각(적힌 차례), a·b: 읽는 순서로 앞·뒤인 두 자리 { i: 조각 번호, box }(그 쪽에 없으면 null), dropOf: 그 쪽의 버릴 조각 함수를 주는 함수
+ * 돌려주는 것: 넣을 조각 묶음 [[처음 번호, 끝 번호], …]을 읽는 순서로. 적힌 차례대로인 쪽이면 null.
+ * 같은 쪽(a·b 모두 있음)이면 두 자리 사이 전부를, 쪽을 넘긴 고르기(하나만 있음)면 적힌 차례 범위에 통째로 빠진 단만 돌려준다
+ */
+export function reversedRuns(items, a, b, dropOf = () => null) {
+  if (a && b && a.i <= b.i) return null;
+  const segs = segments(items);
+  const gs = anchorGutters(segs, [a, b].filter(Boolean).map((x) => x.box));
+  const colOf = columnOf(segs, gs);
+  let picks;
+  if (a && b) {
+    // 가로지르는 줄 때문에 오른쪽 단 위가 왼쪽 단 아래보다 앞이 된 것은 단이 거꾸로 적힌 것이 아니다
+    const ca = colOf(a.box), cb = colOf(b.box);
+    if (ca >= 0 && cb >= 0 && ca > cb) return null;
+    const drop = dropOf() ?? (() => false);
+    picks = items.map((_, k) => k).filter((k) => k === a.i || k === b.i || !drop(items[k].box));
+  } else {
+    const at = a ?? b, c = colOf(at.box);
+    if (!gs.length || c < 0) return null;
+    // 본문 단인지: 줄 너비가 고른 단의 줄 너비만큼 되는지로 본다(한 단을 통째로 차지한 표·그림 글은 넣지 않는다)
+    const widthOf = (d) => median(segs.filter((s) => colOf(s.box) === d).map((s) => s.box[2] - s.box[0]));
+    const cols = new Map();
+    items.forEach((it, k) => {
+      const d = colOf(it.box);
+      if (d < 0 || (a ? d <= c : d >= c)) return;
+      const e = cols.get(d) ?? { all: 0, out: 0, ks: [] };
+      e.all += it.len;
+      if (a ? k < at.i : k > at.i) { e.out += it.len; e.ks.push(k); }
+      cols.set(d, e);
+    });
+    const missing = [...cols].filter(([d, e]) => e.all >= 200 && e.out >= 0.8 * e.all && widthOf(d) >= 0.6 * widthOf(c));
+    if (!missing.length) return null;
+    const drop = dropOf() ?? (() => false);
+    picks = missing.flatMap(([, e]) => e.ks).filter((k) => !drop(items[k].box)).sort((x, y) => x - y);
+  }
+  if (!picks.length) return null;
+  const wides = crossing(segs, gs);
+  const rel = (x, y) => relation(items[x].box, items[y].box, gs, wides, colOf);
+  // 적힌 차례로 이어진 조각끼리 묶되, 단이 바뀌거나 위로 되돌아가면 끊는다. 시작 자리 조각은 묶음의 처음, 끝 자리 조각은 묶음의 끝이 되게 한다
+  const runs = [];
+  for (const k of picks) {
+    const last = runs[runs.length - 1], prev = last?.[1];
+    if (last && prev === k - 1 && k !== a?.i && prev !== b?.i && colOf(items[k].box) === colOf(items[prev].box) && rel(k, prev) >= 0) last[1] = k;
+    else runs.push([k, k]);
+  }
+  return runs.sort((x, y) => {
+    if (x[0] === a?.i || y[1] === b?.i) return -1;
+    if (y[0] === a?.i || x[1] === b?.i) return 1;
+    return rel(x[0], y[0]) || x[0] - y[0];
+  });
+}
+
 /** 읽는 순서로 a 글자가 b 글자보다 뒤에 있는지(같은 쪽일 때 시작·끝이 뒤바뀌었는지 볼 때) */
 export function isAfter(a, b, items) {
   if (a.page !== b.page) return a.page > b.page;
   const segs = segments(items);
   const gs = anchorGutters(segs, [a.box, b.box]);
-  const wides = gs.length ? splitAtGutters(segs, gs).filter((s) => columnIndex(s.box, gs) < 0).map((s) => s.box) : [];
+  const wides = crossing(segs, gs);
   return relation(a.box, b.box, gs, wides, columnOf(segs, gs)) > 0;
 }

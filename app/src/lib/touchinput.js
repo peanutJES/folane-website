@@ -104,6 +104,11 @@ export function installTouchInput(reader) {
   document.addEventListener("pointermove", markPen, true);
   document.addEventListener("pointerup", markPen, true);
 
+  // 마우스(1.39): 웹판을 컴퓨터에서 쓰거나 태블릿에 마우스를 꽂으면, 이 층이 마우스 끌기를 가로막아 글이 골라지지 않았다.
+  // 글을 고르고 칠하는 도구를 든 동안 마우스가 움직이면 층을 비켜 윈도우판과 같은 길로 가고, 손가락·펜이 닿으면 되돌린다
+  const yieldToMouse = (e) => cap.classList.toggle("mouse", e.pointerType === "mouse" && reader.touchMode && TEXT_TOOLS.has(reader.tool));
+  for (const t of ["pointerover", "pointermove", "pointerdown"]) document.addEventListener(t, yieldToMouse, true);
+
   cap.addEventListener("pointerdown", (e) => {
     const pen = e.pointerType === "pen";
     const finger = e.pointerType === "touch";

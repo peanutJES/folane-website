@@ -3,10 +3,12 @@ import { el, iconEl, viewportRect } from "./lib/util.js";
 import { css, strongColor } from "./lib/colors.js";
 import { PAGED } from "./lib/util.js";
 import { attachThumb } from "./pageops.js";
+import { markHeading, renderFigures, renderMadeOutline } from "./figures.js";
 
 const MODES = [
   { key: "thumbs", title: "쪽", icon: "grid" },
   { key: "outline", title: "목차", icon: "outline" },
+  { key: "figures", title: "그림·표", icon: "figures" },
   { key: "marks", title: "표시", icon: "marks" },
   { key: "search", title: "찾기", icon: "search" },
 ];
@@ -31,6 +33,15 @@ export class Sidebar {
     window.yeobaek.on("library:changed", () => this.refreshLibrary());
     this.thumbCells = [];
     this.outline = null;
+    // 만든 목차에서 지금 읽는 절을 따라간다(1.39)
+    let soon = 0;
+    reader.container.addEventListener("scroll", () => { if (this.mode === "outline" && this.madeOutline && !soon) soon = setTimeout(() => { soon = 0; markHeading(this); }, 180); }, { passive: true });
+  }
+
+  /** 사이드바를 펴고 그 칸을 보인다 */
+  open(mode) {
+    this.reader.setSidebar(true);
+    this.setMode(mode);
   }
 
   async refreshLibrary() {
@@ -65,10 +76,12 @@ export class Sidebar {
   render() {
     for (const b of this.tabs.children) b.classList.toggle("on", b.dataset.mode === this.mode);
     this.content.replaceChildren();
+    this.madeOutline = null;
     this.observer?.disconnect();
     if (!this.reader.pdf) return;
     if (this.mode === "thumbs") this.renderThumbs();
     else if (this.mode === "outline") this.renderOutline();
+    else if (this.mode === "figures") renderFigures(this);
     else if (this.mode === "marks") this.renderMarks();
     else this.renderSearch();
   }
@@ -164,12 +177,10 @@ export class Sidebar {
 
   renderOutline() {
     const items = this.outline || [];
-    if (!items.length) {
-      this.content.append(empty("outline", "목차가 없습니다", "이 PDF에는 목차 정보가 들어 있지 않습니다."));
-      return;
-    }
+    // PDF에 목차가 없으면 본문에서 제목을 찾아 만든다(1.39)
+    if (!items.length) { renderMadeOutline(this); return; }
     const build = (nodes) => el("div", {}, nodes.map((n) => el("div", {},
-      el("div.row", { onclick: () => n.dest && this.reader.linkService.goToDestination(n.dest) }, el("div.clip", { text: n.title })),
+      el("div.row", { onclick: () => { if (n.dest) { this.reader.linkService.goToDestination(n.dest); this.reader.foldDrawer(); } } }, el("div.clip", { text: n.title })),
       n.items?.length ? el("div.outline-children", {}, build(n.items)) : null)));
     this.content.append(el("div.list", {}, build(items)));
   }

@@ -191,6 +191,17 @@ html.platform-android .penbar.in-ribbon { position: static; left: auto; right: a
   .toolbar.ribbon .title .sub { display: none; }
 }
 
+/* 집중 타이머가 도는 동안(1.39): 알약이 들어온 만큼 탭 사이를 좁혀 문서 이름 자리를 지킨다 */
+@media (max-width: 960px) and (min-width: 700px) {
+  .toolbar.ribbon .rb-top:has(.sy-pill:not(.hidden)) .rb-tab { padding: 7px 8px; }
+  .toolbar.ribbon .rb-top:has(.sy-pill:not(.hidden)) .title .sub { display: none; }
+  .toolbar.ribbon .rb-top:has(.sy-pill:not(.hidden)) .title { margin: 0 2px; }
+}
+@media (max-width: 799px) and (min-width: 700px) {
+  .toolbar.ribbon .rb-top .sy-pill { padding: 0 7px; }
+  .toolbar.ribbon .rb-top .sy-pill .t { display: none; } /* 고리만 남긴다. 누르면 남은 시간이 보인다 */
+}
+
 /* ---------- 1.38.9 색 줄·굵기 자리·지우개 영역/획 ----------
    색이 늘면 색 줄만 옆으로 넘기고(양 끝 흐림), 굵기 조절은 어느 너비에서든 제자리에 보인다 */
 .swatch-strip { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden;

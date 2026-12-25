@@ -100,16 +100,17 @@ export function checkReadOrder({ maxPages, mark = false }) {
         }
         if (!ok) { spill++; if (spillText.length < 3) spillText.push(`${page}:${Math.round(r.left)},${Math.round(r.top)}-${Math.round(r.right)},${Math.round(r.bottom)}`); }
       }
-      let miss = 0, outFlow = 0;
+      let miss = 0, outFlow = 0, outLeft = 0; // outLeft: 적힌 차례 범위 밖이라 안 칠한 줄(단이 거꾸로 적힌 쪽이면 0이어야 한다)
       const missText = [];
       // PDF에 적힌 순서상 고른 범위 밖에 있는 줄(끝 글자보다 뒤에 적힌 표·그림 설명)은 일부러 넣지 않는다 → 빠진 줄로 세지 않고 따로 센다
       const rg = getSelection().rangeCount ? getSelection().getRangeAt(0) : null;
       for (const l of between) {
-        if (rg && l.items && !l.items.some((o) => rg.intersectsNode(o.s))) { outFlow++; continue; }
+        const away = rg && l.items && !l.items.some((o) => rg.intersectsNode(o.s));
         const cov = rects.some(({ page, r }) => page === l.page && Math.min(r.bottom, l.bottom) - Math.max(r.top, l.top) > 0.5 * l.h && Math.min(r.right, l.right) - Math.max(r.left, l.left) > 0.5 * (l.right - l.left));
+        if (away) { outFlow++; if (!cov) outLeft++; continue; }
         if (!cov) { miss++; if (missText.length < 3) missText.push(`${l.page}:${Math.round(l.left)},${Math.round(l.top)}-${Math.round(l.right)}:${(l.text || "").slice(0, 30)}`); }
       }
-      return { kind, page0, page1, spill, margin, marginText, marginContent, contentText, miss, missText, outFlow, between: between.length, rects: rects.length, spillText, text: (info?.text || "").slice(0, 60), dbg: (spill || miss) ? JSON.stringify(R.readOrderLast ?? null).slice(0, 300) : undefined };
+      return { kind, page0, page1, spill, margin, marginText, marginContent, contentText, miss, missText, outFlow, outLeft, flow: !!R.flowNow, between: between.length, rects: rects.length, spillText, text: (info?.text || "").slice(0, 60), dbg: (spill || miss) ? JSON.stringify(R.readOrderLast ?? null).slice(0, 300) : undefined };
     };
     for (let p = 0; p < n; p++) {
       const P = await get(p);

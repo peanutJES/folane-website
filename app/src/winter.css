@@ -1,0 +1,49 @@
+/* 겨울 테마(1.39). winter.js가 html에 winter · winter-library · winter-reader를 단다. 철이 지나면 이 규칙은 하나도 걸리지 않는다 */
+.winter-sky { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.snowcap { position: absolute; pointer-events: none; z-index: 1; transform-origin: 50% 100%; }
+.snowcap.fall { transform: translateY(13px) rotate(1.5deg); opacity: 0; transition: transform .6s cubic-bezier(.45, .02, .85, .55), opacity .5s ease-in .1s; }
+.snow-host { position: relative; }
+
+/* ---------- 라이브러리·시작 화면: 옅은 겨울 하늘, 눈은 글 뒤로 ---------- */
+html.winter-library { --winter-sky: linear-gradient(180deg, #d2e1f3 0%, #dfeaf7 38%, #ebf2fa 74%, #e6eef8 100%); --text-2: #5c6069; --text-3: #717782; }
+html.winter-library body { background: var(--winter-sky); }
+html.winter-library .lib-sidebar { background: rgba(255, 255, 255, .22); }
+html.winter-library .lib-detail { background: rgba(255, 255, 255, .3); }
+html.winter-library .lib-head { border-bottom-color: rgba(96, 128, 168, .18); }
+html.winter-library .lib-sidebar, html.winter-library .lib-side-foot { border-color: rgba(96, 128, 168, .18); }
+/* 눈송이 단추는 켜져 있어도 조용하게(파란 동그라미가 도구 막대에서 튀지 않게) */
+html.winter-library .toolbar:not(.ribbon) .icon-btn.on { background: rgba(0, 113, 227, .1); color: var(--accent); box-shadow: none; }
+html.winter-library .lib-file:hover, html.winter-library .lib-place:hover:not(.on) { background: rgba(255, 255, 255, .55); }
+html.winter-library .lib-search, html.winter-library .lib-add input { background: rgba(255, 255, 255, .78); }
+
+/* ---------- 문서 화면: 쪽 바깥 자리에만 ---------- */
+html.winter-reader { --page-bg: #dfe7f1; }
+/* 메모 칸: 눈은 칸 바탕 바로 위, 메모와 안내 글 아래 */
+html.winter-reader .rail { isolation: isolate; }
+html.winter-reader .rail > .winter-sky { z-index: -1; }
+html.winter-reader .stage { background: linear-gradient(180deg, #d9e4f1 0%, #e3ebf4 100%); }
+html.winter-reader .pdfViewer .page::before {
+  content: ""; position: absolute; left: 1px; right: 1px; top: -7px; height: 9px; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='9' viewBox='0 0 300 9'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='.2' stop-color='%23fff'/%3E%3Cstop offset='1' stop-color='%23e9f1fa'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23g)' d='M0 9V4.2C14 2.4 26 1.6 41 2.3S66 4.6 82 3.9s24-3 41-3.1 27 2.6 44 2.9 25-2.2 42-2.4 26 2.9 43 3S289 5.6 300 4.2V9z'/%3E%3C/svg%3E") 0 100% / 300px 9px repeat-x;
+  border-radius: 7px 7px 0 0 / 6px 6px 0 0;
+  filter: drop-shadow(0 -.5px .6px rgba(96, 128, 168, .35));
+  transform-origin: 50% 100%; animation: winter-pile 100s cubic-bezier(.2, .7, .3, 1) both;
+}
+@keyframes winter-pile { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
+
+@media (prefers-color-scheme: dark) {
+  html.winter-library:not([data-theme="light"]) { --winter-sky: linear-gradient(180deg, #131d2b 0%, #18212e 46%, #1c1f25 100%); --text-2: #a9adb6; --text-3: #8d929c; }
+  html.winter-library:not([data-theme="light"]) .lib-sidebar { background: rgba(255, 255, 255, .03); }
+  html.winter-library:not([data-theme="light"]) .lib-detail { background: rgba(255, 255, 255, .05); }
+  html.winter-library:not([data-theme="light"]) .lib-file:hover, html.winter-library:not([data-theme="light"]) .lib-place:hover:not(.on) { background: rgba(255, 255, 255, .08); }
+  html.winter-library:not([data-theme="light"]) .lib-search, html.winter-library:not([data-theme="light"]) .lib-add input { background: rgba(255, 255, 255, .08); }
+  html.winter-reader:not([data-theme="light"]) { --page-bg: #18202b; }
+  html.winter-reader:not([data-theme="light"]) .stage { background: linear-gradient(180deg, #141c27 0%, #1a212b 100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.winter-reader .pdfViewer .page::before { animation: none; }
+  .snowcap.fall { transition: none; }
+}
+
+/* 겨울: 공부 기록·복습 카드 칸도 하늘 위에 판만 떠 있게(1.39) */
+html.winter-library .sy-content { background: transparent; }

@@ -132,13 +132,14 @@ const topics = [
     "폴더가 연결돼 있으면 구름 단추로 지금 문서를 분류에 넣습니다. 고친 것을 저장한 뒤 사본을 넣고 그 사본을 엽니다(원본은 그대로). 파일 → ‘라이브러리 폴더에 넣기…’로도 넣습니다.",
     "문서가 라이브러리 안에 있으면 구름에 체크 표시가 나옵니다. 그 뒤로는 저장할 때마다 구글 드라이브·OneDrive 앱이 다른 기기와 자동으로 동기화합니다."]],
 ];
-const shortcuts = [["V", "선택"], ["H", "하이라이트"], ["U", "밑줄"], ["X", "취소선"], ["P", "펜"], ["N", "메모"], ["E", "지우개"], ["R", "자 꺼내기·넣기"], ["Delete", "고른 표시 지우기"],
+const shortcuts = [["V", "선택"], ["H", "하이라이트"], ["U", "밑줄"], ["X", "취소선"], ["P", "펜"], ["N", "메모"], ["E", "지우개"], ["R", "자 꺼내기·넣기"], ["L", "줄 따라 읽기 켜고 끄기"], ["Delete", "고른 표시 지우기"],
   [`${mod}+Shift+A`, "인공지능에 물어보기 칸"], [`${mod}+Shift+2`, "두 쪽씩 보기 켜고 끄기"], [`${mod}+Shift+H`, "표시 모두 숨기기·보이기"], ["Ctrl+Tab", "다음 탭"], [`${mod}+W`, "탭 닫기"], ["Esc", "선택 풀기"], [`${mod}+Z`, "되돌리기"], [`${mod}+ + / −`, "확대·축소"], ["F1", "사용 방법"]];
 
 const groups = [
   ["start", "문서 열기·정리"],
   ["drive", "Google Drive"],
   ["reading", "읽기·찾기"],
+  ["study", "공부"],
   ["notes", "표시·메모"],
   ["ai", "AI·번역"],
   ["tools", "문서 편집·도구"],
@@ -185,6 +186,44 @@ docTopics.push({
     "결과에 무료 원문이 있으면 바로 열 수 있습니다. 책은 연결된 서점 페이지에서 확인합니다.",
   ],
 });
+// 공부 도구와 겨울 화면(1.39)
+docTopics.push(
+  { group: "study", title: "집중 타이머", gif: "assets/study-timer.gif", gifAlt: "‘집중 타이머’에서 25분을 골라 시작하자 툴바에 남은 시간이 나타나는 모습", lines: [
+    "‘공부’ 탭의 ‘집중 타이머’에서 25분·50분·90분을 고르거나 5분부터 180분까지 직접 정합니다.",
+    "남은 시간은 툴바에 보입니다. 누르면 잠시 멈추거나 끝낼 수 있습니다. 다른 문서로 옮기거나 Folane을 껐다 켜도 이어집니다.",
+    "끝나면 소리 없이 알립니다. 5분 쉴지 이어서 할지 고릅니다.",
+  ] },
+  { group: "study", title: "공부 기록", lines: [
+    "‘공부’ 탭이나 라이브러리 왼쪽의 ‘공부 기록’에서 오늘 읽은 시간과 목표, 이번 주 기록, 많이 읽은 문서를 봅니다. 라이브러리 목록에는 문서마다 읽은 쪽 수가 나옵니다.",
+    "문서 창이 앞에 있고 2분 안에 움직임이 있었을 때만 시간을 셉니다. 한 쪽을 10초 넘게 보면 읽은 쪽으로 적습니다.",
+    "기록과 카드는 이 기기와 라이브러리 폴더에 저장합니다. 개발자에게 보내지 않습니다. 여러 기기가 같은 라이브러리 폴더를 쓰면 기록을 합칩니다.",
+  ] },
+  { group: "study", title: "그림·표 모아 보기와 목차 만들기", gif: "assets/study-figures.gif", gifAlt: "‘그림·표’를 누르자 문서의 그림과 표가 옆에 모이고, 본문의 ‘그림 1’을 누르자 그 자리에서 그림이 뜨는 모습", lines: [
+    "‘공부’ 탭의 ‘그림·표’를 누르면 문서의 그림과 표가 제목과 함께 사이드바에 모입니다. 하나를 누르면 그 자리로 갑니다.",
+    "본문의 ‘그림 3’이나 ‘Table 2’를 누르면 쪽을 옮기지 않고 그림을 봅니다.",
+    "PDF에 목차가 없으면 본문에서 장·절 제목을 찾아 목차를 만들고, 지금 읽는 절을 표시합니다.",
+    "글자 정보가 없는 스캔 PDF는 글자를 인식한 뒤에 찾습니다. 제목이 ‘그림 1’처럼 적히지 않은 그림은 찾지 못합니다.",
+  ] },
+  { group: "study", title: "복습 카드", gif: "assets/study-cards.gif", gifAlt: "본문의 말을 끌어 고르고 ‘복습 카드’를 눌러 빈칸 카드를 만든 뒤, ‘복습하기’에서 답을 확인하는 모습", lines: [
+    "외울 말을 끌어 고르고 막대의 ‘복습 카드’를 누릅니다. 그 말을 빈칸으로 두거나 질문과 답을 직접 적습니다.",
+    "‘복습하기’를 누르면 오늘 풀 카드가 나옵니다. 답을 보고 ‘몰랐음’·‘애매함’·‘알았음’ 가운데 고르면 다음에 물을 날이 정해집니다.",
+    ...(mobile ? [] : ["복습할 때 스페이스를 누르면 답이 보이고, 1·2·3으로 고릅니다."]),
+    "카드 아래 문서 이름을 누르면 카드를 만든 문장으로 갑니다. ⋯ 메뉴에서는 카드를 고치거나 지웁니다. 만든 카드는 ‘카드 보기’에 모입니다.",
+    "AI가 만든 외우기 카드는 ‘복습에 넣기’를 누르면 함께 풉니다.",
+  ] },
+  { group: "study", title: "줄 따라 읽기", gif: "assets/study-readline.gif", gifAlt: "‘줄 따라 읽기’를 켜자 읽는 줄만 밝고 위아래가 옅어지는 모습", lines: mobile ? [
+    "‘공부’ 탭의 ‘줄 따라 읽기’를 누르면 읽는 줄만 밝게 두고 위아래를 가립니다.",
+    "오른쪽 손잡이를 끌어 밝은 줄을 옮깁니다. 단추를 한 번 더 누르면 꺼집니다.",
+  ] : [
+    "‘공부’ 탭의 ‘줄 따라 읽기’나 L 키를 누르면 마우스가 있는 줄만 밝게 두고 위아래를 가립니다. 한 번 더 누르거나 Esc를 누르면 꺼집니다.",
+    "글을 끌어 고르고 표시하는 일은 켠 채로 할 수 있습니다.",
+  ] },
+  { group: "start", title: "겨울 화면", gif: "assets/winter-theme.gif", gifAlt: "라이브러리에 눈이 내리고 아이콘과 단추에 눈이 쌓인 모습", lines: [
+    "12월과 1월에는 라이브러리와 시작 화면, 문서 쪽 바깥에 눈이 내립니다. 기기 날짜를 보고 저절로 켜고 끕니다.",
+    "라이브러리는 위쪽 눈송이 단추, 문서는 ‘보기’ 탭의 ‘눈 내리기’, 시작 화면은 상태 줄의 ‘겨울 테마’로 끕니다. 끄면 그 겨울에만 꺼지고 다음 12월에 다시 켜집니다.",
+    "기기에서 ‘동작 줄이기’를 켰으면 눈은 내리지 않고 쌓인 눈만 보입니다.",
+  ] },
+);
 
 const $ = (id) => document.getElementById(id);
 const index = $("help-index");
@@ -212,6 +251,15 @@ for (const [id, name] of groups) {
     details.append(summary);
     const list = guide.element(topic.numbered ? "ol" : "ul");
     for (const line of topic.lines) list.append(guide.element("li", "", line));
+    // 움직이는 그림과 ‘다시 보기’: 접어 둔 동안에는 받지 않는다
+    if (topic.gif) {
+      const img = guide.element("img"); img.alt = topic.gifAlt ?? ""; img.width = 840; img.height = 520; img.decoding = "async";
+      const again = guide.element("button", "help-gif-again", "다시 보기"); again.type = "button";
+      const play = () => { img.src = topic.gif + "?r=" + Date.now(); };
+      again.addEventListener("click", play);
+      details.addEventListener("toggle", () => { if (details.open && !img.src) play(); });
+      const box = guide.element("div", "help-gif"); box.append(img, again); details.append(box);
+    }
     if (topic.note) {
       const helpNote = guide.element("p", "help-topic-note", topic.note);
       details.append(list, helpNote);
