@@ -31,7 +31,11 @@
   }
 
   /** 한 프로젝트를 고칠 때 쓰는 도우미: 고친 시각을 새로 찍는다 */
-  function touch(p, now = new Date()) { return { ...p, updated: now.toISOString() }; }
+  /** 고친 시각을 적는다. 합칠 때 늦은 쪽이 남으므로, 다른 기기의 시계가 앞서 있어도 이번에 고친 것이 남게 그 시각보다 늦게 적는다(1.40) */
+  function touch(p, now = new Date()) {
+    const last = Date.parse(p.updated) || 0;
+    return { ...p, updated: new Date(Math.max(now.getTime(), last + 1)).toISOString() };
+  }
 
   /**
    * docs: 들어 있는 문서, gone: 뺀 문서의 자리와 뺀 시각(agy 검수: 두 기기가 같은 프로젝트를 고칠 때 한쪽이 넣은 문서가
@@ -95,7 +99,9 @@
     for (const p of [...a, ...b]) {
       const had = byId.get(p.id);
       if (!had) { byId.set(p.id, p); continue; }
-      const newer = time(p.updated) >= time(had.updated) ? p : had;
+      // 시각이 같으면 지운 쪽을 남긴다. 시계가 늦은 두 기기에서 고치기와 지우기가 같은 시각으로 적힐 수 있다(touch)
+      const later = time(p.updated) - time(had.updated);
+      const newer = later > 0 || (later === 0 && !had.deleted) ? p : had;
       byId.set(p.id, { ...newer, ...mergeDocs(had, p, now) });
     }
     const projects = [...byId.values()]

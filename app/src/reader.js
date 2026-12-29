@@ -3,7 +3,7 @@
 import { pdfjsLib, PDF_RESOURCES } from "./pdfjs-setup.js";
 import { watchToolbar } from "./glass.js";
 import { PDFViewer, EventBus, PDFLinkService, PDFFindController } from "../node_modules/pdfjs-dist/web/pdf_viewer.mjs";
-import { el, iconEl, iconButton, viewportRect, debounce, uuid, cleanText, termText, findTerm, store, save as saveSetting, save, PAGED, PICTURE } from "./lib/util.js";
+import { el, iconEl, iconButton, viewportRect, debounce, uuid, cleanText, termText, findTerm, store, save as saveSetting, save, PAGED, PICTURE, lockForClose } from "./lib/util.js";
 import { preparePicture, initialSize, openInsertMenu } from "./picture.js";
 import { COLORS, PEN, colorByKey, colorFor, css, nearest } from "./lib/colors.js";
 import { PenBar, EraserBar, widthButtons, widthControl } from "./penbar.js";
@@ -27,7 +27,8 @@ import { LiveCaption } from "./lib/livecaption.js";
 import { applyLayout, openCustomize, fitToolbar } from "./toolbarlayout.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
 import { remapMarks, confirmPage, askMoveTarget } from "./pageops.js";
-import { Ribbon, ribbonMode, aiStar, ribbonCatalog, ribbonHidden, setRibbonHidden } from "./ribbon.js";
+import { Ribbon, ribbonMode, aiStar, ribbonCatalog, ribbonHidden, setRibbonHidden, hiddenTabItems } from "./ribbon.js";
+import { setTabHidden, studyHidden } from "./lib/ribbontabs.js";
 import { Guide } from "./guide.js";
 import { readableText } from "./lib/readable.js";
 import { brandIcon, brandIcons } from "./lib/ai.js";
@@ -246,7 +247,7 @@ export class Reader {
     this.guide = new Guide(this);
     this.refreshAIBadge();
     window.yeobaek.translate?.settings?.().then((t) => { this.langs = t.langs; this.selTarget = t.selTarget ?? "ko"; }).catch(() => {});
-    if (!this.info?.selftest) setTimeout(() => this.guide.offer(), 1500);
+    if (!this.info?.selftest && !this.info?.checking) setTimeout(() => this.guide.offer(), 1500);
   }
 
   emitGuide(name) { this.guide?.emit(name); }
@@ -374,7 +375,9 @@ export class Reader {
     applyLayout(this);
     this.uiBuilt = true;
     if (!this.ribbon) watchToolbar(toolbar);
-    this.viewerDiv = el("div.pdfViewer", { id: "viewer" });
+    // lang(1.40): pdf.js는 글자 층 너비를 PDF에 적힌 언어(없으면 빈 값)의 글꼴로 잰다. 화면 언어(ko)를 물려받으면 serif·sans-serif가 한글 글꼴로 그려져
+    // 글자 층이 실제 글자보다 36%까지 넓거나 좁아졌다(논문 86편 검사). 그래서 끌어 고른 끝 글자가 빠지거나 옆 글자까지 칠해졌다. 문서를 열면 loadPdf가 그 문서의 언어로 바꾼다
+    this.viewerDiv = el("div.pdfViewer", { id: "viewer", lang: "" });
     this.container = el("div", { id: "viewerContainer", tabindex: "0" }, this.viewerDiv);
     this.capture = el("div.capture");
     this.floatLayer = el("div.float-layer");
@@ -877,6 +880,7 @@ export class Reader {
     this.rail.render();
     // 새 노트(2026-11-03): Folane 노트면 마지막 쪽 아래에 ‘쪽 더하기’ 단추. 노트는 글자 없는 종이라 스캔 PDF로 보지 않는다
     const md = await pdf.getMetadata().catch(() => null);
+    if (this.pdf === pdf) this.viewerDiv.lang = md?.info?.Language || "";
     // 1.22: Folane 번역본이면 원문·번역 문단 짝(고른 글 막대의 ‘원문 보기’)
     this.closeSourceCard?.();
     this.sourceCardPlace = null;
@@ -2037,7 +2041,9 @@ export class Reader {
     const text = join(raw);
     // 쪽을 넘겨 고르면 범위가 그 사이 쪽의 표시 층(글상자 글)도 지나므로 글자 층 글만 다시 모은다
     const kept = flow || drop.size || byPage.size > 1 ? join(ranges.map((r) => this.rangeTextWithout(r, drop)).join("\n")) : text;
-    return { text: kept || text, parts };
+    // 쪽을 넘겨 골랐으면 쪽마다의 글도 준다: 글자 정보가 깨진 PDF에서 쪽마다 따로 읽어 잇는다(screenTextNow, 1.40)
+    const partTexts = !fast && parts.length > 1 ? parts.map((p) => join(ranges.map((r) => this.rangeTextWithout(r, drop, p.page)).join("\n"))) : null;
+    return { text: kept || text, parts, ...(partTexts ? { partTexts } : {}) };
   }
 
   /**
@@ -2347,7 +2353,7 @@ export class Reader {
   }
 
   /** 고른 범위의 글 가운데 drop(쪽마다 버릴 상자인지 묻는 함수)에 걸린 조각을 뺀 글 */
-  rangeTextWithout(range, drop) {
+  rangeTextWithout(range, drop, only = null) {
     const w = document.createTreeWalker(range.commonAncestorContainer.nodeType === Node.TEXT_NODE ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     let out = "";
     const piece = document.createRange();
@@ -2361,6 +2367,7 @@ export class Reader {
       piece.setStart(n, a); piece.setEnd(n, b);
       const r0 = piece.getBoundingClientRect();
       const page = this.pageAt(r0.left + r0.width / 2, r0.top + r0.height / 2);
+      if (only !== null && page !== only) continue;
       const test = drop.get(page);
       if (test && r0.width > 0 && test(this.clientRectToPdf(page, this.fitToGlyphs(n, r0)))) continue;
       out += n.data.slice(a, b);
@@ -2766,7 +2773,7 @@ export class Reader {
         return citationIn(t) ? iconButton("moveTo", "참고문헌 항목으로 가기", () => this.barRefJump()) : null;
       },
       // 1.39: 고른 말이 답이 되는 빈칸 카드, 또는 묻고 답하기 카드
-      card: () => hasText ? iconButton("cards", "복습 카드 만들기 (고른 말을 가리고 나중에 다시 묻습니다)", () => this.barCard()) : null,
+      card: () => hasText && !studyHidden() ? iconButton("cards", "복습 카드 만들기 (고른 말을 가리고 나중에 다시 묻습니다)", () => this.barCard()) : null,
       lookup: () => hasText ? iconButton("lookup", "위키백과에서 찾아보기", () => this.barLookup()) : null,
       papers: () => hasText ? iconButton("docSearch", "관련 논문 찾기 (참고문헌·각주 표기를 고르면 그 문헌을 찾습니다)", () => this.barPapers()) : null,
       ai: () => hasText ? iconButton("sparkle", "인공지능에 물어보기 (이 문서 문맥으로 설명)", () => this.barAI()) : null,
@@ -2811,10 +2818,11 @@ export class Reader {
     if (this.bar.type === "mark") { this.setColor(this.bar.id, key); this.positionBar(true); return; }
     this.colorKey = key;
     saveSetting("color", key);
-    this.applyMarkup("highlight", this.bar, key);
+    const sel = this.bar, made = this.applyMarkup("highlight", sel, key);
     this.refreshChrome();
     this.hideBar();
     this.clearSelection();
+    this.fixMarkText(made.id, sel); // 글자 정보가 깨진 문서면 화면 글자로 고친다(다른 칠하기와 같게, 1.40)
   }
 
   /** 고른 글이 걸친 줄을 본문에서 고친다(글자 도구, 1.11) */
@@ -3527,7 +3535,7 @@ export class Reader {
   hiddenRibbon() {
     if (!this.ribbon) return [];
     const names = new Map(ribbonCatalog(this).flatMap((t) => t.items.map((it) => [it.id, it.label])));
-    return ribbonHidden().filter((id) => names.has(id)).map((id) => ({ id, label: names.get(id) }));
+    return [...hiddenTabItems(), ...ribbonHidden().filter((id) => names.has(id)).map((id) => ({ id, label: names.get(id) }))];
   }
 
   speakMenu(event) {
@@ -4758,6 +4766,25 @@ export class Reader {
     return { text: "", how: "layer" };
   }
 
+  /** 고른 칸을 화면 글자로 읽는다. 쪽을 넘겨 골랐으면 쪽마다 읽어 잇는다(1.40: 첫 쪽만 읽은 글로 전체를 바꿔 뒤쪽 글이 사라졌다) */
+  async readParts(sel, layer) {
+    const { readSelection } = await import("./ocr.js");
+    // 읽는 사이 쪽 차례가 바뀌면 다른 쪽을 읽게 되므로, 읽던 PDF로 끝까지 읽고 바뀐 뒤의 결과는 쓰지 않는다(1.40)
+    const pdf = this.pdf, gen = this.docGen ?? 0, moved = () => (this.docGen ?? 0) !== gen;
+    const parts = sel.parts.filter((p) => p?.rects?.length);
+    if (parts.length < 2) { const t = await readSelection(pdf, sel.parts[0], layer).catch((e) => { if (moved()) return layer; throw e; }); return moved() ? layer : t; }
+    const texts = sel.partTexts?.length === sel.parts.length ? sel.parts.map((p, i) => [p, sel.partTexts[i]]).filter(([p]) => p?.rects?.length).map(([, t]) => t) : null;
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const t = (await readSelection(pdf, parts[i], texts?.[i] ?? "").catch((e) => { if (moved()) return ""; throw e; })).trim();
+      if (moved()) return layer;
+      // 읽지 못한 쪽이 있는데 그 쪽의 원래 글을 모르면(칠해 둔 표시) 원래 글을 그대로 둔다
+      if (!t && !texts) return layer;
+      if (t) out.push(t);
+    }
+    return out.join(" ") || layer;
+  }
+
   async screenTextNow(sel, layer) {
     // 1.29.1(스토어 화면 사진을 찍다 찾음: ‘필터 버블’이 ‘블이’로 바뀜): 전에는 고른 자리 하나만 글자 인식해 견주고,
     // 짧은 낱말을 잘못 읽으면 멀쩡한 문서도 깨졌다고 판정했다. 이제 그 쪽 전체를 한 번 글자 인식해 쪽 글끼리 견준다.
@@ -4769,8 +4796,8 @@ export class Reader {
       else this.brokenLayer = await this.judgeLayer(sel.parts[0].page);
     }
     if (this.brokenLayer !== true) return layer;
-    const { readSelection } = await import("./ocr.js");
-    const text = await readSelection(this.pdf, sel.parts[0], layer);
+    const gen = this.docGen ?? 0, text = await this.readParts(sel, layer);
+    if ((this.docGen ?? 0) !== gen) return layer;
     this.screenCache = { layer, page: sel.parts[0].page, text };
     return text;
   }
@@ -5339,7 +5366,7 @@ export class Reader {
     });
     y.on("ui:voice-note", (dictate) => this.voiceNoteHere(dictate));
     y.on("ui:toolbar-customize", () => openCustomize(this));
-    y.on("ui:ribbon-show", (id) => { setRibbonHidden(ribbonHidden().filter((x) => x !== id)); this.ribbon?.renderTools(); });
+    y.on("ui:ribbon-show", (id) => { if (String(id).startsWith("tab:")) { setTabHidden(id.slice(4), false); this.ribbon?.setTab(id.slice(4)); return; } setRibbonHidden(ribbonHidden().filter((x) => x !== id)); this.ribbon?.renderTools(); });
     y.on("ui:obsidian-settings", () => openObsidianSheet(this, { settingsOnly: true }));
     y.on("ui:guide", () => this.guide.start());
     // 예전 툴바(떠 있는 막대)에서는 ‘공부’ 탭이 없어 더 보기 메뉴로 연다(1.39)
@@ -5366,8 +5393,9 @@ export class Reader {
     y.on("ui:ai", () => this.aiPanel.toggle(true));
     y.on("ai:changed", () => { this.aiPanel.refresh(); this.refreshAIBadge(); });
     // 닫기·떠나기가 보낸 저장 부탁에는 번호가 붙어 온다. 답에 같은 번호를 붙여, 앞서 뒤에서 한 저장의 답을 닫기의 답으로 받지 않게 한다(아스트라 25차)
-    y.on("doc:flush", async (requestId = null) => {
-      let ok = true;
+    y.on("doc:flush", async (requestId = null, closing = false) => {
+      let ok = true, saved = false;
+      if (closing) lockForClose();
       // 쪽 편집이 아직 화면에 들어오지 않았으면 끝날 때까지 기다렸다 저장하므로, 닫는 쪽에 시간을 더 달라고 알린다(아스트라 21차)
       if (this.pageEditing || this.swapping) {
         try { y.flushHold?.(); } catch {}
@@ -5379,10 +5407,16 @@ export class Reader {
         // 큰 PDF는 새 표시를 써 넣는 데 4초를 넘기기도 한다(안드로이드 에뮬레이터 3 MB 논문 5.1초). 저장을 시작했다고 알려
         // 닫기가 4초 만에 저장을 끊지 않게 한다. 화면이 멈춰 아무 답도 없을 때만 4초 뒤에 닫힌다(2026-12-14 최종 점검)
         try { y.flushHold?.(); } catch {}
-        const r = await this.saveNow();
-        if (r?.ok === false && !r.source && !this.docMismatch) ok = false;
+        // 저장하는 사이 또 칠했으면 그것까지 저장한다. 세 번을 해도 남으면 저장하지 못했다고 답해 닫는 쪽이 묻게 한다(1.40)
+        for (let i = 0; i < 3 && this.dirty(); i++) {
+          const r = await this.saveNow();
+          if (r?.ok !== false) { saved = true; continue; }
+          if (!r.source && !this.docMismatch) ok = false;
+          break;
+        }
+        if (this.dirty() && !this.doc.source && !this.docMismatch) ok = false;
       }
-      y.flushed(ok, requestId);
+      y.flushed(ok, requestId, saved);
     });
   }
 

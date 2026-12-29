@@ -31,7 +31,7 @@ const GUIDES = [
       { target: (r) => r.floatTools?.isConnected ? r.floatTools.querySelector(".tf-grip") : r.toolbarEl, title: "도구 막대를 원하는 곳에", text: "툴바 꾸미기에서 그리기 도구를 ‘떠 있는 막대’로 꺼내면 ⠿를 끌어 화면 어디에나 둘 수 있습니다. ⇄로 가로·세로를 바꾸고 –로 작게 접습니다. 휴대폰은 툴바를 화면 아래로도 옮깁니다.", wait: "toolbar:changed", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() } },
       { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); if (window.innerWidth <= 700) { r.setMargin(false); r.aiPanel.toggle(false); } }, target: (r) => r.stage, title: "글을 골라 보십시오", text: "문서에서 글을 끌어 골라 보십시오.", wait: "bar:shown", act: { label: "첫 줄을 대신 고르기", run: (r) => r.selectFirstLine() } },
       { target: (r) => r.barEl?.querySelector('[aria-label^="AI로 번역"]'), title: "번역할 말 고르기", text: "번역 단추를 누르면 메모 카드에 번역이 나오고, 카드의 ‘→ 한국어’ 칸에서 다른 말로 바꾸면 다시 번역합니다. 고른 말은 다음 번역에도 씁니다(AI 설정 › 고른 글 번역).", click: true },
-      { target: (r) => r.railEl, title: "도식은 달라고 할 때만", text: "AI 답 아래 ‘도식으로 보기’·‘예를 들어 줘’·‘더 쉽게’·‘한 줄로’를 누르면 그렇게 다시 풀어 줍니다. 메모는 이제 메모 칸 맨 위부터 차곡차곡 쌓입니다(보기 메뉴에서 바꿉니다).", next: "완료" },
+      { target: (r) => r.railEl, title: "도식은 달라고 할 때만", text: "AI 답 아래 ‘도식으로 보기’·‘예시 보기’·‘쉽게 풀기’·‘한 줄 요약’을 누르면 그렇게 다시 풀어 줍니다. 메모는 이제 메모 칸 맨 위부터 차곡차곡 쌓입니다(보기 메뉴에서 바꿉니다).", next: "완료" },
     ],
   },
   // 1.21.18(사용자 지적 “새 기능 따라 하기가 왜 1.16에서 멈춤?”): 1.17~1.21에서 손에 닿는 것을 모아 한 번에. 앞으로 판이 올라가면 여기에 한 묶음씩 더한다
@@ -81,7 +81,7 @@ const GUIDES = [
       { target: (r) => r.ribbon?.toolsEl ?? r.toolbarEl, title: "안 쓰는 단추는 빼 두기", text: "단추를 오른쪽 클릭해 ‘툴바에서 빼기’를 누르면 그 단추가 빠집니다. 툴바 꾸미기 창에서는 분류마다 스위치로 켜고 끄고, 뺀 단추를 다시 넣습니다.", act: { label: "툴바 꾸미기 열기", run: (r) => r.openToolbarCustomize() }, next: "다음" },
       { enter: (r) => { document.querySelector(".tb-overlay")?.remove(); r.ribbon?.setTab("view"); }, target: (r) => document.querySelector(".rb-split-more") ?? r.moreButton, title: "메모 놓는 방식은 메모 칸 ▾에서", text: "따로 있던 ‘메모 놓는 곳’ 단추가 메모 칸 옆 ▾로 들어왔습니다. 메모를 메모 칸 위에서부터 차곡차곡 놓을지, 문서의 표시 옆에 맞춰 놓을지 여기서 고릅니다.", next: "다음" },
       { enter: (r) => r.ribbon?.setTab("tools"), target: (r) => r.ribbon?.node("citenote") ?? r.moreButton, title: "인용 노트와 문헌 노트", text: "인용 노트는 칠한 문장을 ‘(쪽) 인용문’으로 모으고, 맨 위 서지 줄은 DOI·파일 이름·KCI에서 찾아 채웁니다. 창 아래 ‘내보내기’로 파일이나 노션에 보냅니다. 옵시디언 문헌 노트는 옆의 ‘문헌 노트’ 단추로 만듭니다.", next: "다음" },
-      { target: (r) => r.ribbon?.node("library") ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 창 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "완료" },
+      { target: (r) => r.ribbon?.node("library") ?? r.sidebar?.libButton ?? r.moreButton, title: "라이브러리 안의 Google Drive", text: "라이브러리 왼쪽에 이 컴퓨터의 분류와 Google Drive 폴더가 함께 있습니다. Drive 연결과 동기화도 그 칸의 ‘연결·동기화 설정’에서 합니다. 지금 문서를 라이브러리 폴더에 넣을 때는 더 보기 메뉴를 씁니다.", next: "완료" },
     ],
   },
   // 1.38.8(사용자 “gif 잘 넣어서 설명이 빠르게 납득시켜주셈”): 단계마다 움직이는 그림을 말풍선에 넣는다
@@ -185,7 +185,23 @@ const GUIDES = [
         title: "줄 따라 읽기", text: "마우스가 있는 줄만 밝게 두고 위아래를 가립니다. L 키로 켜고 끄며, 휴대폰과 태블릿에서는 오른쪽 손잡이를 끌어 옮깁니다.", next: "마치기" },
     ],
   },
+  // 1.40(사용자 “라이브러리 탭을 같이 고정해 두는 게 낫지 않나”, “버튼이 너무 많다”): 라이브러리 탭, 분류 감추기
+  {
+    version: "1.40.0",
+    title: "1.40에서 새로 생긴 것",
+    get summary() { return `${desktop() ? "창 맨 앞에 고정된 라이브러리 탭과 " : ""}안 쓰는 툴바 분류를 감추는 방법을 움직이는 그림으로 짚어 봅니다. 30초쯤 걸립니다.`; },
+    steps: [
+      { when: () => desktop(), target: () => null, gif: "assets/library-tab.gif", gifAlt: "문서를 읽다가 창 맨 앞의 ‘라이브러리’ 탭을 눌러 다른 문서를 열고, 읽던 문서 탭으로 돌아오는 모습",
+        title: "라이브러리 탭", text: "창 맨 앞의 ‘라이브러리’ 탭을 누르면 같은 창에서 라이브러리로 갑니다. 고른 문서는 옆 탭에 열리고, 다시 눌러도 보던 분류와 찾던 말이 그대로 있습니다. Ctrl+Tab으로도 문서와 라이브러리를 오갑니다.", next: "다음" },
+      { target: (r) => document.querySelector(".rb-tab[data-tab='study']") ?? r.toolbarEl, gif: "assets/ribbon-hide.gif", gifAlt: "툴바의 ‘공부’를 오른쪽 클릭해 감추고, ‘툴바 꾸미기’의 스위치로 다시 켜는 모습",
+        title: "안 쓰는 분류 감추기", text: "‘툴바 꾸미기’에서 분류 이름 옆의 스위치를 끄면 그 분류가 통째로 빠집니다. 마우스로는 분류 이름을 오른쪽 클릭해서도 감춥니다. ‘공부’를 감춰도 만들어 둔 복습 카드와 공부 기록은 지워지지 않습니다.", next: "마치기" },
+    ],
+  },
 ];
+// 탭이 있는 컴퓨터 화면인가(안드로이드·웹·아이폰은 platform-android를 단다)
+function desktop() { return !document.documentElement.classList.contains("platform-android"); }
+/** 이 기기에 해당하는 단계만 */
+const stepsOf = (g) => g.steps.filter((s) => !s.when || s.when());
 
 export const latestGuide = () => GUIDES[GUIDES.length - 1];
 
@@ -222,7 +238,7 @@ export class Guide {
     const ring = el("div.guide-ring", { "aria-hidden": "true" });
     const bubble = el("div.guide-bubble.flyout", { role: "dialog", "aria-live": "polite" });
     document.body.append(ring, bubble);
-    this.run = { guide, k: 0, ring, bubble, cleanup: null };
+    this.run = { guide: { ...guide, steps: stepsOf(guide) }, k: 0, ring, bubble, cleanup: null };
     this.onResize = () => this.place();
     window.addEventListener("resize", this.onResize);
     this.show();
@@ -236,6 +252,7 @@ export class Guide {
     this.run.bubble.remove();
     window.removeEventListener("resize", this.onResize);
     this.run = null;
+    this.reader.ribbon?.endPeek?.();
   }
 
   /** reader.emitGuide가 부른다(툴바 꾸미기 열림·바뀜·닫힘, 막대 뜸) */

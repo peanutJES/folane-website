@@ -522,7 +522,7 @@ export class DocTranslator {
       // 남은 시간은 문단을 조금 옮긴 뒤부터, 지금까지의 빠르기로 어림한다
       const moved = p.done - job.trStart.done, took = (Date.now() - job.trStart.at) / 1000;
       const left = moved > 0 && p.done < p.total && took > 3 ? (took / moved) * (p.total - p.done) : null;
-      const who = { gemini: "Gemini", openai: "ChatGPT", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" }[p.provider] ?? null;
+      const who = { gemini: "Gemini", openai: "ChatGPT API", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" }[p.provider] ?? null;
       this.progressBanner([`문단 ${p.done}/${p.total}`, p.page != null ? `${p.page + 1}쪽까지` : null,
         left !== null ? `약 ${left < 60 ? `${Math.max(1, Math.round(left))}초` : `${Math.round(left / 60)}분`} 남음` : p.done ? null : "AI에게 보내는 중", who].filter(Boolean).join(" · "), p.done, p.total, "translate");
       if (p.last) {

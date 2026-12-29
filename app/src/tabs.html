@@ -33,14 +33,14 @@
     .tab .x:focus-visible, .add:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .add { -webkit-app-region: no-drag; align-self: center; border: none; background: transparent; color: var(--text-2); width: 30px; height: 28px; border-radius: 6px; font-size: 18px; line-height: 1; margin-left: 2px; }
     .add:hover { background: var(--hover); color: var(--text); }
-    .pin { -webkit-app-region: no-drag; align-self: center; flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; margin-right: 6px; border: none; border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; }
-    .pin:hover { background: var(--hover); color: var(--text); }
-    .pin:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .sep { flex: none; align-self: center; width: 1px; height: 18px; background: var(--line); margin-right: 4px; }
+    /* 라이브러리 탭: 닫기 단추가 없고 폭이 줄지 않는다 */
+    .tab.lib { flex: none; padding: 0 14px 0 10px; }
+    .tab.lib svg { flex: none; }
+    .sep { flex: none; align-self: center; width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
   </style>
 </head>
 <body>
-  <div class="strip" id="strip" role="tablist" aria-label="열린 문서"></div>
+  <div class="strip" id="strip" role="tablist" aria-label="라이브러리와 열린 문서"></div>
   <script src="tabs-strip.js"></script>
 </body>
 </html>

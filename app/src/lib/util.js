@@ -108,3 +108,11 @@ export function findTerm(text, term) {
 /** 쪽 번호를 m.page에 두는 표시 종류(나머지는 글자 위 표시라 parts에 쪽이 있다) */
 export const PAGED = new Set(["ink", "note", "image", "signature", "textbox"]);
 export const PICTURE = new Set(["image", "signature"]);
+
+/** 닫기 시작한 화면: 저장을 마친 뒤에 새로 칠하거나 적은 것이 말없이 사라지지 않게 입력을 막는다(시작한 닫기는 되돌리지 않는다, 아스트라 1.40 4차) */
+export function lockForClose() {
+  if (lockForClose.on) return;
+  lockForClose.on = true;
+  const stop = (e) => { e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); };
+  for (const ev of ["pointerdown", "mousedown", "touchstart", "click", "dblclick", "contextmenu", "keydown", "beforeinput", "paste", "drop"]) window.addEventListener(ev, stop, { capture: true, passive: false });
+}

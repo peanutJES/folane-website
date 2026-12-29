@@ -13,6 +13,7 @@ import { S, data, subscribe, today } from "./lib/studystore.js";
 import { COLORS, colorByKey, css } from "./lib/colors.js";
 import { addColorButton, customColorMenu } from "./colorpick.js";
 import { colorStrip } from "./penbar.js";
+import { hiddenTabs, setTabHidden, onTabsChange } from "./lib/ribbontabs.js";
 
 const android = () => document.documentElement.classList.contains("platform-android");
 
@@ -67,7 +68,8 @@ function extras(reader) {
     ...(y.openLocalAI ? [b("localAI", "desktop", "내 컴퓨터 AI", "내 컴퓨터 AI 받기 · 인터넷 없이 이 컴퓨터에서 도는 AI", () => y.openLocalAI())] : []),
     b("save", "save", "저장", "저장 (Ctrl+S)", () => reader.save.flush()),
     b("compress", "pdf", "용량 줄이기", "PDF 용량 줄이기 · 그림을 줄여 파일을 가볍게", () => reader.openCompress()),
-    b("library", "library", "라이브러리", "내 기기의 라이브러리 (Ctrl+Shift+L)", () => y.openLibrary()),
+    // 윈도우는 탭 줄 맨 앞에 라이브러리 탭이 늘 있어 도구 분류에서 뺐다(1.40)
+    ...(android() ? [b("library", "library", "라이브러리", "내 기기의 라이브러리", () => y.openLibrary())] : []),
     ...(season() ? [b("snow", "snow", "눈 내리기", "문서 둘레에 눈 내리기 · 이번 겨울 동안 켜고 끕니다", () => {
       const on = !winterOn("reader");
       setWinter("reader", on);
@@ -94,6 +96,8 @@ export function ribbonHidden() {
   return [...(old?.buttons?.hidden ?? []).filter((id) => !NEVER_HIDE.includes(id)), ...(old?.tools?.hidden ?? []).map((k) => `t:${k}`)];
 }
 export function setRibbonHidden(ids) { save("ribbonHidden", [...new Set(ids)]); }
+/** 감춘 분류 [{ id: "tab:study", label: "공부 분류" }] — ⋯ 메뉴의 ‘툴바에 다시 넣기’에 단추들과 함께 보인다 */
+export const hiddenTabItems = () => TABS.filter((t) => hiddenTabs().includes(t.id)).map((t) => ({ id: `tab:${t.id}`, label: `${t.label} 분류` }));
 
 /** 툴바 꾸미기가 보여 줄 분류별 단추 목록 [{ label, items: [{ id, label, icon }] }] */
 export function ribbonCatalog(reader) {
@@ -150,7 +154,10 @@ export class Ribbon {
     due();
     subscribe(due);
     this.pill = timerPill();
-    this.tabsEl = el("div.rb-tabs", { role: "tablist", "aria-label": "툴바 분류" });
+    this.peek = null; // 감춘 분류를 따라 하기가 잠깐 보일 때
+    if (hiddenTabs().includes(this.tab)) this.tab = this.shownTabs()[0].id;
+    onTabsChange(() => { this.peek = null; if (this.resolve) this.render(); });
+    this.tabsEl = el("div.rb-tabs", { role: "tablist", "aria-label": "툴바 분류", oncontextmenu: (e) => this.contextForTab(e) });
     this.toolsEl = el("div.rb-tools", { role: "toolbar", oncontextmenu: (e) => this.contextFor(e) });
     this.contextEl = el("div.rb-context");
     this.colorRow = el("div.rb-colors");
@@ -225,10 +232,34 @@ export class Ribbon {
     if (!id) return;
     e.preventDefault();
     const name = btn.querySelector(".rb-label")?.textContent || "이 단추";
+    const tab = TABS.find((t) => t.id === this.tab);
     popMenu(e, [
       { label: `‘${name}’ 툴바에서 빼기`, run: () => { setRibbonHidden([...ribbonHidden(), id]); this.renderTools(); this.reader.toast(`‘${name}’ 단추를 뺐습니다. ⋯ → 툴바 꾸미기에서 다시 넣을 수 있습니다.`); } },
+      ...this.hideTabItem(tab),
       { label: "툴바 꾸미기…", run: () => this.reader.openToolbarCustomize() },
-    ]);
+    ], btn);
+  }
+
+  /** 분류 이름을 오른쪽 클릭(길게 누르기): 그 분류 감추기 */
+  contextForTab(e) {
+    const btn = e.target.closest?.(".rb-tab[data-tab]");
+    const tab = btn && TABS.find((t) => t.id === btn.dataset.tab);
+    if (!tab) return;
+    e.preventDefault();
+    popMenu(e, [...this.hideTabItem(tab), { label: "툴바 꾸미기…", run: () => this.reader.openToolbarCustomize() }], btn);
+  }
+
+  hideTabItem(tab) {
+    if (!tab || TABS.length - hiddenTabs().length < 2) return [];
+    return [{ label: `‘${tab.label}’ 분류 감추기`, run: () => {
+      if (setTabHidden(tab.id, true)) this.reader.toast(`‘${tab.label}’ 분류를 감췄습니다. ⋯ → ‘툴바에 다시 넣기’에서 되돌릴 수 있습니다.`, 5200);
+    } }];
+  }
+
+  /** 지금 보이는 분류. 감춘 분류라도 따라 하기가 부르면(peek) 그동안만 보인다 */
+  shownTabs() {
+    const hidden = hiddenTabs();
+    return TABS.filter((t) => !hidden.includes(t.id) || t.id === this.peek);
   }
 
   idOf(node) {
@@ -240,9 +271,17 @@ export class Ribbon {
   }
 
   setTab(id) {
+    this.peek = hiddenTabs().includes(id) ? id : null;
     this.tab = id;
     save("ribbonTab", id);
     if (this.folded) { this.folded = false; save("ribbonFolded", false); }
+    this.render();
+  }
+
+  /** 따라 하기가 잠깐 보인 감춘 분류를 다시 감춘다 */
+  endPeek() {
+    if (!this.peek) return;
+    this.peek = null;
     this.render();
   }
 
@@ -255,7 +294,7 @@ export class Ribbon {
   /** 그리기 도구를 고르면(단축키 포함) 그 도구가 있는 분류를 보이고 아랫줄을 맞춘다 */
   onTool(tool) {
     const want = TOOL_TAB[tool];
-    if (want && want !== this.tab && tool !== "select") { this.tab = want; save("ribbonTab", want); this.renderTools(); this.renderTabs(); }
+    if (want && want !== this.tab && tool !== "select" && !hiddenTabs().includes(want)) { this.tab = want; save("ribbonTab", want); this.renderTools(); this.renderTabs(); }
     this.renderContext();
   }
 
@@ -268,6 +307,7 @@ export class Ribbon {
   }
 
   render() {
+    if (!this.shownTabs().some((t) => t.id === this.tab)) { this.tab = this.shownTabs()[0].id; save("ribbonTab", this.tab); }
     this.renderTabs();
     this.renderTools();
     this.renderContext();
@@ -275,8 +315,8 @@ export class Ribbon {
 
   renderTabs() {
     this.tabsEl.replaceChildren(
-      ...TABS.map((t) => el(`button.rb-tab${t.id === this.tab && !this.folded ? ".on" : ""}`, {
-        type: "button", role: "tab", text: t.label, "aria-selected": String(t.id === this.tab), onclick: () => (t.id === this.tab && !this.folded ? null : this.setTab(t.id)),
+      ...this.shownTabs().map((t) => el(`button.rb-tab${t.id === this.tab && !this.folded ? ".on" : ""}`, {
+        type: "button", role: "tab", text: t.label, dataset: { tab: t.id }, "aria-selected": String(t.id === this.tab), onclick: () => (t.id === this.tab && !this.folded ? null : this.setTab(t.id)),
       })),
       el("button.rb-tab.rb-fold", { type: "button", title: this.folded ? "도구 줄 펼치기" : "도구 줄 접기", "aria-label": this.folded ? "도구 줄 펼치기" : "도구 줄 접기", onclick: () => this.toggleFold() },
         iconEl("chevronDown", this.folded ? "" : "up")));

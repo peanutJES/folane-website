@@ -1373,7 +1373,7 @@ html body .banner.tp-card > div, html body .banner.tp-card > ol { flex: none; }
 .ask-pop .ap-row .grow { flex: 1; }
 
 /* AI 답의 쪽수·근거 단추(1.24) */
-.md .page-ref { display: inline; padding: 0 3px; margin: 0 1px; border: none; border-radius: 4px; font: inherit; color: var(--accent); background: var(--accent-soft); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.md .page-ref { display: inline; padding: 0 3px; margin: 0 1px; border: none; border-radius: 4px; font: inherit; color: var(--accent); background: var(--accent-soft); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .md .page-ref:hover { text-decoration-style: solid; }
 ::highlight(folane-cite) { background-color: rgba(64, 160, 255, 0.35); }
 /* 읽는 중 막대(1.24): 단추가 늘어 제목이 세로로 꺾이지 않게 */
@@ -1865,6 +1865,7 @@ body:has(.sig-overlay) .guide-offer, body:has(.ob-overlay) .guide-offer { visibi
 .pj-input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--stroke-strong); background: var(--surface); color: var(--text); font: 13px var(--font); box-sizing: border-box; width: 100%; }
 .pj-results { display: flex; flex-direction: column; gap: 4px; }
 .pj-found { padding: 4px 0 12px; }
+.pj-found > .cn-note { margin-inline: 12px; }
 .pj-found:empty { display: none; }
 .pj-found-h { padding: 8px 10px 0; border-top: 1px solid var(--stroke); }
 .pj-docs .pj-missing { opacity: .55; }
@@ -1963,7 +1964,19 @@ body:has(.sig-overlay) .guide-offer, body:has(.ob-overlay) .guide-offer { visibi
 /* 툴바 꾸미기: 분류 탭 툴바(1.38.3) — 분류 다섯 칸을 두 칸에 걸쳐 놓고, 고른 글 막대는 셋째 칸 */
 .tb-cols:has(.tb-ribbon) { grid-template-columns: minmax(0, 2.6fr) minmax(0, 1.3fr); overflow: auto; }
 .tb-cols .tb-ribbon { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: start; }
-.tb-ribbon-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.tb-ribbon-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* 분류 이름과 그 분류를 통째로 감추는 스위치(1.40) */
+.tb-cat-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 6px 6px 2px; }
+.tb-cols .tb-cat-h h4 { margin: 0; font-size: 13px; color: var(--text); }
+.tb-cat .tb-note { margin: 0 2px 6px; line-height: 1.45; word-break: keep-all; }
+.tb-cols:has(.tb-ribbon) > section > h4 { font-size: 13px; color: var(--text); }
+/* 창이 좁아 꾸미기 창 전체가 구르면 ‘완료’가 맨 아래로 밀려 안 보였다 → 늘 아래에 붙인다 */
+@media (min-width: 601px) and (max-width: 960px) {
+  .tb-dialog:has(.tb-ribbon) .sig-actions { position: sticky; bottom: -20px; z-index: 1; margin: 0 -20px -20px; padding: 10px 20px 14px; background: var(--surface); box-shadow: 0 -1px 0 var(--stroke); }
+}
+.tb-cat.off .tb-list { opacity: .45; }
+.tb-switch:disabled { cursor: default; opacity: .5; }
+.tb-cat.off .tb-list .tb-switch:disabled { opacity: 1; }
 .tb-cols .tb-ribbon .tb-list { max-height: none; overflow: visible; }
 .tb-cols .tb-ribbon .tb-row { min-height: 32px; }
 .tb-cols .tb-ribbon .tb-row .icon { width: 18px; height: 18px; flex: none; }
@@ -2408,3 +2421,5 @@ body.ai-making .ai-edge-glow::after { content: ""; position: absolute; inset: 0;
 .ai-effort-say { margin: 2px 0 0; line-height: 1.5; color: var(--text-2); min-height: 36px; }
 .ai-effort-foot { margin: 0; font-size: 11px; line-height: 1.45; color: var(--text-3); }
 @media (prefers-color-scheme: dark) { .ai-effort-pop { --ef-blue: #2997FF; } }
+/* Drive 안내는 낱말 가운데서 줄이 바뀌지 않게(1.40) */
+.drive-note, .drive-steps li, .drive-hero p { word-break: keep-all; overflow-wrap: anywhere; }

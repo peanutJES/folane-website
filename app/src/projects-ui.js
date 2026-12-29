@@ -14,15 +14,19 @@ const y = window.yeobaek;
 const lib = y.library;
 export const projectsAvailable = !!lib?.projects?.load;
 
-let ctx = null; // { select(place), render(), toast(text), place() }
+let ctx = null; // { select(place), render(), toast(text), place(), shelf() }
 export function initProjects(c) { ctx = c; }
 
 // ---------- 프로젝트 파일 ----------
 let data = { version: 1, projects: [] };
-export async function loadProjects() {
-  if (!projectsAvailable) return data;
+/** 디스크의 목록을 읽는다. 읽지 못하면 false(들고 있던 목록은 그대로 둔다) */
+async function readProjects() {
   const r = await lib.projects.load().catch(() => null);
   if (r?.ok) data = r.value;
+  return !!r?.ok;
+}
+export async function loadProjects() {
+  if (projectsAvailable) await readProjects();
   return data;
 }
 export const projectList = () => P().visible(data);
@@ -40,7 +44,7 @@ async function patch(id, fn) {
   return commit(next);
 }
 async function commit(p) {
-  const r = await lib.projects.save([...data.projects.filter((x) => x.id !== p.id), p]).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+  const r = await lib.projects.save([...data.projects.filter((x) => x.id !== p.id), p], data.root).catch((err) => ({ ok: false, error: String(err?.message || err) }));
   if (r?.ok) data = r.value;
   else ctx?.toast(r?.error || "프로젝트를 저장하지 못했습니다.");
   return !!r?.ok;
@@ -116,6 +120,8 @@ async function addPaths(p, paths) {
 }
 
 // ---------- 왼쪽 칸 ----------
+export const projectExists = (id) => !!projectById(id);
+
 export function sidebarSection(place) {
   if (!projectsAvailable) return [];
   const rows = projectList().map((p) => {
@@ -141,9 +147,54 @@ export function sidebarSection(place) {
 }
 
 // ---------- 프로젝트 칸 ----------
+// 설명은 쓰다 멈춘 지 0.7초 뒤에 저장한다. 아직 저장하지 못한 글은 프로젝트마다 v.note에 남겨, 다른 프로젝트로 옮겨 가도
+// 창을 닫거나 합치기 전에 모두 저장한다(1.40)
+let noteQueue = Promise.resolve();
+const sameText = (a, b) => String(a ?? "").normalize("NFC") === String(b ?? "").normalize("NFC"); // 파일에는 NFC로 적힌다
+/** 이 칸을 연 라이브러리 폴더가 지금 폴더인가. 통째로 복제한 폴더에는 id가 같은 다른 프로젝트가 있다 */
+const sameShelf = (v) => (data.root ?? ctx.shelf()) === v.shelf;
+/** 프로젝트 하나의 쓰던 설명을 저장한다. 저장하지 못하면 false */
+function saveNote(id, v = viewOf(id)) {
+  const job = noteQueue.then(async () => {
+    const value = v.note, known = projectById(id) ?? v.noteOf;
+    if (value == null) return true;
+    if (!await readProjects()) return false;
+    if (!sameShelf(v)) return false; // 그사이 라이브러리 폴더를 바꿨다. 다른 폴더의 프로젝트에 적지 않는다
+    const found = data.projects.find((p) => p.id === id), cur = found ?? known; // 목록이 비어 있으면 알고 있던 프로젝트로 되살려 적는다
+    if (!cur) return false;
+    if (cur.deleted) { v.note = v.noteOf = null; return true; } // 다른 기기에서 지운 프로젝트
+    v.noteOf = cur; // 저장하지 못했을 때 다시 저장할 수 있게, 다 저장할 때까지 알고 있던 프로젝트를 둔다
+    if (!(found && sameText(found.note, value)) && !(await commit(P().touch({ ...cur, note: value })) && sameText(projectById(id)?.note, value))) return false;
+    if (v.note === value) v.note = v.noteOf = null;
+    return true;
+  }).catch(() => false);
+  noteQueue = job;
+  return job;
+}
+/** ok: 쓰던 설명이 모두 저장됐나, saved: 이번에 새로 저장한 것이 있나 */
+export async function flushProjects() {
+  const waiting = () => [...views.values()].filter((v) => v.note != null);
+  let ok = true, saved = false;
+  // 저장하는 사이 더 친 글이 있으면 그것까지 저장한다. 그래도 남으면 저장하지 못한 것으로 알린다
+  for (let n = 0; ok && n < 5 && waiting().length; n++) {
+    for (const v of waiting()) { clearTimeout(v.noteTimer); if (!await saveNote(v.id, v)) ok = false; }
+    await noteQueue;
+    saved = true;
+  }
+  ok = ok && !waiting().length;
+  return { ok, saved: ok && saved };
+}
 const TABS = [["docs", "문서"], ["memos", "메모 모아 보기"], ["search", "찾기"], ["ai", "AI에게 묻기"]];
-const views = new Map(); // 프로젝트마다 고른 칸·찾기 말·대화
-const viewOf = (id) => { if (!views.has(id)) views.set(id, { tab: "docs", q: "", body: false, colors: new Set(), memoOnly: false, thread: null, sources: [] }); return views.get(id); };
+// 프로젝트마다 고른 칸·찾기 말·대화. 라이브러리 폴더를 통째로 복제하면 프로젝트 id도 같으므로 폴더마다 따로 둔다
+const views = new Map();
+const viewKey = (id) => `${ctx.shelf()}\n${id}`;
+function viewOf(id) {
+  const key = viewKey(id);
+  if (!views.has(key)) views.set(key, { id, shelf: ctx.shelf(), tab: "docs", q: "", body: false, colors: new Set(), memoOnly: false, thread: null, sources: [] });
+  return views.get(key);
+}
+/** AI에게 묻는 칸을 보고 있나(쓰던 질문과 답이 있어 함부로 다시 그리지 않는다) */
+export const projectAsking = (id) => views.get(viewKey(id))?.tab === "ai";
 const SAMPLE_TABS = new Set(TABS.map(([id]) => id));
 export function setProjectTab(id, tab) { if (SAMPLE_TABS.has(tab)) viewOf(id).tab = tab; }
 
@@ -159,8 +210,9 @@ async function resolveProject(p) {
     found.push(r.file);
     if (r.moved) moves.push([d, r.file]);
   }
-  // 밖에서 옮겨진 문서는 새 자리로 고쳐 둔다
-  if (moves.length) await patch(p.id, (cur) => moves.reduce((acc, [d, f]) => P().addDocs(P().removeDoc(acc, d.place, d.rel), [f]), cur));
+  // 밖에서 옮겨진 문서는 새 자리로 고쳐 둔다. 찾는 사이 다른 창에서 뺀 문서는 되살리지 않는다(1.40)
+  const has = (x, d) => x.docs.some((y) => y.place === d.place && y.rel === d.rel);
+  if (moves.length) await patch(p.id, (cur) => moves.reduce((acc, [d, f]) => (has(acc, d) ? P().addDocs(P().removeDoc(acc, d.place, d.rel), [f]) : acc), cur));
   return { found, missing };
 }
 
@@ -175,7 +227,7 @@ export function projectDetail(id) {
   const colorItems = P().COLORS.map((c) => ({ label: `${p.color === c ? "✓ " : "　 "}${P().COLOR_LABEL[c]}`, run: async () => { if (await patch(p.id, (cur) => P().touch({ ...cur, color: c }))) ctx.render(); } }));
   const remove = async () => {
     if (!(await confirmBox(`‘${p.name}’ 프로젝트를 지우겠습니까?`, ["프로젝트 묶음만 지웁니다. 안에 있던 PDF와 칠한 문장은 라이브러리에 그대로 남습니다."], "프로젝트 지우기", true))) return;
-    if (await patch(p.id, (cur) => P().touch({ ...cur, deleted: true }))) { views.delete(p.id); ctx.select({ kind: "local", path: null }); }
+    if (await patch(p.id, (cur) => P().touch({ ...cur, deleted: true }))) { views.delete(viewKey(p.id)); ctx.select({ kind: "local", path: null }); }
   };
   const head = el("div.lib-head", {},
     el("div.t", {}, el("h2.pj-title", {}, el(`span.pj-dot.c-${p.color}`, { "aria-hidden": "true" }), el("button.pj-name", { type: "button", title: "이름 바꾸기", onclick: rename, text: p.name })),
@@ -185,12 +237,11 @@ export function projectDetail(id) {
     iconButton("more", "프로젝트 설정", (e) => popMenu(e, [{ label: "이름 바꾸기…", run: rename }, { sep: true }, { label: "색", disabled: true }, ...colorItems, { sep: true }, { label: "프로젝트 지우기…", run: remove }])));
   // 설명·연구 질문: 쓰다 멈추면 저장한다(AI에게 물을 때 함께 보낸다)
   const note = el("textarea.pj-note", { rows: 2, placeholder: "이 프로젝트에서 알고 싶은 것을 적어 두면 AI에게 물을 때 함께 보냅니다.", "aria-label": "설명·연구 질문" });
-  note.value = p.note;
-  let noteTimer = null;
-  const saveNote = () => { clearTimeout(noteTimer); noteTimer = null; const value = note.value; patch(p.id, (cur) => (cur.note === value ? cur : P().touch({ ...cur, note: value }))); };
-  note.addEventListener("input", () => { clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 700); });
+  // 아직 저장하지 못한 글(쓰는 중이거나 저장이 실패한 것)은 화면을 다시 그려도 남긴다(1.40)
+  note.value = v.note ?? p.note;
+  note.addEventListener("input", () => { v.note = note.value; v.noteOf ??= projectById(p.id) ?? p; clearTimeout(v.noteTimer); v.noteTimer = setTimeout(() => saveNote(p.id, v), 700); });
   // 칸을 떠나면(다른 칸·창 닫기) 기다리지 않고 바로 저장한다
-  note.addEventListener("blur", () => { if (noteTimer) saveNote(); });
+  note.addEventListener("blur", () => { if (v.note != null) { clearTimeout(v.noteTimer); saveNote(p.id, v); } });
   const body = el("div.pj-body");
   const seg = el("div.pj-seg", { role: "tablist", "aria-label": "프로젝트 칸" }, TABS.map(([tid, label]) => el(`button${v.tab === tid ? ".on" : ""}`, { type: "button", role: "tab", "aria-selected": String(v.tab === tid), onclick: () => { v.tab = tid; ctx.render(); } }, label)));
   const box = el("section.lib-detail.pj-detail", {}, head, el("div.lib-content.pj-content", {}, note, seg, body));
@@ -312,7 +363,8 @@ export async function memoPanel(body, getFiles, v, { title }) {
 // 서지(1.38.2): 파일 이름에서 읽은 저자·연도에, 인용 노트에서 찾아 둔 서지가 있으면 그것을 쓴다. 보낼 때는 없으면 찾는다
 function metaOfDoc(grp, d) {
   const fm = CN().fileNameMeta?.(d?.name) || null;
-  return { title: fm?.title || grp.title, authors: fm?.authors || [], year: fm?.year || null, journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null, name: d?.name, path: d?.path, docId: d?.path };
+  const own = d?.title && d.title !== String(d.name || "").replace(/\.pdf$/i, "") ? d.title : "";
+  return { title: CN().pickTitle?.(own, fm) || grp.title, authors: fm?.authors || [], year: fm?.year || null, journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null, name: d?.name, path: d?.path, docId: d?.path };
 }
 function citeOf(groups, docs, metas = null) {
   return groups.groups.map((grp, i) => {
@@ -390,7 +442,7 @@ export async function searchPanel(body, getFiles, v, { compact = false } = {}) {
     if (pr.stop.signal.aborted) { v.body = false; bodyBox.checked = false; out.replaceChildren(el("p.cn-note", { text: "본문 읽기를 멈췄습니다. 이미 읽은 문서는 다음에 다시 읽지 않습니다." })); return; }
     bodyDocs = r; show();
   };
-  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(show, 160); });
+  input.addEventListener("input", () => { v.q = input.value; clearTimeout(timer); timer = setTimeout(show, 160); });
   for (const b of [names, marks]) b.addEventListener("change", () => { v.names = names.checked; v.marksOn = marks.checked; show(); });
   let bodyStop = null;
   bodyBox.addEventListener("change", () => { v.body = bodyBox.checked; if (v.body) loadBody(); else { bodyStop?.abort(); show(); } });
@@ -398,7 +450,7 @@ export async function searchPanel(body, getFiles, v, { compact = false } = {}) {
     el("div.pj-searchbar", {}, input),
     el("div.pj-chips", {}, el("label.cn-check", {}, names, el("span", { text: "문서 이름" })), el("label.cn-check", {}, marks, el("span", { text: "칠한 문장·메모" })), el("label.cn-check", {}, bodyBox, el("span", { text: "본문까지(처음에는 읽는 데 시간이 걸립니다)" }))),
     out);
-  if (!compact) input.focus();
+  if (!compact && (!document.activeElement || document.activeElement === document.body)) input.focus(); // 설명을 쓰는 중이면 커서를 가져오지 않는다
   const pr = progressLine("칠한 문장을 모으는 중");
   out.replaceChildren(pr.node);
   bodyBox.disabled = true; // 처음 모으는 동안 본문 읽기를 겹쳐 시작하지 않게
@@ -412,17 +464,29 @@ export async function searchPanel(body, getFiles, v, { compact = false } = {}) {
 // 한 대화 안에서는 처음 고른 자료와 번호([S1]…)를 그대로 쓴다(agy 검수: 이어 물을 때 번호표가 바뀌어 앞 답의 근거가 엉뚱한 쪽을 가리키던 것).
 // 새 자료로 묻고 싶으면 ‘새 대화’
 async function aiTab(p, body, v) {
-  const status = await y.ai?.status?.().catch(() => null);
+  let status = await y.ai?.status?.().catch(() => null);
   if (!status?.ready) {
     body.replaceChildren(el("div.lib-empty", {}, iconEl("sparkle", "big"), el("p", { text: "AI에게 물으려면 먼저 답할 AI를 연결하십시오. 자기 API 키나 ChatGPT 구독, 내 컴퓨터 AI를 쓸 수 있습니다." }),
       el("button.btn.primary", { type: "button", onclick: () => y.ai.openSettings() }, iconEl("settings"), "AI 설정 열기")));
     return;
   }
-  const { found } = await resolveProject(p);
   const thread = el("div.pj-thread");
   const input = el("textarea.pj-ask", { rows: 2, placeholder: "이 프로젝트 문서들에 대해 물어보십시오. 예: 세 논문은 알고리즘의 영향을 어떻게 다르게 봅니까?", "aria-label": "AI에게 물을 말" });
+  // 보내지 않은 질문은 프로젝트마다 남겨 둔다(다른 칸에 다녀오거나 화면을 다시 그려도 지워지지 않게, 1.40)
+  input.value = v.draft ?? "";
+  input.addEventListener("input", () => { v.draft = input.value; });
   const ask = el("button.btn.primary", { type: "button" }, iconEl("send"), "묻기");
-  const meta = el("p.cn-note");
+  const meta = el("p.cn-note"), about = el("p.cn-note");
+  // 이 칸을 열어 둔 채 AI 설정에서 답할 AI를 바꿀 수 있다. 돌아올 때와 보내기 직전에 이름을 다시 맞춘다
+  const who = () => status.team?.merge ? status.team.members.map((id) => status.providers[id].short).join("·") : status.label;
+  /** 지금 답할 AI를 다시 읽어 적는다. 읽지 못하면 false */
+  const sayWho = async () => {
+    const now = await y.ai.status().catch(() => null);
+    if (now) status = now;
+    about.textContent = `칠한 문장·메모(그리고 켜면 질문과 관련된 본문 쪽)에 근거 번호를 붙여 ${who()}에 보냅니다. 답의 [S3] 같은 번호를 누르면 그 문서 그 쪽이 열립니다.`;
+    return !!now;
+  };
+  const back = () => { if (!about.isConnected) { window.removeEventListener("focus", back); document.removeEventListener("visibilitychange", back); return; } if (!v.busy) sayWho(); };
   // 본문 읽기는 처음에 시간이 걸려 기본으로 끈다(명세 3.3-4: 본문 색인이 있을 때 보탠다)
   const useBody = el("input", { type: "checkbox", checked: !!v.aiBody });
   useBody.addEventListener("change", () => { v.aiBody = useBody.checked; });
@@ -434,58 +498,108 @@ async function aiTab(p, body, v) {
     fresh.hidden = !v.thread;
     useBody.disabled = !!v.thread; // 대화 중에는 자료가 고정된다
   };
+  const here = () => ctx.place()?.kind === "project" && ctx.place().id === p.id && v.tab === "ai";
+  /** 답을 받지 못한 질문은 대화에서 빼고 칸에 되돌려 놓는다. 그사이 화면을 다시 그렸으면 새 화면에 */
+  const unanswered = (q, before, why) => {
+    const t = v.thread;
+    if (t?.shown.at(-1)?.role === "user") t.shown = t.shown.slice(0, -1);
+    if (t && !t.shown.length) { v.thread = before; if (!before) v.sources = []; }
+    v.draft = v.draft && v.draft !== q ? `${q}\n${v.draft}` : q; // 기다리며 쓰던 다음 질문이 있으면 그 앞에 둔다
+    if (thread.isConnected) { drawThread(); input.value = v.draft; meta.textContent = why; return; }
+    if (here()) { v.busy = false; ctx.render(); }
+    ctx.toast(why);
+  };
+  /** 지금 프로젝트. 라이브러리 폴더가 바뀌었거나 지운 프로젝트면 보내지 않게 멈춘다 */
+  const latest = async () => {
+    if (!await readProjects()) throw new Error("프로젝트의 문서 목록을 다시 읽지 못해 보내지 않았습니다. 잠시 뒤 다시 물으십시오.");
+    if (!sameShelf(v)) throw new Error("라이브러리 폴더가 바뀌어 보내지 않았습니다. 지금 라이브러리의 프로젝트에서 다시 물으십시오.");
+    const now = projectById(p.id);
+    if (!now) throw new Error("지운 프로젝트라 보내지 않았습니다.");
+    return now;
+  };
+  const BUSY = "프로젝트의 문서가 계속 바뀌어 보내지 않았습니다. 잠시 뒤 다시 물으십시오.";
+  /** 보낼 문서와 그 표시(목록, 파일 자리·크기·고친 때). 파일을 찾는 사이 목록이 바뀌었으면 바뀐 목록으로 다시 찾는다 */
+  const look = async () => {
+    let now = await latest();
+    for (let n = 0; n < 4; n++) {
+      const { found } = await resolveProject(now), was = JSON.stringify(now.docs);
+      now = await latest();
+      if (JSON.stringify(now.docs) === was) return { now, found, mark: JSON.stringify([now.docs, found.map((f) => [f.path, f.size, f.modified])]) };
+    }
+    throw new Error(BUSY);
+  };
   const send = async () => {
     const q = input.value.trim();
-    if (!q || ask.disabled) return;
-    if (!found.length) { meta.textContent = "프로젝트에 문서가 없습니다. ‘문서’ 칸에서 먼저 더하십시오."; return; }
-    ask.disabled = true; input.value = "";
-    const before = v.thread;
+    if (!q || ask.disabled || v.busy) return;
+    ask.disabled = true; v.busy = true;
+    input.value = ""; v.draft = ""; // 기다리는 동안 쓰는 글은 다음 질문이다. 보내지 못하면 unanswered()가 되돌려 놓는다
+    const before = v.thread, told = status.to; // told: 화면에 적어 둔 AI. 이 AI에게만 보낸다
     try {
-      if (!v.thread) {
+      if (!await sayWho()) throw new Error("답할 AI를 확인하지 못해 보내지 않았습니다. 잠시 뒤 다시 물으십시오.");
+      if (!status.ready) throw new Error("답할 AI가 연결돼 있지 않습니다. AI 설정에서 연결한 뒤 다시 물으십시오.");
+      if (status.to !== told) {
+        // 골뱅이 뒤는 ChatGPT 계정 표식이다(ai.js answering)
+        const same = String(status.to).split("@")[0] === String(told).split("@")[0];
+        throw new Error(same ? "ChatGPT 계정이 바뀌어 보내지 않았습니다. 다시 물으면 지금 계정으로 보냅니다." : `답할 AI가 바뀌어 보내지 않았습니다. 다시 물으면 ${who()}에 보냅니다.`);
+      }
+      // 이 칸을 열어 둔 사이 다른 창이나 기기에서 프로젝트를 지우거나 문서를 뺐을 수 있다. 보내기 직전에 지금 목록으로 다시 고르고(뺀 문서의
+      // 메모를 보내지 않게, 아스트라 1.40 3차), 자료를 모으는 동안 달라졌으면 다시 모은다(10·11차)
+      let seen = await look();
+      if (v.thread) {
+        // 대화 중에는 처음 모은 자료를 다시 보낸다. 그 문서를 뺐거나 옮겼으면 새로 모으게 한다
+        const paths = new Set(seen.found.map((f) => f.path));
+        if ((v.thread.files ?? []).some((x) => !paths.has(x))) throw new Error("프로젝트의 문서가 바뀌어 보내지 않았습니다. ‘새 대화’를 누르면 지금 문서로 묻습니다.");
+      } else {
         const pr = progressLine("자료를 모으는 중");
-        meta.replaceChildren(pr.node);
-        const docs = await indexDocs(found, { body: useBody.checked, onProgress: pr.update });
-        const cx = P().aiContext(projectById(p.id) ?? p, docs, q);
+        let docs = null;
+        for (let n = 0; ; n++) {
+          if (!seen.found.length) throw new Error("프로젝트에 문서가 없습니다. ‘문서’ 칸에서 먼저 더하십시오.");
+          if (n > 3) throw new Error(BUSY);
+          meta.replaceChildren(pr.node);
+          docs = await indexDocs(seen.found, { body: useBody.checked, onProgress: pr.update });
+          const next = await look(), same = next.mark === seen.mark;
+          seen = next;
+          if (same) break;
+        }
+        const { now, found } = seen;
+        const cx = P().aiContext(now, docs, q);
         v.sources = cx.sources;
-        v.thread = { kind: "project", id: `pj-${Date.now()}`, title: p.name, context: cx.text, question: q, messages: [], shown: [], chars: cx.chars, cut: cx.cut };
+        v.thread = { kind: "project", id: `pj-${Date.now()}`, title: p.name, context: cx.text, question: q, messages: [], shown: [], chars: cx.chars, cut: cx.cut, files: found.map((f) => f.path) };
       }
       const t = v.thread;
       const first = !t.shown.length;
       // 보내는 대화: 첫 질문은 자료와 함께 첫 메시지가 되고(ai.js projectPrompt), 그 뒤는 주고받은 말
-      const th = { kind: "project", id: t.id, title: t.title, context: t.context, question: t.question, messages: first ? [] : [...t.messages, { role: "user", text: q }] };
+      const th = { kind: "project", to: told, id: t.id, title: t.title, context: t.context, question: t.question, messages: first ? [] : [...t.messages, { role: "user", text: q }] };
       t.shown = [...t.shown, { role: "user", text: q }];
       drawThread();
       const live = el("div.pj-a", {}, el("span.ai-wait", {}, el("span.ai-dots", { "aria-hidden": "true" }, el("i"), el("i"), el("i")), el("span", { text: "생각하는 중…" })));
       thread.append(live);
-      meta.textContent = `자료 ${v.sources.length}곳(약 ${t.chars.toLocaleString("ko-KR")}자)을 ${status.label}에 보냈습니다.${t.cut ? ` 너무 많아 ${t.cut}곳은 뺐습니다.` : ""}`;
+      meta.textContent = `자료 ${v.sources.length}곳(약 ${t.chars.toLocaleString("ko-KR")}자)을 ${who()}에 보냈습니다.${t.cut ? ` 너무 많아 ${t.cut}곳은 뺐습니다.` : ""}`;
       let text = "";
       const job = startAI(th, (piece) => { text += piece; live.replaceChildren(renderAnswer(text)); });
       const r = await job.done;
-      if (!r.ok) {
-        t.shown = t.shown.slice(0, -1);
-        if (!t.shown.length) { v.thread = before; if (!before) v.sources = []; }
-        drawThread();
-        meta.textContent = r.code === "cancelled" ? "보내지 않았습니다." : r.error || "답을 받지 못했습니다.";
-        return;
-      }
+      if (!r.ok) { unanswered(q, before, r.code === "cancelled" ? "보내지 않았습니다." : r.error || "답을 받지 못했습니다."); if (r.code === "ai_changed") sayWho(); return; }
       const answer = typeof r.value === "string" ? r.value : r.value?.text ?? text;
       t.messages = first ? [{ role: "assistant", text: answer }] : [...th.messages, { role: "assistant", text: answer }];
       t.shown = [...t.shown, { role: "assistant", text: answer, who: providerLabel(r.value) }];
       if (thread.isConnected) drawThread();
+      // 답을 받는 사이 화면을 다시 그렸으면, 아직 이 칸을 보고 있을 때 새 화면에 답을 넣는다
+      else if (here()) { v.busy = false; ctx.render(); }
     } catch (err) {
-      meta.textContent = String(err?.message || err);
-    } finally { ask.disabled = false; }
+      unanswered(q, before, String(err?.message || err));
+    } finally { ask.disabled = false; v.busy = false; }
   };
   ask.addEventListener("click", send);
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
-  drawThread();
+  drawThread(); await sayWho();
   body.replaceChildren(
-    el("p.cn-note", { text: `칠한 문장·메모(그리고 켜면 질문과 관련된 본문 쪽)에 근거 번호를 붙여 ${status.label}에 보냅니다. 답의 [S3] 같은 번호를 누르면 그 문서 그 쪽이 열립니다.` }),
+    about,
     thread,
     el("div.pj-askbar", {}, input, ask),
     el("div.pj-chips", {}, el("label.cn-check", {}, useBody, el("span", { text: "본문에서 관련된 쪽도 함께 보내기(처음에는 읽는 데 시간이 걸립니다)" })), fresh),
     meta);
-  if (!v.thread) input.focus();
+  if (!v.thread && (!document.activeElement || document.activeElement === document.body)) input.focus();
+  window.addEventListener("focus", back); document.addEventListener("visibilitychange", back);
 }
 /** 답을 그린 뒤 [S3] 자리를 그 쪽 열기 단추로 바꾼다 */
 function answerWithCites(text, sources) {
@@ -530,7 +644,7 @@ export function scopeDetail(place, label) {
   const key = `${place.kind}:${place.path}:${place.mode}`;
   if (!scopeViews.has(key)) scopeViews.set(key, { q: place.q || "", body: place.mode === "search" && !!place.body, colors: new Set(), memoOnly: false });
   const v = scopeViews.get(key);
-  if (place.q != null) v.q = place.q;
+  if (place.q != null) { v.q = place.q; place.q = null; } // 처음 열 때만. 그 뒤로는 칸에 적은 말을 따른다
   const files = async () => (await allFiles(true)).filter((f) => f.path === place.path || f.path.startsWith(place.path.replace(/[\\/]$/, "") + (place.path.includes("\\") ? "\\" : "/")));
   const body = el("div.pj-body");
   const head = el("div.lib-head", {},

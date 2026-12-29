@@ -695,9 +695,9 @@ class Card {
     if (m.ai && !job && m.ai.kind !== "translate") {
       const ASKS = [
         ["도식으로 보기", "방금 설명을 도식으로 그려 주세요. 상자는 7개 이하로, 관계 말은 짧게요."],
-        ["예를 들어 줘", "일상에서 볼 수 있는 구체적인 예 하나로 다시 설명해 주세요."],
-        ["더 쉽게", "중학생도 알아듣게 더 쉬운 말로, 비유를 써서 다시 설명해 주세요."],
-        ["한 줄로", "핵심만 한 문장으로 말해 주세요."],
+        ["예시 보기", "일상에서 볼 수 있는 구체적인 예 하나로 다시 설명해 주세요."],
+        ["쉽게 풀기", "중학생도 알아듣게 더 쉬운 말로, 비유를 써서 다시 설명해 주세요."],
+        ["한 줄 요약", "핵심만 한 문장으로 말해 주세요."],
       ];
       box.append(el("div.ai-chips", {}, ASKS.map(([label, q]) => el("button.ai-chip", { type: "button", text: label, onclick: () => reader.aiFollowUp(m.id, q) }))));
     }
@@ -806,7 +806,8 @@ function chip(name, label, run) {
 }
 
 /** 작은 떠 있는 메뉴 */
-export function popMenu(event, items) {
+/** at: 메뉴를 붙일 단추(없으면 이벤트를 받은 요소). 줄 전체가 오른쪽 클릭을 받을 때 누른 단추 밑에 뜨게 한다 */
+export function popMenu(event, items, at = null) {
   event.stopPropagation();
   document.querySelectorAll(".menu-pop").forEach((n) => n.remove());
   const menu = el("div.menu-pop.flyout");
@@ -822,7 +823,7 @@ export function popMenu(event, items) {
       item.hint ? el("span.menu-lab", {}, el("span", { text: item.label }), el("small.menu-hint", { text: item.hint })) : item.label));
   }
   document.body.append(menu);
-  const r = event.currentTarget?.getBoundingClientRect?.() ?? { left: event.clientX, bottom: event.clientY };
+  const r = (at ?? event.currentTarget)?.getBoundingClientRect?.() ?? { left: event.clientX, bottom: event.clientY };
   const left = Math.min(r.left, window.innerWidth - menu.offsetWidth - 8);
   const top = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
   menu.style.left = `${Math.max(8, left)}px`;

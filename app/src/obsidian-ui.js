@@ -56,8 +56,9 @@ export async function metaOf(reader) {
   let fp = null;
   if (!usefulTitle && !fm?.title) { try { fp = globalThis.FolaneCiteNote?.firstPageMeta?.(await reader.readablePageText(0)) || null; } catch { /* 없음 */ } }
   const tidy = globalThis.FolaneCiteNote?.tidyName?.(reader.doc.name) || reader.doc.name.replace(/\.pdf$/i, "");
+  const named = globalThis.FolaneCiteNote?.pickTitle?.(usefulTitle, fm) ?? (usefulTitle || fm?.title);
   return {
-    title: usefulTitle || fm?.title || fp?.title || tidy, titleFrom: usefulTitle ? "pdf" : fm?.title ? "fileName" : fp?.title ? "firstPage" : "fileName", authors: fm?.authors?.length ? fm.authors : authors.length ? authors : (fp?.authors || []), year: fm?.year || null, doi,
+    title: named || fp?.title || tidy, titleFrom: named && named === usefulTitle ? "pdf" : fm?.title ? "fileName" : fp?.title ? "firstPage" : "fileName", authors: fm?.authors?.length ? fm.authors : authors.length ? authors : (fp?.authors || []), year: fm?.year || null, doi,
     journal: fm?.journal || null, volume: fm?.volume || null, issue: fm?.issue || null, pages: fm?.pages || null,
     path: reader.doc.path, name: reader.doc.name, pageCount: reader.pdf.numPages, docId: await docIdOf(reader),
   };

@@ -41,7 +41,7 @@ export function brandIcons(providers) {
   return el("span.brand-stack", {}, providers.map((p) => brandIcon(p)));
 }
 
-export const PROVIDER_SHORT = { gemini: "Gemini", openai: "ChatGPT", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" };
+export const PROVIDER_SHORT = { gemini: "Gemini", openai: "ChatGPT API", chatgpt: "ChatGPT 구독", nano: "기기 안 AI", anthropic: "Claude", xai: "Grok", local: "내 컴퓨터 AI", apple: "Apple Intelligence" };
 
 export function providerLabel(thread) {
   if (!thread) return "AI";
@@ -89,8 +89,10 @@ export function linkPages(root) {
     for (const m of s.matchAll(PAGE_REF)) {
       if (m.index > at) frag.append(s.slice(at, m.index));
       const doc = m[1]?.trim() || null;
-      const b = el("button.page-ref", { type: "button", title: doc ? `‘${doc}’을 열어 이 쪽의 근거 구절을 10초 동안 칠합니다` : m[3] ? "이 쪽으로 가서 근거 구절을 10초 동안 칠합니다" : "이 쪽으로 갑니다", text: m[0] });
+      // 단추(button)는 글 사이에서 줄바꿈이 안 돼 긴 근거 구절이 따로 떨어져 나온다. 글처럼 흐르게 링크로 둔다(1.40)
+      const b = el("a.page-ref", { href: "#", role: "button", draggable: "false", title: doc ? `‘${doc}’을 열어 이 쪽의 근거 구절을 10초 동안 칠합니다` : m[3] ? "이 쪽으로 가서 근거 구절을 10초 동안 칠합니다" : "이 쪽으로 갑니다", text: m[0] });
       b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); window.dispatchEvent(new CustomEvent("folane:page-ref", { detail: { label: m[2], quote: m[3] ?? null, doc } })); });
+      b.addEventListener("keydown", (e) => { if (e.key === " ") { e.preventDefault(); b.click(); } });
       frag.append(b);
       at = m.index + m[0].length;
     }

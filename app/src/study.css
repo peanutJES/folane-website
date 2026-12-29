@@ -162,6 +162,7 @@
 .sy-today { flex: 1; display: flex; align-items: center; gap: 22px; }
 .sy-today .sy-dial, .sy-today .sy-ring { width: 136px; height: 136px; }
 .sy-read { max-width: 108px; font: 600 24px/1.1 var(--font); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.sy-read.long { font-size: 19px; white-space: nowrap; }
 .sy-stats { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sy-stat { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 9px 0; font-size: 13px; }
 .sy-stat + .sy-stat { border-top: 1px solid var(--stroke); }
@@ -175,6 +176,8 @@
 /* --base: 요일 글자와 사이 빈 자리(막대가 서는 바닥까지) */
 .sy-plot { --base: 20px; position: relative; height: 168px; }
 .sy-cols { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+/* 목표 줄이 있으면 오른쪽 끝을 비워 ‘목표’ 글자가 오늘 막대에 가려지지 않게 한다 */
+.sy-plot.goal .sy-cols { right: 26px; }
 .sy-col { display: grid; grid-template-rows: minmax(0, 1fr) var(--base); align-items: end; justify-items: center; padding: 0; border: 0; background: transparent; color: var(--text-2); font: 500 12px/1 var(--font); cursor: default; }
 .sy-col .track { height: 100%; box-sizing: border-box; width: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--stroke-strong); }
 .sy-col i { display: block; width: min(24px, 56%); border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--accent) 42%, var(--sy-panel)); transform-origin: 50% 100%; animation: sy-grow .5s cubic-bezier(.2, .8, .2, 1) both; transition: background .16s ease; }

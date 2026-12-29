@@ -87,7 +87,7 @@
     },
     {
       "id": "openai",
-      "name": "ChatGPT (OpenAI)",
+      "name": "ChatGPT API 키 (OpenAI)",
       "price": "쓴 만큼 결제",
       "detail": "OpenAI 플랫폼에서 키를 만들고 미리 충전한 금액에서 빠져나갑니다. mini 모델은 100만 토큰(한국어 약 50만~70만 자)을 읽는 데 1달러 안팎입니다.",
       "subscription": "ChatGPT Plus 구독료와는 따로 나갑니다. 다만 ChatGPT Pro(100·200·500달러)는 매달 요금제 금액만큼 API 크레딧을 신청해 받을 수 있습니다(가입 7일 뒤부터, 남은 크레딧은 다음 달로 넘어가지 않습니다). ChatGPT와 OpenAI 플랫폼을 같은 이메일로 써야 합니다.",

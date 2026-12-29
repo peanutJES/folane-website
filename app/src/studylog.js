@@ -29,6 +29,7 @@ function weekChart(days, goal) {
   const max = Math.max(goal * 60 * (days.some((d) => d.readSec > goal * 30) ? 1.1 : 0), ...days.map((d) => d.readSec), 600);
   const tip = el("div.sy-tip", { role: "status" });
   const plot = el("div.sy-plot", {}, tip);
+  plot.classList.toggle("goal", goal * 60 <= max);
   if (goal * 60 <= max) plot.append(el("div.sy-goal-line", { style: { bottom: `calc(var(--base) + (100% - var(--base)) * ${(goal * 60 / max).toFixed(4)})` } }, el("span", { text: "목표" })));
   const show = (b, d) => {
     tip.replaceChildren(el("b", { text: spanText(d.readSec) }), el("span", { text: longDay(d.day) }), ...(d.focus || d.reviews ? [el("span", { text: [d.focus ? `집중 ${d.focus}번` : "", d.reviews ? `복습 ${d.reviews}장` : ""].filter(Boolean).join(" · ") })] : []));
@@ -71,7 +72,7 @@ export function studyLog(ctx = {}) {
     const card = (cls, title, ...kids) => el(`section.sy-panel.${cls}`, { "aria-label": title }, el("h3", { text: title }), ...kids);
     const goalText = goal % 60 ? spanText(goal * 60) : `${goal / 60}시간`;
     const todayCard = card("today", "오늘",
-      el("div.sy-today", {}, el("div.sy-dial", {}, r, el("div.sy-dial-in", {}, el("div.sy-read", { text: now.readSec >= 3600 ? `${Math.floor(now.readSec / 3600)}시간 ${Math.floor(now.readSec / 60) % 60}분` : `${Math.floor(now.readSec / 60)}분` }), el("div.sy-time-sub", { text: `목표 ${goalText}` }))),
+      el("div.sy-today", {}, el("div.sy-dial", {}, r, el("div.sy-dial-in", {}, el(`div.sy-read${now.readSec >= 3600 ? ".long" : ""}`, { text: now.readSec >= 3600 ? `${Math.floor(now.readSec / 3600)}시간 ${Math.floor(now.readSec / 60) % 60}분` : `${Math.floor(now.readSec / 60)}분` }), el("div.sy-time-sub", { text: `목표 ${goalText}` }))),
         el("div.sy-stats", {}, stat("집중", now.focus || now.focusSec >= 60 ? `${now.focus}번 · ${spanText(now.focusSec)}` : "없음"), stat("복습", now.reviews ? `${now.reviews}장` : "없음"), stat("이어 온 날", `${run}일`))),
       el("div.sy-panel-foot", {}, el("button.btn.primary", { type: "button", text: timer() && timer().state !== "over" ? "타이머 보기" : "집중 시작", onclick: (e) => openTimer(e.currentTarget) }), el("button.btn", { type: "button", text: "목표", onclick: (e) => openGoal(e.currentTarget) })));
     const weekCard = card("week", "최근 7일", el("p.sy-sum", {}, el("b", { text: spanText(week) }), active ? el("span", { text: `읽은 날 하루 평균 ${spanText(week / active)}` }) : null), weekChart(days, goal));

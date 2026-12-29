@@ -3,6 +3,7 @@
 // 배치는 이 기기에 저장한다(store "toolbarLayout"). 맥판은 ToolbarLayout.swift가 같은 이름·같은 규칙을 쓴다.
 import { el, iconEl, store, save } from "./lib/util.js";
 import { ribbonCatalog, ribbonHidden, setRibbonHidden } from "./ribbon.js";
+import { TAB_IDS, hiddenTabs, setTabHidden, showAllTabs } from "./lib/ribbontabs.js";
 
 const KEY = "toolbarLayout";
 
@@ -362,6 +363,30 @@ function ribbonRow(reader, item) {
   return node;
 }
 
+/** 분류 하나: 이름 옆 스위치로 통째로 감춘다(1.40, 사용자 “버튼이 너무 많다”). 안의 단추를 켜고 끈 것은 그대로 기억한다 */
+function ribbonSection(reader, t) {
+  const toggle = el("input.tb-switch", { type: "checkbox", "aria-label": `${t.label} 분류 보이기`, onchange: () => {
+    setTabHidden(t.id, !toggle.checked);
+    reader.emitGuide?.("toolbar:changed");
+    for (const s of node.closest(".tb-ribbon")?.querySelectorAll(".tb-cat") ?? []) s.sync();
+  } });
+  const node = el("section.tb-cat", {},
+    el("div.tb-cat-h", {}, el("h4", { text: t.label }), toggle),
+    t.id === "study" ? el("p.tb-note", { text: "끄면 고른 글 막대의 ‘복습 카드’와 라이브러리의 ‘공부’도 감춥니다. 카드와 기록은 지우지 않습니다." }) : null,
+    el("ul.tb-list", { "aria-label": `${t.label} 분류 단추` }, ...t.items.map((it) => ribbonRow(reader, it))));
+  // 마지막 하나 남은 분류는 끄지 못한다
+  node.sync = () => {
+    const hidden = hiddenTabs(), on = !hidden.includes(t.id);
+    toggle.checked = on;
+    toggle.disabled = on && hidden.length === TAB_IDS.length - 1;
+    toggle.title = toggle.disabled ? "분류는 하나 이상 있어야 합니다" : "";
+    node.classList.toggle("off", !on);
+    for (const s of node.querySelectorAll(".tb-list .tb-switch")) s.disabled = !on;
+  };
+  node.sync();
+  return node;
+}
+
 /** ‘툴바 꾸미기’ 창. 바꾸는 즉시 툴바에 반영된다 */
 export function openCustomize(reader) {
   document.querySelector(".tb-overlay")?.remove();
@@ -371,11 +396,12 @@ export function openCustomize(reader) {
   const ribbonLists = el("div.tb-ribbon");
   const render = (focusId) => {
     // 분류 탭 툴바: 분류마다 단추를 켜고 끈다(1.38.3, “안 쓰는 도구는 숨기게”)
-    // 분류 다섯 개를 세 칸에(표시 | 삽입·AI | 보기·도구) 놓아 창 하나에 들어가게 한다
+    // 분류 여섯 개를 툴바와 같은 차례로 두 개씩 세 칸에 놓는다(1.39에서 ‘공부’가 생긴 뒤 ‘도구’가 이 창에서 빠져 있었다)
     if (reader.ribbon) {
-      const secs = ribbonCatalog(reader).map((t) =>
-        el("section", {}, el("h4", { text: t.label }), el("ul.tb-list", { "aria-label": `${t.label} 분류 단추` }, ...t.items.map((it) => ribbonRow(reader, it)))));
-      ribbonLists.replaceChildren(...[[0], [1, 2], [3, 4]].map((ks) => el("div.tb-ribbon-col", {}, ...ks.map((k) => secs[k]).filter(Boolean))));
+      const secs = ribbonCatalog(reader).map((t) => ribbonSection(reader, t));
+      const cols = [];
+      for (let k = 0; k < secs.length; k += 2) cols.push(el("div.tb-ribbon-col", {}, ...secs.slice(k, k + 2)));
+      ribbonLists.replaceChildren(...cols);
     }
     const byId = (items) => new Map(items.map((i) => [i.id, i]));
     const t = byId(reader.toolItems), b = byId(reader.toolbarItems);
@@ -392,7 +418,7 @@ export function openCustomize(reader) {
     el("div.sig-dialog.tb-dialog.flyout", { role: "dialog", "aria-label": "툴바 꾸미기" },
       el("h3", { text: "툴바 꾸미기" }),
       el("p.sig-lead", { text: reader.ribbon
-        ? "안 쓰는 단추는 스위치를 꺼서 툴바에서 뺍니다. 툴바의 단추를 오른쪽 클릭해도 뺄 수 있습니다. 바꾸면 바로 툴바에 보입니다. 뺀 도구도 단축키와 ⋯ 메뉴로 쓸 수 있습니다."
+        ? `안 쓰는 단추는 스위치를 꺼서 툴바에서 뺍니다. 분류 이름 옆의 스위치를 끄면 그 분류가 통째로 빠집니다. 툴바에서 단추나 분류 이름을 ${android() ? "길게 눌러도" : "오른쪽 클릭해도"} 뺄 수 있고, ⋯ 메뉴의 ‘툴바에 다시 넣기’로 되돌립니다. 단축키는 그대로 쓸 수 있습니다.`
         : "안 쓰는 단추는 스위치를 꺼서 툴바에서 빼고, ⠿를 끌거나 ↑↓를 눌러 자리를 옮깁니다. 바꾸면 바로 툴바에 보입니다. 뺀 도구도 단축키와 ⋯ 메뉴의 ‘도구’로 쓸 수 있습니다." }),
       placeRow(reader, () => render()),
       el("div.tb-cols", {},
@@ -407,7 +433,7 @@ export function openCustomize(reader) {
               onchange: (e) => { save("selbarLabels", e.target.checked); if (reader.bar) reader.positionBar(true); } })),
           selbarList)),
       el("div.sig-actions", {},
-        el("button.btn", { type: "button", text: "처음 배치로 되돌리기", onclick: () => { resetLayout(reader); if (reader.ribbon) { setRibbonHidden([]); reader.ribbon.renderTools(); } render(); } }),
+        el("button.btn", { type: "button", text: "처음 배치로 되돌리기", onclick: () => { resetLayout(reader); if (reader.ribbon) { setRibbonHidden([]); showAllTabs(); reader.ribbon.render(); } render(); } }),
         el("span.spacer"),
         el("button.btn.primary", { type: "button", text: "완료", onclick: close }))));
   document.body.append(overlay);

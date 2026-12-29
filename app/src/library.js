@@ -1,13 +1,15 @@
 // 내 라이브러리(조테로식): 왼쪽은 최근에 읽은 문서와 라이브러리 폴더의 분류 나무, 오른쪽은 고른 분류의 PDF.
 // 분류는 실제 폴더다. Google Drive로 맞추는 폴더는 별도의 전용 화면에서 관리한다.
-import { el, iconEl, iconButton } from "./lib/util.js";
+import { el, iconEl, iconButton, lockForClose } from "./lib/util.js";
 import { popMenu } from "./rail.js";
-import { projectsAvailable, initProjects, loadProjects, sidebarSection, projectDetail, addMenu, markSearchInto, scopeDetail, forgetFiles } from "./projects-ui.js";
+import { projectsAvailable, initProjects, loadProjects, sidebarSection, projectDetail, projectExists, projectList, projectAsking, flushProjects, addMenu, markSearchInto, scopeDetail, forgetFiles } from "./projects-ui.js";
+import { allFiles } from "./lib/projectindex.js";
 import { startWinter, season, winterOn, setWinter } from "./winter.js";
 import { S, data, progressText, subscribe, today } from "./lib/studystore.js";
 import { timerPill, watchTimer } from "./studytimer.js";
 import { studyLog } from "./studylog.js";
 import { cardList } from "./cards.js";
+import { studyHidden, onTabsChange } from "./lib/ribbontabs.js";
 
 /** 경로의 마지막 폴더 이름(‘Folane 라이브러리’, 1.8에서 쓰던 사람은 ‘여백 라이브러리’) */
 const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : "Folane 라이브러리");
@@ -27,8 +29,8 @@ const state = {
 
 const info = await window.yeobaek.info();
 document.documentElement.classList.add(`platform-${info.platform}`);
-// 문서 창의 구름 단추에서 폴더를 바꾸거나 문서를 넣으면 다시 읽는다
-if (!driveView) window.yeobaek.on("library:changed", () => loadLocal());
+// 문서 화면의 ‘라이브러리 폴더에 넣기’에서 폴더를 바꾸거나 문서를 넣으면 다시 읽는다
+if (!driveView) window.yeobaek.on("library:changed", () => (loadLocal.started ? refreshShown() : loadLocal()));
 
 // 구글 드라이브 연결(1.35): 라이브러리 폴더 ↔ 드라이브 ‘Folane’ 폴더. 이 빌드에 연결 정보가 없으면 숨긴다
 const drive = driveView ? lib.drive : null;
@@ -45,18 +47,10 @@ let libDriveState = libDrive && !onAndroid ? await libDrive.state().catch(() => 
 const driveKey = (d) => `${d?.available}|${d?.connected}|${d?.root}|${d?.remote?.name}|${d?.email}`;
 libDrive?.onChange?.(async () => {
   if (onAndroid) return;
-  const before = driveKey(libDriveState);
   libDriveState = await libDrive.state().catch(() => libDriveState);
-  // 파일마다 오는 진행 알림에 화면 전체를 다시 그리면 입력 중인 분류 이름·찾기 칸이 지워진다(Codex 검토):
-  // Drive 칸이면 동기화가 끝났을 때만 목록을 다시 읽고, 다른 칸이면 연결 상태가 바뀔 때만 다시 그린다
-  if (state.place.kind === "drive") { if (!libDriveState?.busy) await loadFiles(); }
-  else if (!libDriveState?.busy && driveReady()) {
-    // Drive 폴더 나무가 실제로 바뀌었을 때만, 그리고 프로젝트·모아 보기 화면이 아닐 때만 다시 그린다(입력·AI 답이 지워지지 않게, agy 검수)
-    const before = driveFiles.map((f) => f.name).join("|");
-    await loadDriveFiles();
-    if (driveFiles.map((f) => f.name).join("|") !== before && state.place.kind !== "project" && state.place.kind !== "scope") render();
-  }
-  else if (driveKey(libDriveState) !== before) render();
+  if (!loadLocal.started) return;
+  // 파일마다 오는 진행 알림에는 다시 그리지 않고(입력·AI 답이 지워지지 않게), 동기화가 끝나면 다시 읽어 달라진 곳만 그린다
+  if (!libDriveState?.busy) refreshShown(); else if (noDialog()) drawChanges();
 });
 const driveReady = () => !!(libDriveState?.available && libDriveState.connected && libDriveState.root);
 // 1.38(사용자 “구글 드라이브가 연결되면 라이브러리에도 구글드라이브 안 폴더가 보이는 것도 맞지요?”): Drive 맞추는 폴더의 하위 폴더를
@@ -463,6 +457,9 @@ function renderDrive() {
   const items = [driveBox()];
   if (d?.available) items.push(el("section.drive-box", {},
     el("h2", { text: "동기화할 폴더" }),
+    // 1.40(사용자 “동기화를 하면 어느 쪽이 어느 쪽으로 가는지 모르겠다”): 방향과 범위를 늘 보인다
+    el("p.drive-note", { text: "기기 폴더의 PDF를 Google Drive 폴더에 올리고, Google Drive 폴더의 PDF를 기기 폴더로 내려받습니다. PDF에 남긴 하이라이트와 메모도 함께 옮겨집니다." }),
+    el("p.drive-note", { text: "이 두 폴더에 있는 PDF만 동기화합니다. 내 기기의 라이브러리는 따로 있는 폴더라서 들어가지 않습니다." }),
     el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "기기 폴더" }), el("span", { text: d.folderName || d.root || "선택한 폴더가 없습니다." })),
       el("button.btn", { type: "button", text: "폴더 고르기", disabled: d.busy, onclick: chooseDriveRoot })),
     el("div.drive-folder-row", {}, el("div.drive-t", {}, el("b", { text: "Google Drive 폴더" }), el("span", { text: d.remote?.name || "Folane (기본 폴더)" })),
@@ -531,7 +528,7 @@ function flatten(node, depth = 0, key = "id") {
 
 // ---------- 불러오기 ----------
 
-async function loadLocal() {
+async function loadLocal({ draw = true } = {}) {
   forgetFiles();
   if (projectsAvailable) await loadProjects();
   const r = await lib.state();
@@ -539,14 +536,16 @@ async function loadLocal() {
   if (state.place.kind === "local" && state.local?.root && !insideRoot(state.place.path)) state.place = { kind: "local", path: state.local.root };
   // 기억해 둔 분류가 그사이 지워졌으면(다른 기기·탐색기에서) 맨 위로(코덱스 검토)
   if (state.place.kind === "local" && state.local?.tree && state.place.path !== state.local.root && !flatten(state.local.tree, 0, "path").some((x) => x.node?.path === state.place.path)) { state.place = { kind: "local", path: state.local.root }; rememberPlace(); }
+  // 기억해 둔 프로젝트가 그사이 지워졌으면(다른 기기에서) 맨 위로
+  if (state.place.kind === "project" && !loadLocal.started && !projectExists(state.place.id)) { state.place = state.local?.root ? { kind: "local", path: state.local.root } : { kind: "recent" }; rememberPlace(); }
   if (state.place.kind === "recent" && state.local?.root && !loadLocal.started && !loadLocal.restored) state.place = { kind: "local", path: state.local.root };
   loadLocal.started = true;
   if (state.place.kind !== "drive" && driveReady()) await loadDriveFiles();
-  await loadFiles();
+  await loadFiles({ draw });
 }
 
-async function loadFiles() {
-  if (state.place.kind === "project" || state.place.kind === "scope") { render(); return; }
+async function loadFiles({ draw = true } = {}) {
+  if (state.place.kind === "project" || state.place.kind === "scope") { if (draw) render(); return; }
   if (state.place.kind === "local") {
     const r = await lib.files(state.place.path);
     state.files = r.ok ? r.value : [];
@@ -557,7 +556,81 @@ async function loadFiles() {
     state.files = driveFiles.filter((f) => { const i = f.name.lastIndexOf("/"); return (i < 0 ? "" : f.name.slice(0, i)) === dir; });
     if (r && !r.ok) toast(r.error || "Google Drive 폴더의 파일 목록을 읽지 못했습니다.");
   }
-  render();
+  if (draw) render();
+}
+
+/**
+ * 라이브러리 탭은 창을 닫을 때까지 살아 있다. 앞으로 올 때마다 그사이 바뀐 것(최근 문서·분류·프로젝트·칠한 문장)을 다시 읽고,
+ * 달라진 것이 있을 때만 다시 그린다. 보던 자리와 쓰던 글은 그대로 둔다(1.40)
+ */
+const shape = {
+  main: () => JSON.stringify([state.place, state.local, state.files, projectsAvailable ? projectList() : null, state.place.kind === "drive" ? driveKey(libDriveState) : null]),
+  side: () => JSON.stringify([state.place, state.local, projectsAvailable ? projectList() : null, driveKey(libDriveState), driveFiles.map((f) => f.name)]),
+};
+/** 물음 창이 떠 있으면 그리지 않고, 닫힌 뒤에 다시 본다 */
+function noDialog() {
+  clearTimeout(noDialog.timer);
+  if (!document.querySelector("dialog[open]")) return true;
+  noDialog.timer = setTimeout(refreshShown, 400);
+  return false;
+}
+/** 지금 화면에 그려진 것과 달라진 곳만 다시 그린다 */
+function drawChanges(content = false) {
+  if (content || shape.main() !== shape.drawnMain) redraw();
+  else if (shape.side() !== shape.drawnSide) renderSide();
+}
+async function refreshShown() {
+  if (!loadLocal.started) return;
+  if (refreshShown.busy) { refreshShown.again = true; return; } // 읽는 중이면 끝난 뒤에 한 번 더
+  if (!noDialog()) return;
+  refreshShown.busy = true; refreshShown.again = false;
+  try {
+    const moved = select.count;
+    await loadLocal({ draw: false });
+    // 메모 모아 보기·찾기는 문서의 크기와 고친 시각으로 새로 칠한 문장이 있는지 안다
+    const many = state.place.kind === "project" || state.place.kind === "scope";
+    const files = many ? JSON.stringify((await allFiles(true)).map((f) => [f.path, f.size, f.modified])) : null;
+    if (select.count !== moved) { refreshShown.again = true; return; } // 그사이 다른 칸을 골랐으면 그 칸으로 다시
+    if (!noDialog()) return;
+    const content = many && files !== refreshShown.files;
+    refreshShown.files = files;
+    drawChanges(content);
+  } finally {
+    refreshShown.busy = false;
+    if (refreshShown.again) refreshShown();
+  }
+}
+/** 보던 자리와 쓰던 글, 커서를 둔 채 다시 그린다 */
+const TYPING = [".lib-search", ".lib-add input", ".pj-note", ".pj-q", ".pj-ask"];
+function redraw() {
+  // AI에게 묻는 칸은 쓰던 질문과 답이 있어 왼쪽 칸만
+  const at = document.activeElement, field = TYPING.find((sel) => at?.matches?.(sel)), range = field ? [at.selectionStart, at.selectionEnd] : null;
+  if (state.place.kind === "project" && projectAsking(state.place.id)) { renderSide(); shape.drawnMain = shape.main(); }
+  else {
+    const y = root.querySelector(".lib-content")?.scrollTop ?? 0;
+    renderSide.keep(render);
+    keepScroll(root.querySelector(".lib-content"), y);
+  }
+  if (!field || at.isConnected) return;
+  // 찾기·AI 칸은 문서를 읽은 뒤에 그려지므로 나올 때까지 잠깐 기다린다. 그사이 다른 칸을 고르면 그만둔다
+  let left = 40;
+  const back = () => {
+    const now = root.querySelector(field), on = document.activeElement;
+    if (on && on !== document.body && on !== now) return;
+    if (!now) { if (left--) setTimeout(back, 50); return; }
+    now.focus({ preventScroll: true });
+    try { now.setSelectionRange(...range); } catch { /* 이 칸은 자리를 정할 수 없다 */ }
+  };
+  back();
+}
+/** 목록이 조금 늦게 채워져도 보던 자리로 돌아간다. 그사이 사용자가 움직이면 그만둔다 */
+function keepScroll(box, y) {
+  if (!box || !y) return;
+  let left = 30;
+  const stop = () => { left = 0; };
+  for (const ev of ["wheel", "pointerdown", "keydown"]) box.addEventListener(ev, stop, { once: true, passive: true });
+  const go = () => { if (!left-- || !box.isConnected) return; box.scrollTop = y; if (Math.abs(box.scrollTop - y) > 1 && left > 0) setTimeout(go, 60); };
+  go();
 }
 
 const insideRoot = (p) => {
@@ -568,6 +641,7 @@ const insideRoot = (p) => {
 const rootLabel = () => "이 기기";
 
 function select(place) {
+  select.count = (select.count ?? 0) + 1;
   clearTimeout(renderList.timer);
   if (place.kind === "local" && !place.path) place = state.local?.root ? { kind: "local", path: state.local.root } : { kind: "recent" };
   state.place = place;
@@ -692,16 +766,19 @@ async function chooseFiles() {
 
 // 1.38.5(사용자 지인 “라이브러리를 열면 늘 텅 빈 ‘이 기기’, 마지막에 문서를 연 곳에서 시작하게”): 문서를 연 곳을 기억했다가 다음에 그곳부터 보여 준다
 const LAST_PLACE = "yeobaek.library.lastPlace";
+const PLACES = ["local", "drive", "recent", "project", "study", "cards"]; // 프로젝트·공부 칸도 기억한다(1.40)
 function rememberPlace() {
   const p = state.place;
-  if (!["local", "drive", "recent"].includes(p.kind)) return;
-  try { localStorage.setItem(LAST_PLACE, JSON.stringify({ kind: p.kind, ...(p.path ? { path: p.path } : {}) })); } catch { /* 못 써도 된다 */ }
+  if (!PLACES.includes(p.kind)) return;
+  try { localStorage.setItem(LAST_PLACE, JSON.stringify({ kind: p.kind, ...(p.path ? { path: p.path } : {}), ...(p.kind === "project" ? { id: p.id } : {}) })); } catch { /* 못 써도 된다 */ }
 }
 function restorePlace() {
   try {
     const p = JSON.parse(localStorage.getItem(LAST_PLACE) || "null");
-    if (!p || !["local", "drive", "recent"].includes(p.kind)) return false;
+    if (!p || !PLACES.includes(p.kind)) return false;
     if (p.kind === "drive" && !driveReady()) return false;
+    if (p.kind === "project" && (!projectsAvailable || !p.id)) return false;
+    if ((p.kind === "study" || p.kind === "cards") && studyHidden()) return false;
     state.place = p;
     return true;
   } catch { return false; }
@@ -762,18 +839,28 @@ async function deleteRow(row) {
   await loadFiles();
 }
 
-/** 고른 분류(라이브러리 맨 위 폴더는 빼고)와 그 안의 PDF 수 */
+/** 고른 분류(라이브러리 맨 위 폴더는 빼고) */
 function categoryNode(p) {
   const all = state.local?.tree ? flatten(state.local.tree, 0, "path") : [];
   return all.find(({ node }) => node.path === p)?.node ?? null;
 }
-const pdfCount = (node) => (node?.count ?? 0) + (node?.children ?? []).reduce((n, c) => n + pdfCount(c), 0);
+/** 그 안의 PDF·다른 파일·하위 분류 수. 폴더를 끝까지 센다(lib.inside). 다 세지 못했으면 null이고, 그때는 지우지 않는다 */
+const sumOf = (node, key) => (node?.[key] ?? 0) + (node?.children ?? []).reduce((n, c) => n + sumOf(c, key), 0);
+const foldersIn = (node) => (node?.children ?? []).reduce((n, c) => n + 1 + foldersIn(c), 0);
+async function insideOf(node) {
+  if (!lib.inside) return { pdfs: sumOf(node, "count"), others: sumOf(node, "others"), folders: foldersIn(node) };
+  const r = await lib.inside(node.path).catch(() => null);
+  return r?.ok ? r.value : null;
+}
 
 async function deleteCategory(p) {
   const node = categoryNode(p);
   if (!node || p === state.local?.root) return;
-  const n = pdfCount(node), kids = (node.children ?? []).length;
-  const inside = [n ? `PDF ${n}개` : null, kids ? `하위 분류 ${kids}개` : null].filter(Boolean).join("와 ");
+  // 1.40: PDF만 세어, 한글·워드 파일만 든 분류를 ‘빈 분류’라고 알리고 통째로 지웠다. 다른 파일도 세어 알린다
+  const n = await insideOf(node);
+  if (!n) { toast("분류 안에 무엇이 있는지 다 읽지 못해 지우지 않았습니다. 잠시 뒤 다시 하십시오.", 5200); return; }
+  const parts = [n.pdfs ? `PDF ${n.pdfs}개` : null, n.others ? `다른 파일 ${n.others}개` : null, n.folders ? `하위 분류 ${n.folders}개` : null].filter(Boolean);
+  const inside = parts.length === 2 ? parts.join("와 ") : parts.join(", ");
   const lines = [inside ? `이 분류 안의 ${inside}도 함께 지웁니다.` : "빈 분류입니다.", whereNote(lib), syncedNote()].filter(Boolean);
   if (!(await confirmDelete(`‘${node.name}’ 분류를 지우겠습니까?`, lines))) return;
   const r = await lib.trash(p);
@@ -782,9 +869,13 @@ async function deleteCategory(p) {
   const up = p.replace(/[\\/][^\\/]+$/, "");
   const st = await lib.state();
   if (st.ok) state.local = st.value;
-  state.place = { kind: "local", path: insideRoot(up) ? up : state.local?.root };
-  rememberPlace();
-  await loadFiles();
+  // 세는 사이 다른 분류나 프로젝트로 갔으면 보던 화면을 그대로 둔다
+  const at = state.place?.path;
+  if (at === p || at?.startsWith(`${p}/`) || at?.startsWith(`${p}\\`)) {
+    state.place = { kind: "local", path: insideRoot(up) ? up : state.local?.root };
+    rememberPlace();
+    await loadFiles();
+  } else await refreshShown(); // 쓰던 글과 보던 자리를 둔 채 달라진 곳만
 }
 
 // ---------- 그리기 ----------
@@ -853,7 +944,7 @@ function sidebar() {
   } else {
     nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => chooseRoot(true) }, iconEl("folderAdd"), "이 컴퓨터에 라이브러리 만들기"));
   }
-  nav.append(studySection());
+  if (!studyHidden()) nav.append(studySection());
   if (libDrive && onAndroid) {
     nav.append(el("div.section", { text: "Google Drive" }));
     nav.append(el("button.link-btn.lib-make", { type: "button", onclick: () => libDrive.open() }, iconEl("cloud"), "Google Drive 열기"));
@@ -981,7 +1072,7 @@ function renderList() {
   if (!items.length) {
     const p = state.place;
     list.replaceChildren(el("div.lib-empty", {}, iconEl("pdf", "big"), el("p", {
-      text: p.kind === "drive" ? "아직 받은 PDF가 없습니다. Drive 웹이나 다른 앱으로 올린 PDF는 위의 ‘Drive에서 불러오기’로 한 번만 골라 주면 여기에 보입니다. 다른 기기의 Folane에서 넣은 PDF는 동기화가 끝나면 저절로 보입니다." : p.kind === "recent" ? "아직 연 문서가 없습니다." : "이 분류에는 아직 PDF가 없습니다. ‘PDF 불러오기’를 누르거나 탐색기에서 PDF를 끌어 놓으십시오. 문서 창의 구름 단추로 지금 문서를 넣을 수도 있습니다.",
+      text: p.kind === "drive" ? "아직 받은 PDF가 없습니다. Drive 웹이나 다른 앱으로 올린 PDF는 위의 ‘Drive에서 불러오기’로 한 번만 골라 주면 여기에 보입니다. 다른 기기의 Folane에서 넣은 PDF는 동기화가 끝나면 저절로 보입니다." : p.kind === "recent" ? "아직 연 문서가 없습니다." : "이 분류에는 아직 PDF가 없습니다. ‘PDF 불러오기’를 누르거나 탐색기에서 PDF를 끌어 놓으십시오. 지금 읽는 문서는 문서 화면의 ⋯ 메뉴에 있는 ‘라이브러리 폴더에 넣기’로 넣습니다.",
     })));
     return;
   }
@@ -1027,12 +1118,16 @@ async function syncNow(btn) {
       toast("Google Drive와 동기화하는 중입니다…");
       const r = await lib.drive.sync().catch((err) => ({ ok: false, error: err.message }));
       await loadLocal();
-      toast(r?.ok === false ? r.error || "Google Drive와 동기화하지 못했습니다" : "Google Drive 동기화가 완료되었습니다");
+      // 인터넷이 끊기거나 로그인이 풀리면 sync()는 끝났다고 답하고 까닭은 상태에만 남긴다. 상태까지 보고 말한다(1.40)
+      const after = await lib.drive.state().catch(() => null);
+      const why = r?.ok === false ? r.error || "까닭을 알 수 없습니다." : after?.error || (after && !after.connected ? "Google 계정 연결이 풀렸습니다. ‘Google Drive 연결하기’에서 다시 연결하십시오." : null);
+      if (why) toast(`Google Drive와 동기화하지 못했습니다. ${why}`, 6500);
+      else toast(after?.busy ? "Google Drive와 동기화하는 중입니다…" : "Google Drive 동기화가 완료되었습니다");
     } else {
       await loadLocal();
       toast(d?.connected
-        ? "폴더를 다시 읽었습니다. Google Drive와 동기화하려면 시작 화면의 ‘Google Drive’에서 ‘동기화 시작’을 누르십시오."
-        : "폴더를 다시 읽었습니다. 다른 기기와 동기화하려면 시작 화면의 ‘Google Drive 연결’에서 계정을 연결하십시오.", 6000);
+        ? "폴더를 다시 읽었습니다. Google Drive와 동기화하려면 왼쪽의 ‘연결·동기화 설정’에서 ‘동기화 시작’을 누르십시오."
+        : d?.available ? "폴더를 다시 읽었습니다. 다른 기기와 동기화하려면 왼쪽의 ‘Google Drive 연결하기’에서 계정을 연결하십시오." : "폴더를 다시 읽었습니다.", 6000);
     }
   } finally { btn?.classList.remove("busy"); }
 }
@@ -1061,9 +1156,36 @@ function render() {
     iconButton("sync", "동기화 · Google Drive 동기화가 켜져 있으면 바로 동기화하고, 아니면 폴더를 다시 읽습니다", (e) => syncNow(e.currentTarget)),
     iconButton("open", "이 기기의 PDF 열기", () => window.yeobaek.openDialog()));
   root.replaceChildren(toolbar, el(`div.lib-shell${first ? ".appear" : ""}`, {}, sidebar(), detail()));
+  shape.drawnMain = shape.main(); shape.drawnSide = shape.side();
 }
 
-initProjects({ select, render, toast, place: () => state.place });
+/** 왼쪽 칸만 다시 그린다. 쓰던 새 분류 이름과 보던 자리는 그대로 둔다 */
+function renderSide() {
+  const old = root.querySelector(".lib-sidebar");
+  if (!old) return;
+  renderSide.keep(() => old.replaceWith(sidebar()));
+  shape.drawnSide = shape.side();
+}
+renderSide.keep = (draw) => {
+  const old = root.querySelector(".lib-sidebar"), typed = old?.querySelector(".lib-add input")?.value ?? "", at = old?.querySelector(".lib-side")?.scrollTop ?? 0;
+  draw();
+  const now = root.querySelector(".lib-sidebar"), input = now?.querySelector(".lib-add input");
+  if (input && typed) input.value = typed;
+  if (now?.querySelector(".lib-side")) now.querySelector(".lib-side").scrollTop = at;
+};
+
+initProjects({ select, render, toast, place: () => state.place, shelf: () => state.local?.root ?? "" });
+// 문서 화면의 ‘툴바 꾸미기’에서 ‘공부’를 감추거나 다시 보이면 여기도 맞춘다(1.40). 오른쪽에서 쓰던 글이 지워지지 않게 왼쪽 칸만 다시 그린다
+if (!driveView) {
+  onTabsChange(() => {
+    if (studyHidden() && (state.place.kind === "study" || state.place.kind === "cards")) select({ kind: "local", path: null });
+    else renderSide();
+  });
+  window.yeobaek.on("library:shown", () => refreshShown());
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshShown(); });
+  // 창을 닫거나 합치기 전에 쓰던 프로젝트 설명을 저장하고 답한다
+  window.yeobaek.on("doc:flush", async (id = null, closing = false) => { if (closing) lockForClose(); const r = await flushProjects().catch(() => ({ ok: false })); window.yeobaek.flushed?.(r.ok, id, r.saved); });
+}
 
 // 자동 점검이 부를 수 있게(맥판 LibraryModel과 같은 동작)
 window.yeobaekLibrary = { state, select, newCollection, addFiles, move, rows, loadLocal, chooseRoot, connectFolder, deleteRow, deleteCategory };

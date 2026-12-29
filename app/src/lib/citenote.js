@@ -542,11 +542,50 @@
    * ‘Levordashka, A., & Utz, S. (2016). 제목. 학술지, 60(1), 147-154’, ‘Guo(2017), 제목’, ‘Goldman_Heath_Smith1991제목’ 꼴.
    * 연도를 못 찾으면 null
    */
+  // 파일 이름에 쓸 수 없는 ‘:’·‘?’는 받을 때 밑줄로 바뀐다. 제목 속 밑줄을 되돌린다(1.40): ‘tag me_! Social’ → ‘tag me?! Social’,
+  // ‘Hong Kong Youth_ Exploratory’ → ‘Hong Kong Youth: Exploratory’, ‘실증 분석_「2021…’ → ‘실증 분석: 「2021…’. 낱말 사이의 밑줄(Goldman_Heath)은 빈칸
+  const ASKS = /^(?:what|why|how|who|whom|whose|where|when|which|is|are|was|were|do|does|did|can|could|should|will|would|has|have)\b/i;
+  function unscore(t) {
+    const mark = (before) => {
+      const part = before.split(/[.:?!]\s+/).pop().trim();
+      return ASKS.test(part) || /(?:[는은인던]가|까|냐|[왔했있없는었았였겠]나)$/.test(part) ? "?" : ":";
+    };
+    return String(t)
+      .replace(/_(?=!)/g, "?")
+      .replace(/(\S)_\s+(?=\S)/g, (m, c, i, all) => `${c}${mark(all.slice(0, i + 1))} `)
+      .replace(/(\S)_(?=[「『“"([])(?![([]\s*(?:1[5-9]|20)\d\d)/g, (m, c, i, all) => `${c}${mark(all.slice(0, i + 1))} `)
+      .replace(/(\S)_$/, (m, c, i, all) => (mark(all.slice(0, i + 1)) === "?" ? `${c}?` : c))
+      .replace(/_/g, " ");
+  }
+  /** 붙여 쓴 영어 제목(CommodityFeminism)을 낱말로. 두 조각이면 모두 일곱 글자 이상, 셋부터는 네 글자 이상일 때만(McDonald·YouTube·WordPress·PowerPoint는 그대로) */
+  function splitCamel(t) {
+    if (!/^[A-Za-z]{9,}$/.test(t)) return t;
+    const parts = t.replace(/([a-z])([A-Z])/g, "$1 $2").split(" "); // 뒤돌아보기 정규식은 옛 macOS(JavaScriptCore)에서 파일 전체를 못 읽게 한다
+    return parts.length > 1 && parts.every((x) => x.length >= (parts.length === 2 ? 7 : 4)) ? parts.join(" ") : t;
+  }
+  // 연도를 괄호로 묶지 않은 이름(회의자료_2024_최종본)은 앞말이 사람 이름인지 성씨로 가린다
+  const SURNAME = /^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연왕옥육맹탁은편][\uAC00-\uD7A3]{1,3}$/;
+  const PUBLISHER = /^(?:\(주\)|㈜)|(?:학회|협회|학술원|연구소|연구원|연구회|연구|대학교?|학교|센터|재단|위원회|포럼|기관|출판부?|학보|논총|논집|저널|리뷰|공사|공단|진흥원|도서관)$/;
+  const lettersOf = (t) => String(t || "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  /**
+   * PDF에 적힌 제목과 파일 이름 제목 가운데 고르기(1.40). 파일 이름을 ‘저자(연도), 제목’으로 정리해 두었으면 그쪽을 믿는다:
+   * PDF 안의 제목은 조판 파일 이름이나 다른 글 제목인 때가 많다. 둘이 같은 제목이면 물음표·쌍점이 살아 있는 PDF 쪽을 쓴다
+   */
+  function pickTitle(pdfTitle, fm) {
+    const inside = String(pdfTitle || "").trim(), named = fm && fm.title ? fm.title : "";
+    if (!named || !(fm.authors && fm.authors.length) || !fm.year || !fm.sure) return inside || named;
+    const a = lettersOf(inside), b = lettersOf(named);
+    if (a && (a === b || (Math.min(a.length, b.length) >= 12 && (a.startsWith(b) || b.startsWith(a))))) return inside;
+    return named;
+  }
   function fileNameMeta(name) {
-    const s = String(name || "").replace(/\.pdf$/i, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
-    const m = /^(.{2,160}?)\s*[([]?\s*((?:1[5-9]|20)\d\d)[a-z]?\s*[)\]]?\s*[.,:]?\s*(.*)$/.exec(s);
+    // 저자와 연도를 먼저 떼고, 밑줄 되돌리기는 제목에만 한다(‘Lee_(2024)_Media’의 저자가 ‘Lee:’가 되지 않게)
+    const s = String(name || "").replace(/\.pdf$/i, "").replace(/\s+/g, " ").trim();
+    const m = /^(.{2,160}?)[\s_]*([([]?)\s*((?:1[5-9]|20)\d\d)[a-z]?\s*([)\]]?)[\s_]*[.,:]?[\s_]*(.*)$/.exec(s);
     if (!m) return null;
-    const who = m[1].replace(/[,(\s]+$/, "").trim();
+    const who = m[1].replace(/_/g, " ").replace(/[,(\s]+$/, "").replace(/\s+/g, " ").trim();
+    // 연도를 괄호로 묶었거나 ‘Smith1991제목’처럼 붙여 썼으면 일부러 서지 꼴로 적은 이름이다
+    const sure = !!(m[2] && m[4]) || /^\p{Lu}\p{Ll}+(?:_\p{Lu}\p{Ll}+)*(?:1[5-9]|20)\d\d[\p{Lu}가-힣]/u.test(s);
     let authors = [];
     if (/,/.test(who)) {
       authors = who.split(/\s*(?:,\s*&\s*|&\s*|;\s*|,\s*(?=[\p{Lu}가-힣][\p{L}'’-]+,))/u).map((x) => x.trim()).filter(Boolean).map((x) => {
@@ -556,11 +595,22 @@
     } else if (who && !/\d/.test(who)) {
       authors = hangul(who) ? who.split(/\s*[·・]\s*|\s+/).filter(Boolean) : who.split(/\s+/).filter((w) => /^\p{Lu}/u.test(w)).map((w) => ({ family: w, given: "" }));
     }
-    if (authors.length > 12 || authors.some((a) => typeof a === "object" && !/^\p{L}/u.test(a.family))) authors = [];
-    const rest = m[3].trim();
+    if (authors.length > 12 || authors.some((a) => (typeof a === "object" ? !/^\p{L}/u.test(a.family) : !/^[\p{L}\p{N}\s.()'’-]+$/u.test(a)))) authors = [];
+    if (!sure && authors.some((a) => typeof a === "string" && !SURNAME.test(a))) authors = [];
+    const rest = unscore(m[5]).replace(/\s+/g, " ").trim();
     const segs = rest.split(/\.\s+(?=[\p{Lu}가-힣“"『「])/u);
-    const title = (segs[0] || "").replace(/[.\s]+$/, "").trim();
-    const out = { authors, year: Number(m[2]), title: [...title].length >= 4 ? title : "" };
+    // DBpia에서 받은 이름 꼴 ‘제목, 학술지, 12(3), 1-20’ · ‘제목, 발행 기관, 211-244’: 뒤쪽 칸을 제목에서 떼어 낸다(1.40)
+    const tail = segs.length === 1 && /^(.+?),\s*([^,]{2,50}),\s*(?:(\d+)\s*권?\s*(?:\(\s*(\d+)\s*\)|\s*(\d+)\s*호)?\s*,\s*)?(\d+)\s*[-–~]\s*(\d+)\s*쪽?[.\s]*$/.exec(rest);
+    // 권호가 없으면 가운데 칸이 기관·학술지 이름일 때만 떼고, ‘1990-2020’처럼 연도로 읽히는 끝은 제목의 일부로 둔다
+    const years = tail && [tail[6], tail[7]].every((x) => /^(?:1[5-9]|20)\d\d$/.test(x));
+    const cut = tail && hangul(tail[2]) && (tail[3] || (!years && PUBLISHER.test(tail[2].trim()))) ? tail : null;
+    const title = splitCamel((cut ? cut[1] : segs[0] || "").replace(/[.\s]+$/, "").trim());
+    const out = { authors, year: Number(m[3]), title: [...title].length >= 4 ? title : "", sure };
+    if (cut) {
+      out.pages = `${cut[6]}-${cut[7]}`;
+      if (cut[3]) { out.journal = cut[2].trim(); out.volume = cut[3]; out.issue = cut[4] || cut[5] || null; }
+      return out; // 권호가 없으면 가운데 칸은 학술지가 아니라 발행 기관이다. 학술지는 서지 찾기가 채운다
+    }
     const j = /^(.+?),\s*(\d+)\s*(?:\((\d+)\))?\s*,?\s*([\d]+\s*[-–]\s*[\d]*)?/.exec(segs[1] || "");
     if (j) { out.journal = j[1].trim(); out.volume = j[2]; out.issue = j[3] || null; out.pages = j[4] && /\d[-–]\s*\d/.test(j[4]) ? j[4].replace(/\s+/g, "") : null; }
     return out;
@@ -690,7 +740,7 @@
     return p;
   }
 
-  const api = { build, apaCitation, formatCitation, guessType, TYPES, STYLES, personOf, apaAuthor, fromCrossref, fromPaper, fileNameMeta, joinBreaks, joinLines, fixSpacedParticles, firstPageMeta, tidyName, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
+  const api = { build, apaCitation, formatCitation, guessType, TYPES, STYLES, personOf, apaAuthor, fromCrossref, fromPaper, fileNameMeta, pickTitle, joinBreaks, joinLines, fixSpacedParticles, firstPageMeta, tidyName, pageOf, notionColor, folaneLink, notionItemBlocks, notionLibrarySchema, notionRowProps };
   root.FolaneCiteNote = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

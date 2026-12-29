@@ -1,6 +1,7 @@
 // 파일 없이 연 창: 열기 버튼, 최근 PDF, 끌어다 놓기, 사용 방법
 import { season, winterOn, setWinter } from "./winter.js";
 import { S, data, spanText, today } from "./lib/studystore.js";
+import { studyHidden, onTabsChange } from "./lib/ribbontabs.js";
 import { openReview } from "./cards.js";
 import { openStudyWindow } from "./studylog.js";
 import { el, iconEl } from "./lib/util.js";
@@ -210,16 +211,19 @@ export class Welcome {
       voiceChoice(),
     ]);
     this.renderStatus(up ?? { status: "idle" }, ai, sp);
-    // AI 설정 창에서 바꾸면 다시 그린다
-    window.yeobaek.on?.("ai:changed", async () => {
-      const [a, v] = await Promise.all([window.yeobaek.ai.status().catch(() => null), voiceChoice()]);
+    // AI 설정 창에서 바꾸거나, 다른 문서에서 ‘공부’ 분류를 감추거나 보이면 다시 그린다
+    const again = async () => {
+      const [a, v] = await Promise.all([window.yeobaek.ai?.status?.().catch(() => null) ?? null, voiceChoice()]);
       this.renderStatus(up ?? { status: "idle" }, a, v);
-    });
+    };
+    window.yeobaek.on?.("ai:changed", again);
+    onTabsChange(again);
   }
 
   /** 오늘 공부(1.39): 기록이나 카드가 있을 때만 */
   studyRow(row) {
     const d = data(), now = S.dayStats(d, today()), due = S.dueCards(d, today()).length;
+    if (studyHidden()) return []; // 툴바에서 ‘공부’를 감췄으면 여기서도 감춘다(1.40)
     if (!Object.keys(d.days).length && !S.liveCards(d).length) return [];
     return [row("오늘 공부", el("span", { text: `읽은 시간 ${spanText(now.readSec)}${due ? ` · 복습할 카드 ${due}장` : ""}` }),
       el("button.btn.small", { type: "button", text: due ? "복습 시작" : "공부 기록", onclick: () => {

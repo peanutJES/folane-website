@@ -2,6 +2,19 @@
 // 문장은 쓰는 사람이 할 수 있게 된 일로 적는다(코드 이름 말고).
 window.FOLANE_CHANGES = [
   {
+    version: "1.40.0",
+    date: "2026-12-29",
+    items: [
+      { icon: "window", title: "라이브러리가 맨 앞 탭에 있습니다", text: "창 맨 앞에 ‘라이브러리’ 탭이 고정됐습니다. 문서를 읽다가 한 번 눌러 다녀오고, 고른 문서는 옆 탭에 열립니다. 다시 눌러도 보던 분류와 찾던 말이 그대로 있습니다.", platform: ["win", "mac"], noWeb: true },
+      { icon: "list", title: "안 쓰는 분류를 통째로 감춥니다", text: "‘툴바 꾸미기’에서 분류 이름 옆의 스위치를 끄면 ‘공부’나 ‘삽입’ 같은 분류가 통째로 툴바에서 빠집니다. ‘공부’를 감춰도 만들어 둔 카드와 기록은 지워지지 않습니다.", platform: ["win", "mac", "android", "web"] },
+      { icon: "cursor", title: "끌어 고른 자리가 글자와 맞습니다", text: "일부 문서에서 줄 끝 글자가 빠지거나 다음 글자까지 칠해지던 문제를 고쳤습니다. 다음 쪽까지 이어 칠할 때 앞쪽 글만 남던 문제도 고쳤습니다.", platform: ["win", "android", "web"] },
+      { icon: "pen", title: "다음 쪽까지 칠한 글이 모두 남습니다", text: "일부 문서에서 다음 쪽까지 이어 칠하면 앞쪽 글만 남던 문제를 고쳤습니다.", platform: ["mac"] },
+      { icon: "book", title: "정리해 둔 파일 이름을 서지로 씁니다", text: "파일 이름이 ‘저자(연도), 제목’이면 PDF 안에 적힌 제목보다 먼저 씁니다. 인용 노트에 엉뚱한 제목이 들어가는 일이 줄어듭니다.", platform: ["win", "mac", "android", "web"] },
+      { icon: "chat", title: "ChatGPT 구독으로 번역하다 끊겨도 이어 갑니다", text: "문서를 번역하다 연결이 잠깐 끊기면 거기서 멈추지 않고 다시 물어 이어 갑니다.", platform: ["win", "mac", "android"], noWeb: true },
+      { icon: "window", title: "함께 보낸 문서가 옆 창에 열립니다", text: "AI에게 문서를 함께 보내면 그 문서가 옆 창에 나란히 열립니다. 윈도우에서 열리지 않던 문제를 고쳤습니다.", platform: ["win"], noWeb: true },
+    ],
+  },
+  {
     version: "1.39.2",
     date: "2026-12-26",
     items: [
