@@ -1,0 +1,49 @@
+/* 차분한 보기(기본, 2026-12-29): “움직임이 많아 글을 못 읽겠다”는 의견을 받아 첫 화면을 멈춘 그림으로 두고 글부터 보이게 한다.
+   오른쪽 위 서랍의 ‘움직임’을 켜면 html.calm이 빠지고 예전처럼 공이 떨어지고 모인다. 기기에서 ‘동작 줄이기’를 켜 두었으면 늘 차분한 보기다. */
+html.calm .g-loader, html.calm .g-drop, html.calm .g-form, html.calm .g-release { display: none; }
+/* 공 그림은 첫 화면에만 두고 함께 밀려 올라간다(전에는 화면에 붙어 글 뒤에 남았다) */
+html.calm .g-canvas-host { position: absolute; inset: 0 0 auto; height: 88vh; height: 88svh; }
+@media (max-width: 640px) { html.calm .g-canvas-host { height: 70vh; height: 70svh; } }
+html.calm .g-cue { display: none; }
+
+/* 밝은 바탕으로 바꾼 뒤(11-19) 글자색이 흰색으로 남아 안 보이던 것: ‘1분으로 보기’ 단추·아래 링크·맥북 설명 */
+.hero-cta .pill-g { color: #1d1d1f; background: #fff; box-shadow: inset 0 0 0 1px #d2d2d7; }
+.hero-try, .hero-try:hover { color: #0071e3; }
+/* 멈춘 맥북 그림이 흰 판(.hero-stage::before) 뒤에 가려 안 보이던 것 */
+.hero.static .hero-copy, .hero.static .hero-static, .hero.static .hero-cap { position: relative; z-index: 1; }
+.hero.static .hero-cap { left: auto; right: auto; bottom: auto; }
+.hero.static .hero-cap p { color: #6e6e73; }
+.hero.static .hero-cap a { color: #0071e3; border-bottom-color: transparent; }
+@media (hover: hover) and (pointer: fine) { .hero-cta .pill-g:hover { background: #f5f5f7; } }
+
+/* 서랍의 ‘움직임’ 스위치 */
+.g-motion { display: flex; align-items: center; gap: 16px; margin: 24px 0 0; padding: 16px; border: 1px solid #e5e5e5; border-radius: 12px; background: #fff; }
+.g-motion > span { flex: 1; min-width: 0; }
+.g-motion b { display: block; font-family: var(--font-sans); font-size: 14px; font-weight: 600; }
+.g-motion small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--g-500); word-break: keep-all; }
+.g-switch { position: relative; flex: none; width: 44px; height: 26px; padding: 0; border: 0; border-radius: 13px; background: #d2d2d7; cursor: pointer; transition: background-color .15s ease; }
+.g-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .15s ease; }
+.g-switch[aria-checked="true"] { background: #0071e3; }
+.g-switch[aria-checked="true"]::before { transform: translateX(18px); }
+.g-switch:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .g-motion { display: none; } .g-switch, .g-switch::before { transition: none; } }
+
+/* 아래는 styles.css·gravity.css의 ‘움직임 줄이기’ 규칙을 차분한 보기에도 쓰는 것 */
+html.calm .ai-story-screen img { transition:none }
+html.calm .hero-hint i { animation:none }
+html.calm.js .rv { transform:none;transition:opacity .3s ease }
+html.calm .lens-in { transition:none }
+html.calm dialog.film[open] { animation:none }
+html.calm *, html.calm *::before, html.calm *::after { scroll-behavior:auto!important }
+html.calm.js .rv { opacity:1;transform:none;transition:none }
+html.calm .pcard, html.calm .fbar, html.calm .lens-in { transition:none }
+html.calm .pill:active, html.calm .vbtn:active, html.calm .plus:active { transform:none }
+html.calm .nav-links a::after, html.calm .hero-hint i, html.calm .feature-controls a span, html.calm .hero-cap a span, html.calm .hero-try span, html.calm .demo-actions button::after, html.calm .lens-in, html.calm .pcard, html.calm .fbar { transition:none }
+html.calm :is(.feature-tabs button,.seg button,.demo-actions button,.lens-reset,.expand-video,.app-tab,.nseg button):active:not(:disabled) { transform:none }
+html.calm .hero-hint:hover i, html.calm .feature-controls a:hover span, html.calm .hero-cap a:hover span, html.calm .hero-try:hover span, html.calm .demo-actions button:hover::after { transform:none }
+html.calm .hero-controls button { transition:none }
+html.calm .ai-story-tabs button, html.calm .ai-story-screen img { transition:none }
+html.calm .g-bg i, html.calm .g-header, html.calm .g-card, html.calm .g-theme { transition:none }
+html.calm.js .g-reveal, html.calm.js .g-reveal-up { opacity:1;transform:none;filter:none;transition:none }
+html.calm .g-marquee-track, html.calm .g-cue { animation:none }
+html.calm .g-marquee { overflow-x:auto }

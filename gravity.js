@@ -6,7 +6,7 @@ import * as THREE from 'three';
 
 const control = { progress: 0, started: !!window.__gravityStarted };
 const mousePos = { x: 99, y: 99, isDown: false };
-const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reduce = document.documentElement.classList.contains('calm'); // 차분한 보기(기본)나 기기의 ‘동작 줄이기’
 const host = document.getElementById('g-canvas-host');
 const bg = document.getElementById('g-bg');
 let current = null;

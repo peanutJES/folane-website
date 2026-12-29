@@ -6,7 +6,8 @@ const MACSEQ = /*MACSEQ*/{"frames": 84, "w": 1440, "h": 900, "top0": 0.47556, "b
 (function(){
   const root = document.documentElement; root.classList.add('js');
   const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
-  let reduce = motionQuery.matches;
+  const calm = document.documentElement.classList.contains('calm'); // 차분한 보기(기본): 영상과 장면이 저절로 움직이지 않는다
+  let reduce = motionQuery.matches || calm;
   const saveData = !!navigator.connection?.saveData;
   const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -23,11 +24,11 @@ const MACSEQ = /*MACSEQ*/{"frames": 84, "w": 1440, "h": 900, "top0": 0.47556, "b
   const REPO = 'peanutJES/folane-releases', BASE = 'https://github.com/' + REPO + '/releases/download/';
   const platforms = ['mac', 'win', 'android'];
   const FB = {
-    tag: 'v1.35.2',
-    date: '2026-11-24T17:16:51Z',
-    mac: { name: 'Folane-1.35.2-mac.dmg', size: 30906778 },
-    win: { name: 'Folane-Setup-1.35.2.exe', size: 146655148 },
-    android: { name: 'Folane-1.35.2-android.apk', size: 36477049 }
+    tag: 'v1.40.0',
+    date: '2026-12-29T08:57:21Z',
+    mac: { name: 'Folane-1.40.0-mac.dmg', size: 53781764 },
+    win: { name: 'Folane-Setup-1.40.0.exe', size: 159035269 },
+    android: { name: 'Folane-1.40.0-android.apk', size: 52165815 }
   };
   platforms.forEach(k => FB[k].url = BASE + FB.tag + '/' + FB[k].name);
   const ua = navigator.userAgent; let os = 'other';
@@ -205,7 +206,7 @@ const MACSEQ = /*MACSEQ*/{"frames": 84, "w": 1440, "h": 900, "top0": 0.47556, "b
   hero.classList.toggle('static', reduce || saveData);
   motionQuery.addEventListener('change', e => {
     const controlsFocused = heroControls.contains(document.activeElement) || document.activeElement === hint;
-    stopHeroMotion(); reduce = e.matches; hero.classList.toggle('static', reduce || saveData);
+    stopHeroMotion(); reduce = e.matches || calm; hero.classList.toggle('static', reduce || saveData);
     if (reduce) $$('video').forEach(v => v.pause()); size(); heroFrame(true);
     if (reduce && controlsFocused) $('a', cap).focus({preventScroll:true});
   });

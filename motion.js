@@ -1,7 +1,7 @@
 // 명세의 로더·등장·부드러운 스크롤·팔레트 서랍. 장면(gravity.js)과는 이벤트로만 이어져요.
 (function () {
   const root = document.documentElement;
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduce = root.classList.contains('calm'); // index.html 머리에서 정한다: 기본은 차분한 보기, ‘움직임’을 켜면 예전 장면
   const EASE = 'cubic-bezier(0.16,1,0.3,1)';
 
   // 스프링(질량 1)을 따라가며 linear() 곡선을 만들어요. 지원하지 않는 브라우저는 EASE로.
@@ -56,9 +56,14 @@
   document.querySelectorAll('.g-reveal, .g-reveal-up').forEach(el => io.observe(el));
 
   /* ── 명세 밖: 네 구역을 지나면 머리말에 유리 막대 ── */
-  const header = document.getElementById('nav'), release = document.getElementById('g-release');
+  const header = document.getElementById('nav'), release = document.getElementById(reduce ? 'g-hero' : 'g-release');
   const solid = () => { if (header && release) header.classList.toggle('g-solid', release.getBoundingClientRect().bottom < 90); };
   addEventListener('scroll', solid, { passive: true }); solid();
+
+  /* ── ‘움직임’ 스위치: 바꾸면 처음부터 다시 연다 ── */
+  const motionBtn = document.getElementById('g-motion');
+  motionBtn?.setAttribute('aria-checked', String(!reduce));
+  motionBtn?.addEventListener('click', () => { try { localStorage.setItem('folane.site.motion', reduce ? 'on' : 'off'); } catch (e) { return; } scrollTo(0, 0); location.reload(); });
 
   /* ── 팔레트 서랍 ── */
   const drawer = document.getElementById('g-drawer'), scrim = document.getElementById('g-scrim'), openBtn = document.getElementById('g-open'), closeBtn = document.getElementById('g-close');
